@@ -183,12 +183,48 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await expect(page.getByTestId('part-chip-_')).toHaveCount(0);
     await expect(page.getByTestId('cut-diagnostics-banner')).toHaveCount(0);
 
-    // WebGL Cut Preview canvas renders non-blank lumber geometry
+    // Verify `New` button is rendered before `Open` in the top bar
+    const newBtn = page.getByTestId('new-project-button');
+    const openBtn = page.getByRole('button', { name: 'Open', exact: true });
+    await expect(newBtn).toBeVisible();
+    await expect(openBtn).toBeVisible();
+    const newBox = await newBtn.boundingBox();
+    const openBox = await openBtn.boundingBox();
+    expect(newBox).not.toBeNull();
+    expect(openBox).not.toBeNull();
+    expect(newBox!.x).toBeLessThan(openBox!.x);
+
+    // WebGL Cut Preview canvas renders non-blank lumber geometry in top-down Home view
+    await page.waitForFunction(() => Boolean(window.__knifelineCutPreviewTest));
     const cutCanvas = page.locator('[data-testid="cut-preview-viewport"] canvas');
     await assertCanvasHasRenderedPixels(page, cutCanvas);
 
-    // Optionally capture clean 1280x800 screenshot of Cut Editor
+    const initialCam = await page.evaluate(() =>
+      window.__knifelineCutPreviewTest!.getCameraState(),
+    );
+    expect(initialCam.direction.y).toBeLessThan(-0.99);
+    expect(Math.abs(initialCam.direction.x)).toBeLessThan(0.02);
+
+    // Capture clean 1280x800 screenshot of Cut Editor top-down Home view + New button
+    await maybeCaptureScreenshot(page, 'cut-editor-topdown.png');
     await maybeCaptureScreenshot(page, 'knifeline-cut-editor.png');
+
+    // Orbit away from top-down, then press Home (outside CodeMirror) to restore top-down view
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+      window.__knifelineCutPreviewTest!.orbitBy(0.5, 0.75);
+    });
+    const orbitedCam = await page.evaluate(() =>
+      window.__knifelineCutPreviewTest!.getCameraState(),
+    );
+    expect(orbitedCam.direction.y).toBeGreaterThan(-0.85);
+
+    await page.keyboard.press('Home');
+    const resetCam = await page.evaluate(() =>
+      window.__knifelineCutPreviewTest!.getCameraState(),
+    );
+    expect(resetCam.direction.y).toBeLessThan(-0.99);
+    expect(Math.abs(resetCam.direction.x)).toBeLessThan(0.02);
 
     // Open DSL Syntax Reference modal via Cut Editor Help button, verify contents, and close with Escape
     await page.getByTestId('dsl-help-button').click();
@@ -657,6 +693,155 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
       'Fallback Bench',
     );
     await expect(page.getByTestId('dirty-indicator')).toHaveCount(0);
+
+    await tracker.assertClean(page);
+  });
+
+  test('Journey 5: New Project Confirmation & Assembly Measure (D) Tool', async ({
+    page,
+  }) => {
+    const tracker = await attachErrorTrackers(page);
+    await page.goto('/');
+
+    // 1. Switch to Assembly and activate Measure (D) via keyboard shortcut `D`
+    await page.getByRole('button', { name: 'Assembly', exact: true }).click();
+    await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineAssemblyTest));
+
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('d');
+    const measureBtn = page.getByTestId('tool-measure');
+    await expect(measureBtn).toBeVisible();
+    await expect(measureBtn).toHaveAttribute('aria-pressed', 'true');
+
+    const pickVisibleFace = async (
+      instanceId: string,
+      prefer: 'top' | 'front' | 'right',
+    ) => {
+      const result = await page.evaluate(
+        ({ id, pref }) => {
+          const helper = window.__knifelineAssemblyTest;
+          if (!helper) return null;
+          const faces = helper.listFaces(id);
+          let best = faces[0];
+          let bestScore = -Infinity;
+          for (const f of faces) {
+            const score =
+              pref === 'top'
+                ? f.normal.y * 2 + f.normal.z * 0.2
+                : pref === 'front'
+                  ? f.normal.z * 2 + f.normal.y * 0.2
+                  : f.normal.x * 2 + f.normal.z * 0.3;
+            if (score > bestScore) {
+              bestScore = score;
+              best = f;
+            }
+          }
+          if (!best) return null;
+          const pt = helper.projectFaceToScreen(id, best.id);
+          return pt ? { faceId: best.id, ...pt } : null;
+        },
+        { id: instanceId, pref: prefer },
+      );
+      expect(result).not.toBeNull();
+      return result!;
+    };
+
+    // 2. Same-instance measurement: top_beam #1 top face vs front face -> 0" (Touching) & 90.0°
+    const beamTop = await pickVisibleFace('sawhorse-top-beam-1', 'top');
+    const beamFront = await pickVisibleFace('sawhorse-top-beam-1', 'front');
+    await page.mouse.click(beamTop.x, beamTop.y);
+    await page.mouse.click(beamFront.x, beamFront.y);
+
+    const popover = page.getByTestId('measurement-popover');
+    await expect(popover).toBeVisible();
+    await expect(page.getByTestId('measurement-distance')).toContainText(
+      '0" (Touching)',
+    );
+    await expect(page.getByTestId('measurement-angle')).toContainText(
+      '90.0° (90.0° suppl.)',
+    );
+
+    // Clear resets measurement popover
+    await popover.getByRole('button', { name: 'Clear' }).click();
+    await expect(popover).toHaveCount(0);
+
+    // 3. Parallel cross-instance measurement: leg #2 front face vs leg #4 front face (27" apart, co-directional)
+    const leg2Front = await pickVisibleFace('sawhorse-leg-2', 'front');
+    const leg4Front = await pickVisibleFace('sawhorse-leg-4', 'front');
+    await page.mouse.click(leg2Front.x, leg2Front.y);
+    await page.mouse.click(leg4Front.x, leg4Front.y);
+    await expect(popover).toBeVisible();
+    await expect(page.getByTestId('measurement-distance')).toContainText('27"');
+    await expect(page.getByTestId('measurement-distance')).toContainText(
+      '(27.000")',
+    );
+    await expect(page.getByTestId('measurement-angle')).toContainText(
+      '0° (Parallel · co-directional)',
+    );
+
+    // 4. Angled cross-instance measurement: top_beam #1 front face (+Z) vs leg #4 outer front face (15° angle)
+    await page.mouse.click(beamFront.x, beamFront.y);
+    await page.mouse.click(leg4Front.x, leg4Front.y);
+    await expect(popover).toBeVisible();
+    await expect(page.getByTestId('measurement-angle')).toContainText(
+      '15.0° (165.0° suppl.)',
+    );
+    await expect(page.getByTestId('measurement-distance')).not.toContainText(
+      'Touching',
+    );
+
+    // Wait two frames for Three.js dashed measurement line + endpoint dots to render cleanly
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    await maybeCaptureScreenshot(page, 'assembly-measure.png');
+
+    // 5. Make project dirty and verify `New` confirmation dialog (Cancel via Escape, then confirm)
+    await page.getByTestId('add-part-brace').click();
+    await expect(page.getByTestId('dirty-indicator')).toBeVisible();
+
+    await page.getByTestId('new-project-button').click();
+    const confirmDialog = page.getByTestId('new-project-confirm-dialog');
+    await expect(confirmDialog).toBeVisible();
+    await expect(confirmDialog).toContainText(
+      'Unsaved changes will be lost. Create a new blank project?',
+    );
+
+    // Escape dismisses dialog without resetting
+    await page.keyboard.press('Escape');
+    await expect(confirmDialog).toHaveCount(0);
+    await expect(page.getByTitle('Click to rename project')).toContainText(
+      'Sawhorse',
+    );
+
+    // Re-open and confirm New Project -> resets to clean blank Untitled project in Cut Editor
+    await page.getByTestId('new-project-button').click();
+    await expect(confirmDialog).toBeVisible();
+    await confirmDialog.getByRole('button', { name: 'New Project' }).click();
+    await expect(confirmDialog).toHaveCount(0);
+    await expect(page.getByTitle('Click to rename project')).toContainText(
+      'Untitled',
+    );
+    await expect(page.getByTestId('dirty-indicator')).toHaveCount(0);
+    await expect(page.getByTestId('resulting-parts-tray')).toContainText(
+      'Resulting Parts (0)',
+    );
+    await expect(
+      page.locator('[data-testid="cut-dsl-editor"] .cm-content'),
+    ).toContainText("stock 2x4 8'");
+
+    // Clicking `New` while clean (!isDirty) resets immediately without showing confirmation dialog
+    await page.getByTestId('new-project-button').click();
+    await expect(confirmDialog).toHaveCount(0);
+    await expect(page.getByTitle('Click to rename project')).toContainText(
+      'Untitled',
+    );
 
     await tracker.assertClean(page);
   });

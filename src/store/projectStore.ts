@@ -44,7 +44,7 @@ export interface InstanceTransformPatch {
 export interface ProjectStoreState {
   // Project metadata & persistence
   name: string;
-  fileName: string;
+  fileName: string | null;
   fileHandle: FileSystemFileHandle | null;
   isDirty: boolean;
   lastStorageError: string | null;
@@ -121,12 +121,14 @@ export interface ProjectStoreState {
   ) => void;
   openProject: () => Promise<boolean>;
   saveProject: (forceSaveAs?: boolean) => Promise<boolean>;
+  newProject: () => void;
   resetProject: () => void;
 }
 
 const MAX_UNDO_HISTORY = 100;
 const DEFAULT_PROJECT_NAME = 'Sawhorse';
 const DEFAULT_FILE_NAME = `sawhorse${PROJECT_FILE_EXTENSION}`;
+const NEW_PROJECT_DSL = `# New project\nstock 2x4 8'\n`;
 
 export function createDefaultSettings(): ProjectSettings {
   return {
@@ -460,7 +462,7 @@ function buildInitialState() {
 
   return {
     name: DEFAULT_PROJECT_NAME,
-    fileName: DEFAULT_FILE_NAME,
+    fileName: DEFAULT_FILE_NAME as string | null,
     fileHandle: null as FileSystemFileHandle | null,
     isDirty: false,
     lastStorageError: null as string | null,
@@ -856,11 +858,22 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
   },
 
   setActiveTool: (tool: AssemblyTool) => {
-    const isAlignTool =
-      tool === 'parallel' || tool === 'mate' || tool === 'flush';
-    set({
-      activeTool: tool,
-      ...(isAlignTool ? {} : { facePickA: null, facePickB: null }),
+    set((state) => {
+      const isAlignTool =
+        tool === 'parallel' || tool === 'mate' || tool === 'flush';
+      const isFacePickTool = isAlignTool || tool === 'measure';
+      if (!isFacePickTool) {
+        return { activeTool: tool, facePickA: null, facePickB: null };
+      }
+      if (
+        isAlignTool &&
+        state.facePickA &&
+        state.facePickB &&
+        state.facePickA.instanceId === state.facePickB.instanceId
+      ) {
+        return { activeTool: tool, facePickA: null, facePickB: null };
+      }
+      return { activeTool: tool };
     });
   },
 
@@ -875,7 +888,23 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         };
       }
 
-      // Clicking a face on the same moving part updates Face A rather than self-aligning
+      // Measure tool supports picking two distinct faces on the SAME instance or across instances
+      if (state.activeTool === 'measure') {
+        if (
+          state.facePickA.instanceId === instanceId &&
+          state.facePickA.faceId === faceId
+        ) {
+          return {
+            facePickA: { instanceId, faceId },
+            selectedInstanceId: instanceId,
+          };
+        }
+        return {
+          facePickB: { instanceId, faceId },
+        };
+      }
+
+      // Alignment tools: clicking a face on the same moving part updates Face A rather than self-aligning
       if (state.facePickA.instanceId === instanceId) {
         return {
           facePickA: { instanceId, faceId },
@@ -1044,6 +1073,34 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       set({ lastStorageError: message });
       return false;
     }
+  },
+
+  newProject: () => {
+    const settings = createDefaultSettings();
+    const evaluation = evaluateCutScript(NEW_PROJECT_DSL, {
+      kerf: settings.kerf,
+    });
+    set({
+      name: 'Untitled',
+      fileName: null,
+      fileHandle: null,
+      isDirty: false,
+      lastStorageError: null,
+      settings,
+      cutScript: NEW_PROJECT_DSL,
+      mode: 'cut-editor',
+      activeCursorLine: 1,
+      cutPreviewExploded: true,
+      evaluation,
+      partCache: new Map<string, ConvexPart>(),
+      instances: [],
+      selectedInstanceId: null,
+      activeTool: 'move',
+      facePickA: null,
+      facePickB: null,
+      past: [],
+      future: [],
+    });
   },
 
   resetProject: () => {

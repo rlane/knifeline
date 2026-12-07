@@ -239,4 +239,100 @@ describe('projectStore', () => {
     expect(loaded.settings.kerf).toBeCloseTo(0.09375, 6);
     expect(loaded.instances).toHaveLength(file.assembly.instances.length);
   });
+
+  it('resets cleanly to a blank Untitled project via newProject()', () => {
+    const store = useProjectStore.getState();
+    store.setProjectName('Custom Table');
+    store.setMode('assembly');
+    store.spawnInstance('brace', [5, 0, 5]);
+    store.setActiveTool('measure');
+    const firstInst = useProjectStore.getState().instances[0];
+    const firstPart = useProjectStore
+      .getState()
+      .getResolvedPart(firstInst.partId)!;
+    useProjectStore.getState().pickFace(firstInst.id, firstPart.faces[0].id);
+    useProjectStore.getState().pickFace(firstInst.id, firstPart.faces[1].id);
+    expect(useProjectStore.getState().isDirty).toBe(true);
+    expect(useProjectStore.getState().past.length).toBeGreaterThan(0);
+
+    useProjectStore.getState().newProject();
+
+    const blank = useProjectStore.getState();
+    expect(blank.name).toBe('Untitled');
+    expect(blank.fileName).toBeNull();
+    expect(blank.fileHandle).toBeNull();
+    expect(blank.isDirty).toBe(false);
+    expect(blank.cutScript).toBe("# New project\nstock 2x4 8'\n");
+    expect(blank.mode).toBe('cut-editor');
+    expect(blank.instances).toEqual([]);
+    expect(blank.partCache.size).toBe(0);
+    expect(blank.past).toEqual([]);
+    expect(blank.future).toEqual([]);
+    expect(blank.selectedInstanceId).toBeNull();
+    expect(blank.activeTool).toBe('move');
+    expect(blank.facePickA).toBeNull();
+    expect(blank.facePickB).toBeNull();
+    expect(blank.evaluation.diagnostics).toHaveLength(0);
+    expect(blank.evaluation.previewParts).toHaveLength(1);
+  });
+
+  it('allows same-instance face picking in measure mode and clears incompatible picks on tool switch', () => {
+    const store = useProjectStore.getState();
+    const beam = store.instances.find((i) => i.partId === 'top_beam')!;
+    const leg = store.instances.find((i) => i.partId === 'leg')!;
+    const beamPart = store.evaluation.parts.get('top_beam')!;
+    const legPart = store.evaluation.parts.get('leg')!;
+    expect(beamPart.faces.length).toBeGreaterThanOrEqual(3);
+
+    // Alignment tools still reject same-instance Face B
+    store.setActiveTool('mate');
+    store.pickFace(beam.id, beamPart.faces[0].id);
+    store.pickFace(beam.id, beamPart.faces[1].id);
+    expect(useProjectStore.getState().facePickA).toEqual({
+      instanceId: beam.id,
+      faceId: beamPart.faces[1].id,
+    });
+    expect(useProjectStore.getState().facePickB).toBeNull();
+
+    // Measure tool allows picking two distinct faces on the SAME instance
+    useProjectStore.getState().setActiveTool('measure');
+    useProjectStore.getState().pickFace(beam.id, beamPart.faces[0].id);
+    // Clicking the identical face again keeps it as Face A without setting Face B
+    useProjectStore.getState().pickFace(beam.id, beamPart.faces[0].id);
+    expect(useProjectStore.getState().facePickB).toBeNull();
+
+    // Picking a different face on the same instance sets Face B
+    useProjectStore.getState().pickFace(beam.id, beamPart.faces[1].id);
+    expect(useProjectStore.getState().facePickA).toEqual({
+      instanceId: beam.id,
+      faceId: beamPart.faces[0].id,
+    });
+    expect(useProjectStore.getState().facePickB).toEqual({
+      instanceId: beam.id,
+      faceId: beamPart.faces[1].id,
+    });
+
+    // Switching from measure -> mate clears incompatible same-instance picks
+    useProjectStore.getState().setActiveTool('mate');
+    expect(useProjectStore.getState().activeTool).toBe('mate');
+    expect(useProjectStore.getState().facePickA).toBeNull();
+    expect(useProjectStore.getState().facePickB).toBeNull();
+
+    // Cross-instance picks in measure mode survive switching to mate, then clear on move
+    useProjectStore.getState().setActiveTool('measure');
+    useProjectStore.getState().pickFace(beam.id, beamPart.faces[0].id);
+    useProjectStore.getState().pickFace(leg.id, legPart.faces[0].id);
+    expect(useProjectStore.getState().facePickB).toEqual({
+      instanceId: leg.id,
+      faceId: legPart.faces[0].id,
+    });
+
+    useProjectStore.getState().setActiveTool('mate');
+    expect(useProjectStore.getState().facePickA?.instanceId).toBe(beam.id);
+    expect(useProjectStore.getState().facePickB?.instanceId).toBe(leg.id);
+
+    useProjectStore.getState().setActiveTool('move');
+    expect(useProjectStore.getState().facePickA).toBeNull();
+    expect(useProjectStore.getState().facePickB).toBeNull();
+  });
 });

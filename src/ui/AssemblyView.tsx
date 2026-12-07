@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { formatAngle, formatInches, tryParseLength } from '../dsl/units';
+import { measureFaces, type FaceMeasurement } from '../geometry/measurement';
 import {
   useProjectStore,
   type AlignmentAction,
@@ -18,6 +19,7 @@ const TOOL_ITEMS: Array<{ id: AssemblyTool; label: string; shortcut: string }> =
   { id: 'parallel', label: 'Parallel', shortcut: 'P' },
   { id: 'mate', label: 'Mate', shortcut: 'M' },
   { id: 'flush', label: 'Flush', shortcut: 'F' },
+  { id: 'measure', label: 'Measure', shortcut: 'D' },
 ];
 
 const GRID_SNAP_STEPS: Array<{ label: string; value: number }> = [
@@ -558,6 +560,10 @@ export function AssemblyView() {
           event.preventDefault();
           setActiveTool('flush');
           break;
+        case 'd':
+          event.preventDefault();
+          setActiveTool('measure');
+          break;
         case 'home':
           event.preventDefault();
           sceneRef.current?.resetView();
@@ -684,6 +690,27 @@ export function AssemblyView() {
     activeTool === 'mate' ||
     activeTool === 'flush';
 
+  const isMeasureMode = activeTool === 'measure';
+
+  const measurement = useMemo<FaceMeasurement | null>(() => {
+    if (!isMeasureMode || !facePickA || !facePickB) return null;
+    if (!faceAInstance || !faceBInstance) return null;
+    const partA = getResolvedPart(faceAInstance.partId);
+    const partB = getResolvedPart(faceBInstance.partId);
+    if (!partA || !partB) return null;
+    const faceA = partA.faces.find((f) => f.id === facePickA.faceId);
+    const faceB = partB.faces.find((f) => f.id === facePickB.faceId);
+    if (!faceA || !faceB) return null;
+    return measureFaces(faceA, faceAInstance, faceB, faceBInstance);
+  }, [
+    isMeasureMode,
+    facePickA,
+    facePickB,
+    faceAInstance,
+    faceBInstance,
+    getResolvedPart,
+  ]);
+
   return (
     <section
       aria-label="3D Assembly"
@@ -794,7 +821,7 @@ export function AssemblyView() {
             className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-1/2 rounded-md border border-[#E08E45]/60 bg-[#20242B]/90 px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-[#E6E8EC] shadow-lg backdrop-blur-sm"
           >
             <span className="mr-1.5 inline-block h-2 w-2 rounded-full bg-[#E08E45]" />
-            Face A (Move)
+            {isMeasureMode ? 'Face A' : 'Face A (Move)'}
           </div>
         )}
         {faceBadges.faceB && (
@@ -806,9 +833,29 @@ export function AssemblyView() {
             className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-1/2 rounded-md border border-[#38BDF8]/60 bg-[#20242B]/90 px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-[#E6E8EC] shadow-lg backdrop-blur-sm"
           >
             <span className="mr-1.5 inline-block h-2 w-2 rounded-full bg-[#38BDF8]" />
-            Face B (Target)
+            {isMeasureMode ? 'Face B' : 'Face B (Target)'}
           </div>
         )}
+
+        {/* Top-Left Subtle Hint + Live ΔY Badge */}
+        <div className="pointer-events-none absolute top-3 left-3 z-10 flex flex-col items-start gap-1.5">
+          <div className="rounded-md border border-[#2E3440]/70 bg-[#14171C]/80 px-2.5 py-1 text-[11px] text-[#9AA2B1] backdrop-blur-sm">
+            Drag: XZ · Shift+Drag: Vertical (Y) · Pick 2 faces to align or measure
+          </div>
+          {verticalDrag.active && (
+            <div
+              data-testid="delta-y-badge"
+              className="flex items-center gap-2 rounded-md border border-[#E08E45]/60 bg-[#20242B]/95 px-2.5 py-1 font-mono text-xs text-[#E6E8EC] shadow-lg backdrop-blur-sm"
+            >
+              <span className="font-semibold text-[#E08E45]">
+                ΔY {formatSignedDeltaInches(verticalDrag.deltaY)}
+              </span>
+              <span className="text-[#9AA2B1]">
+                (Y = {formatInches(verticalDrag.worldY, 16)})
+              </span>
+            </div>
+          )}
+        </div>
 
         {/* Top-Right Viewport Controls */}
         <div className="absolute top-3 right-3 z-20 flex items-center gap-1.5">
@@ -843,7 +890,7 @@ export function AssemblyView() {
         {/* Bottom-Center Contextual Alignment Popover + Floating Tool Bar */}
         <div className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex flex-col items-center gap-2.5 px-4">
           {/* Prompt when only Face A is picked */}
-          {facePickA && !facePickB && isAlignMode && (
+          {facePickA && !facePickB && (isAlignMode || isMeasureMode) && (
             <div className="pointer-events-auto flex items-center gap-2.5 rounded-lg border border-[#2E3440] bg-[#20242B]/95 px-3 py-1.5 text-xs text-[#E6E8EC] shadow-xl backdrop-blur-md">
               <span className="inline-block h-2 w-2 rounded-full bg-[#E08E45]" />
               <span>
@@ -851,8 +898,10 @@ export function AssemblyView() {
                 <span className="font-mono">
                   {faceAInstance?.label ?? 'part'}
                 </span>{' '}
-                — click <strong className="text-[#38BDF8]">Face B</strong> on
-                another part
+                — click <strong className="text-[#38BDF8]">Face B</strong>{' '}
+                {isMeasureMode
+                  ? 'on any part to measure'
+                  : 'on another part'}
               </span>
               <button
                 type="button"
@@ -864,8 +913,98 @@ export function AssemblyView() {
             </div>
           )}
 
+          {/* Contextual Measurement Popover when Measure (D) has Face A & Face B */}
+          {isMeasureMode && measurement && (
+            <div
+              role="dialog"
+              aria-label="Face Measurement"
+              data-testid="measurement-popover"
+              className="pointer-events-auto min-w-[300px] rounded-xl border border-[#2E3440] bg-[#20242B]/95 px-4 py-3 shadow-2xl backdrop-blur-md"
+            >
+              <div className="mb-2.5 flex items-center justify-between gap-4">
+                <div className="text-xs font-semibold text-[#E6E8EC]">
+                  Measure{' '}
+                  <span className="text-[#E08E45]">
+                    Face A ({faceAInstance?.label ?? 'A'})
+                  </span>{' '}
+                  ↔{' '}
+                  <span className="text-[#38BDF8]">
+                    Face B ({faceBInstance?.label ?? 'B'})
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={clearFacePicks}
+                  className="cursor-pointer rounded bg-[#262B34] px-2 py-0.5 text-[11px] text-[#9AA2B1] ring-1 ring-[#2E3440] transition-colors hover:bg-[#2F3642] hover:text-[#E6E8EC]"
+                >
+                  Clear
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div
+                  data-testid="measurement-distance"
+                  className="rounded-lg border border-[#2E3440] bg-[#181B20]/90 px-3 py-2"
+                >
+                  <div className="text-[10px] font-medium tracking-wide text-[#9AA2B1] uppercase">
+                    Closest Distance
+                  </div>
+                  {measurement.distance < 1e-4 ? (
+                    <div className="mt-0.5 font-mono text-sm font-semibold text-[#38BDF8]">
+                      0&quot;{' '}
+                      <span className="text-xs font-normal text-[#9AA2B1]">
+                        (Touching)
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="mt-0.5 flex items-baseline gap-1.5 font-mono">
+                      <span className="text-sm font-semibold text-[#E6E8EC]">
+                        {formatInches(measurement.distance, 32)}
+                      </span>
+                      <span className="text-[11px] text-[#9AA2B1]">
+                        ({measurement.distance.toFixed(3)}&quot;)
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                <div
+                  data-testid="measurement-angle"
+                  className="rounded-lg border border-[#2E3440] bg-[#181B20]/90 px-3 py-2"
+                >
+                  <div className="text-[10px] font-medium tracking-wide text-[#9AA2B1] uppercase">
+                    Angle
+                  </div>
+                  <div className="mt-0.5 font-mono text-sm font-semibold text-[#E6E8EC]">
+                    {measurement.parallelKind === 'opposing' ? (
+                      <>
+                        0°{' '}
+                        <span className="text-xs font-normal text-[#9AA2B1]">
+                          (Parallel · opposing)
+                        </span>
+                      </>
+                    ) : measurement.parallelKind === 'codirectional' ? (
+                      <>
+                        0°{' '}
+                        <span className="text-xs font-normal text-[#9AA2B1]">
+                          (Parallel · co-directional)
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        {measurement.planeAngleDeg.toFixed(1)}°{' '}
+                        <span className="text-xs font-normal text-[#9AA2B1]">
+                          ({(180 - measurement.planeAngleDeg).toFixed(1)}° suppl.)
+                        </span>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Contextual Alignment Popover when Face A & Face B are picked */}
-          {facePickA && facePickB && (
+          {isAlignMode && facePickA && facePickB && (
             <div
               role="dialog"
               aria-label="Face Alignment Actions"
@@ -961,26 +1100,6 @@ export function AssemblyView() {
                 </button>
               );
             })}
-          </div>
-        </div>
-
-        {/* Bottom-Left Live ΔY Badge + Helper Hint */}
-        <div className="pointer-events-none absolute bottom-2 left-3 z-10 flex flex-col items-start gap-1.5">
-          {verticalDrag.active && (
-            <div
-              data-testid="delta-y-badge"
-              className="flex items-center gap-2 rounded-md border border-[#E08E45]/60 bg-[#20242B]/95 px-2.5 py-1 font-mono text-xs text-[#E6E8EC] shadow-lg backdrop-blur-sm"
-            >
-              <span className="font-semibold text-[#E08E45]">
-                ΔY {formatSignedDeltaInches(verticalDrag.deltaY)}
-              </span>
-              <span className="text-[#9AA2B1]">
-                (Y = {formatInches(verticalDrag.worldY, 16)})
-              </span>
-            </div>
-          )}
-          <div className="rounded bg-[#14171C]/75 px-2 py-0.5 text-[11px] text-[#9AA2B1]">
-            Drag: XZ plane · Shift+Drag: Vertical (Y) · Click 2 faces to align
           </div>
         </div>
       </div>

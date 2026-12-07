@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { getWorldFaceFrame } from '../geometry/alignment';
+import { measureFaces } from '../geometry/measurement';
 import { buildFaceOverlayGeometry, buildPartGeometry } from '../geometry/meshBuilder';
 import type { FacePick } from '../store/projectStore';
 import type {
@@ -183,8 +184,13 @@ function createPineGrainTexture(): THREE.CanvasTexture | null {
   return texture;
 }
 
-function isAlignmentTool(tool: AssemblyTool): boolean {
-  return tool === 'parallel' || tool === 'mate' || tool === 'flush';
+function isFacePickTool(tool: AssemblyTool): boolean {
+  return (
+    tool === 'parallel' ||
+    tool === 'mate' ||
+    tool === 'flush' ||
+    tool === 'measure'
+  );
 }
 
 export class AssemblyScene {
@@ -200,6 +206,7 @@ export class AssemblyScene {
 
   private partsGroup: THREE.Group;
   private overlaysGroup: THREE.Group;
+  private measurementGroup: THREE.Group;
   private helpersGroup: THREE.Group;
   private dropLine: THREE.Line;
   private dropMarker: THREE.Mesh;
@@ -294,6 +301,10 @@ export class AssemblyScene {
     this.overlaysGroup = new THREE.Group();
     this.overlaysGroup.name = 'FaceOverlays';
     this.scene.add(this.overlaysGroup);
+
+    this.measurementGroup = new THREE.Group();
+    this.measurementGroup.name = 'MeasurementHelpers';
+    this.scene.add(this.measurementGroup);
 
     this.helpersGroup = new THREE.Group();
     this.helpersGroup.name = 'DragHelpers';
@@ -451,13 +462,14 @@ export class AssemblyScene {
     // Sync rotate gizmo attachment & angle snap
     this.syncTransformControls(nextState);
 
-    // Clear hover if leaving alignment tools
-    if (!isAlignmentTool(nextState.activeTool)) {
+    // Clear hover if leaving face-picking tools
+    if (!isFacePickTool(nextState.activeTool)) {
       this.hoverFace = null;
     }
 
-    // Sync Face A / Face B / hover overlays
+    // Sync Face A / Face B / hover overlays and 3D measurement line
     this.rebuildFaceOverlays();
+    this.rebuildMeasurementVisuals();
 
     if (!this.hasInitialFramed && this.entries.size > 0) {
       this.hasInitialFramed = true;
@@ -575,6 +587,7 @@ export class AssemblyScene {
     this.entries.clear();
 
     this.clearOverlayGroup();
+    this.clearMeasurementGroup();
 
     this.dropLine.geometry.dispose();
     (this.dropLine.material as THREE.Material).dispose();
@@ -713,6 +726,14 @@ export class AssemblyScene {
     }
   }
 
+  private clearMeasurementGroup(): void {
+    while (this.measurementGroup.children.length > 0) {
+      const child = this.measurementGroup.children[0];
+      this.measurementGroup.remove(child);
+      this.disposeObject3D(child);
+    }
+  }
+
   private disposeObject3D(obj: THREE.Object3D): void {
     obj.traverse((node) => {
       if (node instanceof THREE.Mesh || node instanceof THREE.Line) {
@@ -729,12 +750,13 @@ export class AssemblyScene {
 
   private rebuildFaceOverlays(): void {
     this.clearOverlayGroup();
+    this.clearMeasurementGroup();
     if (!this.state) return;
 
     const { facePickA, facePickB, activeTool } = this.state;
 
-    // Hover highlight when an alignment tool is active
-    if (isAlignmentTool(activeTool) && this.hoverFace) {
+    // Hover highlight when a face-picking tool (alignment or measure) is active
+    if (isFacePickTool(activeTool) && this.hoverFace) {
       const isAlreadyA =
         facePickA?.instanceId === this.hoverFace.instanceId &&
         facePickA?.faceId === this.hoverFace.faceId;
@@ -746,7 +768,10 @@ export class AssemblyScene {
         const pickingB =
           facePickA !== null &&
           facePickB === null &&
-          facePickA.instanceId !== this.hoverFace.instanceId;
+          (activeTool === 'measure'
+            ? facePickA.instanceId !== this.hoverFace.instanceId ||
+              facePickA.faceId !== this.hoverFace.faceId
+            : facePickA.instanceId !== this.hoverFace.instanceId);
         this.addFaceHighlight(
           this.hoverFace.instanceId,
           this.hoverFace.faceId,
@@ -864,6 +889,100 @@ export class AssemblyScene {
       });
       this.overlaysGroup.add(arrow);
     }
+  }
+
+  private rebuildMeasurementVisuals(): void {
+    this.clearMeasurementGroup();
+    if (!this.state) return;
+
+    const { activeTool, facePickA, facePickB } = this.state;
+    if (activeTool !== 'measure' || !facePickA || !facePickB) return;
+
+    const instA = this.state.instances.find((i) => i.id === facePickA.instanceId);
+    const instB = this.state.instances.find((i) => i.id === facePickB.instanceId);
+    if (!instA || !instB) return;
+
+    const partA = this.state.resolvePart(instA.partId);
+    const partB = this.state.resolvePart(instB.partId);
+    if (!partA || !partB) return;
+
+    const faceA = partA.faces.find((f) => f.id === facePickA.faceId);
+    const faceB = partB.faces.find((f) => f.id === facePickB.faceId);
+    if (!faceA || !faceB) return;
+
+    const result = measureFaces(faceA, instA, faceB, instB);
+    const pA = new THREE.Vector3(result.pointA.x, result.pointA.y, result.pointA.z);
+    const pB = new THREE.Vector3(result.pointB.x, result.pointB.y, result.pointB.z);
+
+    if (result.distance < 1e-4) {
+      const contactGeom = new THREE.SphereGeometry(0.32, 16, 16);
+      const contactMat = new THREE.MeshBasicMaterial({
+        color: CYAN_HEX,
+        transparent: true,
+        opacity: 0.95,
+        depthTest: false,
+      });
+      const contactDot = new THREE.Mesh(contactGeom, contactMat);
+      contactDot.position.copy(pA);
+      contactDot.raycast = NOOP_RAYCAST;
+      contactDot.renderOrder = 25;
+      this.measurementGroup.add(contactDot);
+      return;
+    }
+
+    // Crisp amber-to-cyan dashed 3D measurement line between exact closest witness points
+    const lineGeom = new THREE.BufferGeometry().setFromPoints([pA, pB]);
+    const colorA = new THREE.Color(0xf5a962);
+    const colorB = new THREE.Color(CYAN_HEX);
+    lineGeom.setAttribute(
+      'color',
+      new THREE.Float32BufferAttribute(
+        [colorA.r, colorA.g, colorA.b, colorB.r, colorB.g, colorB.b],
+        3,
+      ),
+    );
+    const dashSize = clamp(result.distance * 0.08, 0.25, 0.9);
+    const lineMat = new THREE.LineDashedMaterial({
+      vertexColors: true,
+      dashSize,
+      gapSize: dashSize * 0.45,
+      transparent: true,
+      opacity: 1,
+      depthTest: false,
+    });
+    const measureLine = new THREE.Line(lineGeom, lineMat);
+    measureLine.computeLineDistances();
+    measureLine.raycast = NOOP_RAYCAST;
+    measureLine.renderOrder = 24;
+    this.measurementGroup.add(measureLine);
+
+    // Endpoint witness dots at pointA (amber) and pointB (cyan)
+    const dotRadius = clamp(result.distance * 0.035, 0.28, 0.42);
+    const dotAGeom = new THREE.SphereGeometry(dotRadius, 16, 16);
+    const dotAMat = new THREE.MeshBasicMaterial({
+      color: AMBER_HEX,
+      transparent: true,
+      opacity: 0.98,
+      depthTest: false,
+    });
+    const dotA = new THREE.Mesh(dotAGeom, dotAMat);
+    dotA.position.copy(pA);
+    dotA.raycast = NOOP_RAYCAST;
+    dotA.renderOrder = 25;
+    this.measurementGroup.add(dotA);
+
+    const dotBGeom = new THREE.SphereGeometry(dotRadius, 16, 16);
+    const dotBMat = new THREE.MeshBasicMaterial({
+      color: CYAN_HEX,
+      transparent: true,
+      opacity: 0.98,
+      depthTest: false,
+    });
+    const dotB = new THREE.Mesh(dotBGeom, dotBMat);
+    dotB.position.copy(pB);
+    dotB.raycast = NOOP_RAYCAST;
+    dotB.renderOrder = 25;
+    this.measurementGroup.add(dotB);
   }
 
   // ---------------------------------------------------------------------------
@@ -1082,13 +1201,13 @@ export class AssemblyScene {
 
     const hit = this.raycastParts(event.clientX, event.clientY);
 
-    if (isAlignmentTool(this.state.activeTool)) {
+    if (isFacePickTool(this.state.activeTool)) {
       if (hit && hit.faceId) {
         event.stopImmediatePropagation();
         this.callbacks.onPickFace(hit.instanceId, hit.faceId);
         return;
       }
-      // Clicked empty space in alignment mode: allow orbit drag
+      // Clicked empty space in face-pick mode: allow orbit drag
       this.emptyPointerDown = { x: event.clientX, y: event.clientY };
       return;
     }
@@ -1257,8 +1376,8 @@ export class AssemblyScene {
       return;
     }
 
-    // Hover logical face preview when an alignment tool is active
-    if (isAlignmentTool(this.state.activeTool)) {
+    // Hover logical face preview when a face-picking tool (alignment or measure) is active
+    if (isFacePickTool(this.state.activeTool)) {
       const rect = this.renderer.domElement.getBoundingClientRect();
       const insideCanvas =
         event.clientX >= rect.left &&

@@ -32,10 +32,13 @@ export function TopBar() {
   const setKerf = useProjectStore((s) => s.setKerf);
   const openProject = useProjectStore((s) => s.openProject);
   const saveProject = useProjectStore((s) => s.saveProject);
+  const newProject = useProjectStore((s) => s.newProject);
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState(name);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [confirmNewOpen, setConfirmNewOpen] = useState(false);
 
   const [kerfOpen, setKerfOpen] = useState(false);
   const [customKerfInput, setCustomKerfInput] = useState('');
@@ -75,6 +78,33 @@ export function TopBar() {
       document.removeEventListener('keydown', handleKeyDown);
     };
   }, [kerfOpen]);
+
+  useEffect(() => {
+    if (!confirmNewOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setConfirmNewOpen(false);
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [confirmNewOpen]);
+
+  const handleRequestNewProject = () => {
+    if (isDirty) {
+      setConfirmNewOpen(true);
+    } else {
+      newProject();
+    }
+  };
+
+  const handleConfirmNewProject = () => {
+    setConfirmNewOpen(false);
+    newProject();
+  };
 
   const commitTitle = () => {
     const trimmed = titleDraft.trim();
@@ -162,9 +192,11 @@ export function TopBar() {
               className="flex max-w-[240px] cursor-pointer items-center gap-1.5 truncate rounded bg-[#181B20] px-2.5 py-1 text-xs font-medium text-[#E6E8EC] ring-1 ring-[#2E3440] transition-colors hover:ring-[#454E5E]"
             >
               <span className="truncate">{name}</span>
-              <span className="hidden truncate text-[#9AA2B1] xl:inline">
-                ({fileName})
-              </span>
+              {fileName && (
+                <span className="hidden truncate text-[#9AA2B1] xl:inline">
+                  ({fileName})
+                </span>
+              )}
               {isDirty && (
                 <span
                   data-testid="dirty-indicator"
@@ -177,6 +209,15 @@ export function TopBar() {
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            data-testid="new-project-button"
+            onClick={handleRequestNewProject}
+            title="New blank project"
+            className="cursor-pointer rounded bg-[#262B34] px-2.5 py-1 text-xs font-medium text-[#E6E8EC] ring-1 ring-[#2E3440] transition-colors hover:bg-[#2F3642]"
+          >
+            New
+          </button>
           <button
             type="button"
             onClick={() => void openProject()}
@@ -317,6 +358,48 @@ export function TopBar() {
           </div>
         )}
       </div>
+
+      {confirmNewOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) {
+              setConfirmNewOpen(false);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="New Project Confirmation"
+            data-testid="new-project-confirm-dialog"
+            className="w-full max-w-sm rounded-xl border border-[#2E3440] bg-[#20242B] p-5 shadow-2xl"
+          >
+            <h2 className="text-sm font-semibold text-[#E6E8EC]">
+              Create New Project?
+            </h2>
+            <p className="mt-2 text-xs leading-relaxed text-[#9AA2B1]">
+              Unsaved changes will be lost. Create a new blank project?
+            </p>
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmNewOpen(false)}
+                className="cursor-pointer rounded-md bg-[#262B34] px-3 py-1.5 text-xs font-medium text-[#E6E8EC] ring-1 ring-[#2E3440] transition-colors hover:bg-[#2F3642]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmNewProject}
+                className="cursor-pointer rounded-md bg-[#E08E45] px-3 py-1.5 text-xs font-semibold text-[#181B20] shadow-sm transition-colors hover:bg-[#EA9E59]"
+              >
+                New Project
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </header>
   );
 }

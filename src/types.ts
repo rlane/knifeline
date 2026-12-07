@@ -240,4 +240,10 @@ export interface CutListResult {
 
 export type AppMode = 'cut-editor' | 'assembly' | 'cut-list';
 
-export type AssemblyTool = 'move' | 'rotate' | 'parallel' | 'mate' | 'flush';
+export type AssemblyTool =
+  | 'move'
+  | 'rotate'
+  | 'parallel'
+  | 'mate'
+  | 'flush'
+  | 'measure';

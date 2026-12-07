@@ -29,6 +29,22 @@ export interface CutPreviewSceneOptions {
   ) => void;
 }
 
+export interface CutPreviewTestHelper {
+  getCameraState: () => {
+    position: { x: number; y: number; z: number };
+    target: { x: number; y: number; z: number };
+    direction: { x: number; y: number; z: number };
+    up: { x: number; y: number; z: number };
+  };
+  orbitBy: (dx: number, dy: number) => void;
+}
+
+declare global {
+  interface Window {
+    __knifelineCutPreviewTest?: CutPreviewTestHelper;
+  }
+}
+
 interface PartEntry {
   part: ConvexPart;
   group: THREE.Group;
@@ -151,6 +167,7 @@ export class CutPreviewScene {
   private pointerDownPos: { x: number; y: number } | null = null;
   private rafId: number | null = null;
   private disposed = false;
+  private readonly testHelper: CutPreviewTestHelper;
 
   constructor(options: CutPreviewSceneOptions) {
     this.container = options.container;
@@ -162,7 +179,7 @@ export class CutPreviewScene {
     const width = Math.max(1, this.container.clientWidth);
     const height = Math.max(1, this.container.clientHeight);
     this.camera = new THREE.PerspectiveCamera(38, width / height, 0.25, 3000);
-    this.camera.position.set(55, 45, 78);
+    this.camera.position.set(48, 160, 2.16);
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -183,6 +200,7 @@ export class CutPreviewScene {
     this.controls.dampingFactor = 0.08;
     this.controls.minDistance = 8;
     this.controls.maxDistance = 800;
+    this.controls.minPolarAngle = 0;
     this.controls.maxPolarAngle = Math.PI * 0.85;
 
     // Soft warm studio lighting
@@ -312,6 +330,45 @@ export class CutPreviewScene {
     dom.addEventListener('pointerup', this.handlePointerUp);
     dom.addEventListener('pointermove', this.handlePointerMove);
 
+    this.testHelper = {
+      getCameraState: () => {
+        this.camera.updateMatrixWorld(true);
+        const dir = new THREE.Vector3();
+        this.camera.getWorldDirection(dir);
+        return {
+          position: {
+            x: this.camera.position.x,
+            y: this.camera.position.y,
+            z: this.camera.position.z,
+          },
+          target: {
+            x: this.controls.target.x,
+            y: this.controls.target.y,
+            z: this.controls.target.z,
+          },
+          direction: { x: dir.x, y: dir.y, z: dir.z },
+          up: {
+            x: this.camera.up.x,
+            y: this.camera.up.y,
+            z: this.camera.up.z,
+          },
+        };
+      },
+      orbitBy: (dx: number, dy: number) => {
+        const offset = this.camera.position.clone().sub(this.controls.target);
+        const spherical = new THREE.Spherical().setFromVector3(offset);
+        spherical.theta += dx;
+        spherical.phi = Math.max(
+          0.001,
+          Math.min(this.controls.maxPolarAngle, spherical.phi + dy),
+        );
+        offset.setFromSpherical(spherical);
+        this.camera.position.copy(this.controls.target).add(offset);
+        this.controls.update();
+      },
+    };
+    window.__knifelineCutPreviewTest = this.testHelper;
+
     this.resizeObserver = new ResizeObserver(() => {
       this.resize();
     });
@@ -363,7 +420,9 @@ export class CutPreviewScene {
   }
 
   /**
-   * Frame all rendered stock boards cleanly in an isometric 3/4 view.
+   * Frame all rendered stock boards cleanly in a top-down (+Y looking down at XZ)
+   * view with board length running left-to-right (+X) and board width top-to-bottom (+Z).
+   * Uses a tiny +Z offset so standard OrbitControls (world up = +Y) can still orbit smoothly.
    */
   public resetView(): void {
     if (this.disposed) return;
@@ -387,8 +446,10 @@ export class CutPreviewScene {
     const center = box.getCenter(new THREE.Vector3());
     this.gridHelper.position.set(center.x, -0.04, center.z);
 
-    // 3/4 isometric camera angle: left end of board sits upper-left, right end lower-right
-    const viewDir = new THREE.Vector3(0.36, 0.56, 0.75).normalize();
+    // Top-down view (+Y looking down at XZ) with a tiny +Z offset (polar angle ~0.001 rad)
+    // so camera.up = (0, 1, 0) yields screen-right = +X and screen-down = +Z while remaining
+    // fully compatible with OrbitControls for smooth subsequent orbiting.
+    const viewDir = new THREE.Vector3(0, 1, 1e-3).normalize();
     const forward = viewDir.clone().negate();
     const worldUp = new THREE.Vector3(0, 1, 0);
     const camRight = new THREE.Vector3().crossVectors(forward, worldUp).normalize();
@@ -409,7 +470,7 @@ export class CutPreviewScene {
     const vFovRad = THREE.MathUtils.degToRad(this.camera.fov);
     const tanHalfV = Math.tan(vFovRad * 0.5);
     const tanHalfH = tanHalfV * Math.max(0.25, this.camera.aspect);
-    const padding = 1.28;
+    const padding = 1.18;
 
     let requiredDist = 24;
     const rel = new THREE.Vector3();
@@ -423,9 +484,11 @@ export class CutPreviewScene {
       requiredDist = Math.max(requiredDist, distForH, distForV);
     }
 
+    this.camera.up.set(0, 1, 0);
     this.camera.position.copy(center).addScaledVector(viewDir, requiredDist);
     this.controls.target.copy(center);
     this.controls.update();
+    this.camera.updateMatrixWorld(true);
   }
 
   /**
@@ -483,6 +546,9 @@ export class CutPreviewScene {
 
     this.controls.dispose();
     this.renderer.dispose();
+    if (window.__knifelineCutPreviewTest === this.testHelper) {
+      delete window.__knifelineCutPreviewTest;
+    }
     if (dom.parentElement === this.container) {
       this.container.removeChild(dom);
     }

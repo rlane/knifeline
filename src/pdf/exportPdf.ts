@@ -1,0 +1,1146 @@
+/**
+ * Multi-Page Workshop Plan PDF Composer using jsPDF (Section 7.2 of docs/design-doc.md).
+ *
+ * Pure function `generatePlanPdf` accepts pre-captured `CapturedAssemblyViews` so it is
+ * 100% unit-testable in Node without WebGL, while browser callers pair it with
+ * `captureAssemblyViews` from `src/viewport/PdfRenderer.ts`.
+ *
+ * Layout (US Letter 8.5" × 11", Portrait):
+ * - Page 1: Assembly Plan (Title block + 2×2 Isometric/Front/Side/Top grid with
+ *   native vector dimension arrows aligned to each view's projectedBounds)
+ * - Page 2: Shopping List (BOM), Material Yield KPI, Warnings, and Parts Schedule Table
+ * - Page 3+: 1D Board Cutting Diagrams (5 boards per page, proportional tick ruler,
+ *   labeled cut segments, end-cut indicators, dark kerf bars, hatched offcut remainders)
+ */
+
+import { jsPDF } from 'jspdf';
+import type { BoardCutPlan, BoardCutSegment, CutListResult, EndCutSpec } from '../types.ts';
+import type { CapturedAssemblyViews, CapturedView } from '../viewport/PdfRenderer.ts';
+import { formatFeetInches, formatInches } from '../dsl/units.ts';
+
+export interface PlanPdfParams {
+  projectName: string;
+  kerf: number;
+  cutList: CutListResult;
+  capturedViews: CapturedAssemblyViews;
+  date?: Date;
+}
+
+const PAGE_W = 8.5;
+const PAGE_H = 11.0;
+const MARGIN_X = 0.5;
+const CONTENT_W = PAGE_W - MARGIN_X * 2; // 7.5"
+const FOOTER_RULE_Y = PAGE_H - 0.48;
+const FOOTER_TEXT_Y = PAGE_H - 0.28;
+const BOARDS_PER_PAGE = 5;
+
+type Rgb = readonly [number, number, number];
+
+const COLORS = {
+  ink: [15, 23, 42] as Rgb,
+  inkMuted: [71, 85, 105] as Rgb,
+  inkSubtle: [100, 116, 139] as Rgb,
+  border: [203, 213, 225] as Rgb,
+  borderDark: [71, 85, 105] as Rgb,
+  headerBg: [241, 245, 249] as Rgb,
+  stripeBg: [248, 250, 252] as Rgb,
+  white: [255, 255, 255] as Rgb,
+  amberAccent: [180, 83, 9] as Rgb,
+  amberBar: [217, 119, 6] as Rgb,
+  amberBg: [254, 243, 199] as Rgb,
+  woodFill: [245, 230, 211] as Rgb,
+  woodStroke: [120, 53, 15] as Rgb,
+  hatchStroke: [203, 213, 225] as Rgb,
+  yieldGreen: [21, 128, 61] as Rgb,
+  kerfDark: [15, 23, 42] as Rgb,
+} as const;
+
+function setFill(doc: jsPDF, rgb: Rgb): void {
+  doc.setFillColor(rgb[0], rgb[1], rgb[2]);
+}
+
+function setDraw(doc: jsPDF, rgb: Rgb): void {
+  doc.setDrawColor(rgb[0], rgb[1], rgb[2]);
+}
+
+function setText(doc: jsPDF, rgb: Rgb): void {
+  doc.setTextColor(rgb[0], rgb[1], rgb[2]);
+}
+
+function formatIsoDate(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function formatLinearFeet(inches: number): string {
+  return `${(inches / 12).toFixed(1)} ft`;
+}
+
+function fitTextToWidth(doc: jsPDF, text: string, maxWidthIn: number): string {
+  if (maxWidthIn <= 0) return '';
+  if (doc.getTextWidth(text) <= maxWidthIn) return text;
+  const ellipsis = '...';
+  let trimmed = text;
+  while (trimmed.length > 1 && doc.getTextWidth(trimmed + ellipsis) > maxWidthIn) {
+    trimmed = trimmed.slice(0, -1);
+  }
+  return trimmed.length > 0 ? trimmed + ellipsis : '';
+}
+
+function compactEndCutTag(end: EndCutSpec): string {
+  if (end.isSquare) return 'Sq';
+  const parts: string[] = [];
+  if (Math.abs(end.miterDeg) >= 0.05) {
+    const val = Number.isInteger(end.miterDeg) ? `${end.miterDeg}` : end.miterDeg.toFixed(1);
+    parts.push(`${val}°M`);
+  }
+  if (Math.abs(end.bevelDeg) >= 0.05) {
+    const val = Number.isInteger(end.bevelDeg) ? `${end.bevelDeg}` : end.bevelDeg.toFixed(1);
+    parts.push(`${val}°B`);
+  }
+  return parts.join('/');
+}
+
+function formatSegmentAnglesBadge(seg: BoardCutSegment): string | null {
+  if (seg.leftEnd.isSquare && seg.rightEnd.isSquare) return null;
+  return `${compactEndCutTag(seg.leftEnd)} / ${compactEndCutTag(seg.rightEnd)}`;
+}
+
+function drawPageHeader(
+  doc: jsPDF,
+  projectName: string,
+  sectionTitle: string,
+  subtitle?: string,
+): number {
+  const topY = 0.44;
+  const headerH = subtitle ? 0.56 : 0.44;
+
+  setFill(doc, COLORS.headerBg);
+  setDraw(doc, COLORS.border);
+  doc.setLineWidth(0.01);
+  doc.rect(MARGIN_X, topY, CONTENT_W, headerH, 'FD');
+
+  // Left accent bar
+  setFill(doc, COLORS.amberBar);
+  doc.rect(MARGIN_X, topY, 0.06, headerH, 'F');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  setText(doc, COLORS.ink);
+  const fullTitle = `${projectName.toUpperCase()} — ${sectionTitle}`;
+  doc.text(fitTextToWidth(doc, fullTitle, CONTENT_W - 0.3), MARGIN_X + 0.16, topY + 0.25);
+
+  if (subtitle) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    setText(doc, COLORS.inkMuted);
+    doc.text(fitTextToWidth(doc, subtitle, CONTENT_W - 0.3), MARGIN_X + 0.16, topY + 0.45);
+  }
+
+  return topY + headerH + 0.16;
+}
+
+/**
+ * Draw a horizontal vector dimension arrow with extension lines and centered label.
+ */
+function drawHorizontalDimension(
+  doc: jsPDF,
+  x1: number,
+  x2: number,
+  refY: number,
+  dimY: number,
+  label: string,
+): void {
+  const left = Math.min(x1, x2);
+  const right = Math.max(x1, x2);
+  const span = right - left;
+  if (span < 0.04) return;
+
+  // Extension lines
+  setDraw(doc, COLORS.inkSubtle);
+  doc.setLineWidth(0.006);
+  doc.line(left, refY + 0.03, left, dimY + 0.05);
+  doc.line(right, refY + 0.03, right, dimY + 0.05);
+
+  // Dimension line
+  setDraw(doc, COLORS.ink);
+  doc.setLineWidth(0.008);
+  doc.line(left, dimY, right, dimY);
+
+  // Arrowheads
+  const arrowLen = Math.min(0.07, span * 0.25);
+  const arrowHalfH = 0.025;
+  setFill(doc, COLORS.ink);
+  doc.triangle(left, dimY, left + arrowLen, dimY - arrowHalfH, left + arrowLen, dimY + arrowHalfH, 'F');
+  doc.triangle(right, dimY, right - arrowLen, dimY - arrowHalfH, right - arrowLen, dimY + arrowHalfH, 'F');
+
+  // Label with white pill backdrop
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.5);
+  const textW = doc.getTextWidth(label);
+  const padX = 0.05;
+  const pillW = textW + padX * 2;
+  const pillH = 0.14;
+  const midX = (left + right) * 0.5;
+
+  setFill(doc, COLORS.white);
+  doc.rect(midX - pillW * 0.5, dimY - pillH * 0.5, pillW, pillH, 'F');
+
+  setText(doc, COLORS.ink);
+  doc.text(label, midX, dimY + 0.035, { align: 'center' });
+}
+
+/**
+ * Draw a vertical vector dimension arrow with extension lines and centered label.
+ */
+function drawVerticalDimension(
+  doc: jsPDF,
+  y1: number,
+  y2: number,
+  refX: number,
+  dimX: number,
+  label: string,
+): void {
+  const top = Math.min(y1, y2);
+  const bottom = Math.max(y1, y2);
+  const span = bottom - top;
+  if (span < 0.04) return;
+
+  // Extension lines
+  setDraw(doc, COLORS.inkSubtle);
+  doc.setLineWidth(0.006);
+  doc.line(refX + 0.03, top, dimX + 0.05, top);
+  doc.line(refX + 0.03, bottom, dimX + 0.05, bottom);
+
+  // Dimension line
+  setDraw(doc, COLORS.ink);
+  doc.setLineWidth(0.008);
+  doc.line(dimX, top, dimX, bottom);
+
+  // Arrowheads
+  const arrowLen = Math.min(0.07, span * 0.25);
+  const arrowHalfW = 0.025;
+  setFill(doc, COLORS.ink);
+  doc.triangle(dimX, top, dimX - arrowHalfW, top + arrowLen, dimX + arrowHalfW, top + arrowLen, 'F');
+  doc.triangle(dimX, bottom, dimX - arrowHalfW, bottom - arrowLen, dimX + arrowHalfW, bottom - arrowLen, 'F');
+
+  // Label with white pill backdrop
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.5);
+  const textW = doc.getTextWidth(label);
+  const padX = 0.04;
+  const pillW = textW + padX * 2;
+  const pillH = 0.14;
+  const midY = (top + bottom) * 0.5;
+
+  setFill(doc, COLORS.white);
+  doc.rect(dimX - pillW * 0.5, midY - pillH * 0.5, pillW, pillH, 'F');
+
+  setText(doc, COLORS.ink);
+  doc.text(label, dimX, midY + 0.035, { align: 'center' });
+}
+
+/**
+ * Draw Page 1: Title Block + 2×2 Assembly Views with vector dimension arrows.
+ */
+function renderAssemblyPlanPage(doc: jsPDF, params: PlanPdfParams, planDate: Date): void {
+  const { projectName, kerf, capturedViews } = params;
+  const { length, width, height } = capturedViews.overallSize;
+  const hasGeometry = length > 1e-4 || width > 1e-4 || height > 1e-4;
+
+  // Title Block
+  const tbY = 0.44;
+  const tbH = 0.82;
+  setFill(doc, COLORS.white);
+  setDraw(doc, COLORS.borderDark);
+  doc.setLineWidth(0.014);
+  doc.rect(MARGIN_X, tbY, CONTENT_W, tbH, 'FD');
+
+  // Amber left stripe
+  setFill(doc, COLORS.amberBar);
+  doc.rect(MARGIN_X, tbY, 0.07, tbH, 'F');
+
+  // Left title column
+  const metaStartX = MARGIN_X + 4.35;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.5);
+  setText(doc, COLORS.amberAccent);
+  doc.text('KNIFELINE WORKSHOP PLAN', MARGIN_X + 0.18, tbY + 0.24);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(12.5);
+  setText(doc, COLORS.ink);
+  const planHeadline = `${projectName.toUpperCase()} — ASSEMBLY PLAN`;
+  doc.text(fitTextToWidth(doc, planHeadline, metaStartX - MARGIN_X - 0.3), MARGIN_X + 0.18, tbY + 0.56);
+
+  // Right metadata columns
+  setDraw(doc, COLORS.border);
+  doc.setLineWidth(0.008);
+  doc.line(metaStartX, tbY, metaStartX, tbY + tbH);
+  doc.line(metaStartX, tbY + tbH * 0.5, MARGIN_X + CONTENT_W, tbY + tbH * 0.5);
+
+  const midColX = metaStartX + 1.58;
+  doc.line(midColX, tbY, midColX, tbY + tbH * 0.5);
+
+  // Top-left meta: DATE
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(6.5);
+  setText(doc, COLORS.inkSubtle);
+  doc.text('DATE', metaStartX + 0.1, tbY + 0.15);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  setText(doc, COLORS.ink);
+  doc.text(formatIsoDate(planDate), metaStartX + 0.1, tbY + 0.32);
+
+  // Top-right meta: SAW KERF
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(6.5);
+  setText(doc, COLORS.inkSubtle);
+  doc.text('SAW KERF', midColX + 0.1, tbY + 0.15);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  setText(doc, COLORS.ink);
+  doc.text(formatInches(kerf), midColX + 0.1, tbY + 0.32);
+
+  // Bottom full meta: OVERALL DIMENSIONS
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(6.5);
+  setText(doc, COLORS.inkSubtle);
+  doc.text('OVERALL DIMENSIONS (L × W × H)', metaStartX + 0.1, tbY + tbH * 0.5 + 0.15);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  setText(doc, COLORS.ink);
+  const dimsText = hasGeometry
+    ? `${formatInches(length)} × ${formatInches(width)} × ${formatInches(height)}`
+    : 'Empty Assembly (0" × 0" × 0")';
+  doc.text(
+    fitTextToWidth(doc, dimsText, MARGIN_X + CONTENT_W - metaStartX - 0.18),
+    metaStartX + 0.1,
+    tbY + tbH * 0.5 + 0.32,
+  );
+
+  // 2×2 Assembly View Grid
+  const gridTopY = tbY + tbH + 0.18;
+  const gridBottomY = FOOTER_RULE_Y - 0.16;
+  const gapX = 0.2;
+  const gapY = 0.2;
+  const cellW = (CONTENT_W - gapX) / 2;
+  const cellH = (gridBottomY - gridTopY - gapY) / 2;
+
+  interface GridCellSpec {
+    col: number;
+    row: number;
+    title: string;
+    badge: string;
+    view: CapturedView;
+    horizDim?: number;
+    vertDim?: number;
+  }
+
+  const cells: GridCellSpec[] = [
+    {
+      col: 0,
+      row: 0,
+      title: 'ISOMETRIC VIEW',
+      badge: '3D SHADED',
+      view: capturedViews.views.isometric,
+    },
+    {
+      col: 1,
+      row: 0,
+      title: 'FRONT VIEW (+Z)',
+      badge: 'ORTHO · UNIFIED SCALE',
+      view: capturedViews.views.front,
+      horizDim: length,
+      vertDim: height,
+    },
+    {
+      col: 0,
+      row: 1,
+      title: 'SIDE VIEW (+X)',
+      badge: 'ORTHO · UNIFIED SCALE',
+      view: capturedViews.views.side,
+      horizDim: width,
+      vertDim: height,
+    },
+    {
+      col: 1,
+      row: 1,
+      title: 'TOP VIEW (+Y)',
+      badge: 'ORTHO · UNIFIED SCALE',
+      view: capturedViews.views.top,
+      horizDim: length,
+      vertDim: width,
+    },
+  ];
+
+  for (const cell of cells) {
+    const cx = MARGIN_X + cell.col * (cellW + gapX);
+    const cy = gridTopY + cell.row * (cellH + gapY);
+    const headerH = 0.26;
+
+    // Outer viewport card
+    setFill(doc, COLORS.white);
+    setDraw(doc, COLORS.border);
+    doc.setLineWidth(0.01);
+    doc.rect(cx, cy, cellW, cellH, 'FD');
+
+    // Header strip
+    setFill(doc, COLORS.headerBg);
+    doc.rect(cx, cy, cellW, headerH, 'FD');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    setText(doc, COLORS.ink);
+    doc.text(cell.title, cx + 0.1, cy + 0.175);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.5);
+    setText(doc, COLORS.inkSubtle);
+    doc.text(cell.badge, cx + cellW - 0.1, cy + 0.175, { align: 'right' });
+
+    const isOrtho = cell.horizDim !== undefined && cell.vertDim !== undefined;
+    const padLeft = 0.14;
+    const padRight = isOrtho ? 0.46 : 0.14;
+    const padTop = 0.12;
+    const padBottom = isOrtho ? 0.34 : 0.12;
+
+    const availX = cx + padLeft;
+    const availY = cy + headerH + padTop;
+    const availW = cellW - padLeft - padRight;
+    const availH = cellH - headerH - padTop - padBottom;
+
+    const imgAspect =
+      cell.view.widthPx > 0 && cell.view.heightPx > 0
+        ? cell.view.widthPx / cell.view.heightPx
+        : 4 / 3;
+
+    let imgW = availW;
+    let imgH = imgW / imgAspect;
+    if (imgH > availH) {
+      imgH = availH;
+      imgW = imgH * imgAspect;
+    }
+    const imgX = availX + (availW - imgW) * 0.5;
+    const imgY = availY + (availH - imgH) * 0.5;
+
+    if (cell.view.dataUrl) {
+      doc.addImage(cell.view.dataUrl, 'PNG', imgX, imgY, imgW, imgH);
+    }
+
+    if (!hasGeometry) {
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(8.5);
+      setText(doc, COLORS.inkSubtle);
+      doc.text('No parts placed in assembly', cx + cellW * 0.5, cy + headerH + (cellH - headerH) * 0.5, {
+        align: 'center',
+      });
+      continue;
+    }
+
+    if (isOrtho) {
+      const b = cell.view.projectedBounds;
+      const partLeft = imgX + b.minU * imgW;
+      const partRight = imgX + b.maxU * imgW;
+      const partTop = imgY + b.minV * imgH;
+      const partBottom = imgY + b.maxV * imgH;
+
+      if (cell.horizDim && cell.horizDim > 1e-4) {
+        const dimY = Math.min(cy + cellH - 0.13, partBottom + 0.17);
+        drawHorizontalDimension(doc, partLeft, partRight, partBottom, dimY, formatInches(cell.horizDim));
+      }
+
+      if (cell.vertDim && cell.vertDim > 1e-4) {
+        const dimX = Math.min(cx + cellW - 0.25, partRight + 0.18);
+        drawVerticalDimension(doc, partTop, partBottom, partRight, dimX, formatInches(cell.vertDim));
+      }
+    }
+  }
+}
+
+/**
+ * Draw Page 2 (with automatic continuation if tables overflow):
+ * Raw Lumber Shopping List (BOM), Material Yield KPI, Warnings, and Parts Schedule Table.
+ */
+function renderShoppingListAndSchedulePages(doc: jsPDF, params: PlanPdfParams): void {
+  const { projectName, cutList } = params;
+  let y = drawPageHeader(
+    doc,
+    projectName,
+    'SHOPPING LIST (BOM) & PARTS SCHEDULE',
+    'Raw dimensional lumber requirements and complete cut-part schedule',
+  );
+
+  // KPI Summary Strip (3 cards)
+  const kpiGap = 0.15;
+  const kpiW = (CONTENT_W - kpiGap * 2) / 3;
+  const kpiH = 0.72;
+  const totalBoards = cutList.boards.length;
+  const totalPartsCount = cutList.schedule.reduce((acc, row) => acc + row.quantity, 0);
+
+  // KPI 1: Raw Lumber
+  const k1X = MARGIN_X;
+  setFill(doc, COLORS.white);
+  setDraw(doc, COLORS.border);
+  doc.setLineWidth(0.01);
+  doc.rect(k1X, y, kpiW, kpiH, 'FD');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7);
+  setText(doc, COLORS.inkSubtle);
+  doc.text('RAW LUMBER TOTAL', k1X + 0.12, y + 0.18);
+  doc.setFontSize(12);
+  setText(doc, COLORS.ink);
+  doc.text(
+    `${totalBoards} ${totalBoards === 1 ? 'Board' : 'Boards'}`,
+    k1X + 0.12,
+    y + 0.42,
+  );
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  setText(doc, COLORS.inkMuted);
+  doc.text(
+    `${formatFeetInches(cutList.totalBoardLength)} (${formatLinearFeet(cutList.totalBoardLength)})`,
+    k1X + 0.12,
+    y + 0.6,
+  );
+
+  // KPI 2: Material Yield %
+  const k2X = MARGIN_X + kpiW + kpiGap;
+  setFill(doc, COLORS.white);
+  setDraw(doc, COLORS.border);
+  doc.rect(k2X, y, kpiW, kpiH, 'FD');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7);
+  setText(doc, COLORS.inkSubtle);
+  doc.text('MATERIAL YIELD', k2X + 0.12, y + 0.18);
+  doc.setFontSize(12);
+  setText(doc, COLORS.ink);
+  doc.text(`${cutList.overallYieldPercent.toFixed(1)}%`, k2X + 0.12, y + 0.42);
+
+  // Progress bar
+  const barX = k2X + 0.12;
+  const barY = y + 0.52;
+  const barW = kpiW - 0.24;
+  const barH = 0.09;
+  setFill(doc, COLORS.headerBg);
+  setDraw(doc, COLORS.border);
+  doc.setLineWidth(0.006);
+  doc.rect(barX, barY, barW, barH, 'FD');
+  const clampedYield = Math.max(0, Math.min(100, cutList.overallYieldPercent));
+  if (clampedYield > 0) {
+    setFill(doc, clampedYield >= 70 ? COLORS.yieldGreen : COLORS.amberBar);
+    doc.rect(barX, barY, (barW * clampedYield) / 100, barH, 'F');
+  }
+
+  // KPI 3: Saw Kerf & Cut Count
+  const k3X = MARGIN_X + (kpiW + kpiGap) * 2;
+  setFill(doc, COLORS.white);
+  setDraw(doc, COLORS.border);
+  doc.setLineWidth(0.01);
+  doc.rect(k3X, y, kpiW, kpiH, 'FD');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7);
+  setText(doc, COLORS.inkSubtle);
+  doc.text('SAW KERF & PARTS', k3X + 0.12, y + 0.18);
+  doc.setFontSize(12);
+  setText(doc, COLORS.ink);
+  doc.text(formatInches(cutList.kerf), k3X + 0.12, y + 0.42);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  setText(doc, COLORS.inkMuted);
+  doc.text(
+    `${totalPartsCount} ${totalPartsCount === 1 ? 'part' : 'parts'} across ${cutList.schedule.length} ${cutList.schedule.length === 1 ? 'type' : 'types'}`,
+    k3X + 0.12,
+    y + 0.6,
+  );
+
+  y += kpiH + 0.2;
+
+  // Custom-length / optimizer warning callout
+  if (cutList.warnings.length > 0) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    const wrappedLines: string[] = [];
+    for (const w of cutList.warnings) {
+      const split = doc.splitTextToSize(`• ${w}`, CONTENT_W - 0.32) as string[];
+      wrappedLines.push(...split);
+    }
+    const boxH = 0.28 + wrappedLines.length * 0.16;
+    setFill(doc, COLORS.amberBg);
+    setDraw(doc, COLORS.amberBar);
+    doc.setLineWidth(0.01);
+    doc.rect(MARGIN_X, y, CONTENT_W, boxH, 'FD');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    setText(doc, COLORS.amberAccent);
+    doc.text('CUSTOM LENGTH / OPTIMIZER NOTICES', MARGIN_X + 0.14, y + 0.18);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.8);
+    setText(doc, COLORS.ink);
+    let wy = y + 0.34;
+    for (const line of wrappedLines) {
+      doc.text(line, MARGIN_X + 0.16, wy);
+      wy += 0.155;
+    }
+    y += boxH + 0.18;
+  }
+
+  // Section 1: Raw Lumber Shopping List (BOM)
+  const ensureSpace = (neededH: number, contHeading: string): void => {
+    if (y + neededH > FOOTER_RULE_Y - 0.14) {
+      doc.addPage();
+      y = drawPageHeader(doc, projectName, contHeading);
+    }
+  };
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  setText(doc, COLORS.ink);
+  doc.text('RAW LUMBER SHOPPING LIST (BOM)', MARGIN_X, y + 0.12);
+  y += 0.22;
+
+  const bomCols = [
+    { label: 'Stock', width: 1.25, align: 'left' as const },
+    { label: 'Standard Length', width: 1.35, align: 'left' as const },
+    { label: 'Qty', width: 0.7, align: 'right' as const },
+    { label: 'Total Linear', width: 1.45, align: 'right' as const },
+    { label: 'Notes', width: 2.75, align: 'left' as const },
+  ];
+
+  const drawBomTableHeader = (): void => {
+    const rowH = 0.26;
+    setFill(doc, COLORS.headerBg);
+    setDraw(doc, COLORS.border);
+    doc.setLineWidth(0.008);
+    doc.rect(MARGIN_X, y, CONTENT_W, rowH, 'FD');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    setText(doc, COLORS.ink);
+    let colX = MARGIN_X;
+    for (const col of bomCols) {
+      const tx = col.align === 'right' ? colX + col.width - 0.1 : colX + 0.1;
+      doc.text(col.label, tx, y + 0.17, { align: col.align });
+      colX += col.width;
+    }
+    y += rowH;
+  };
+
+  drawBomTableHeader();
+
+  const rowH = 0.25;
+  if (cutList.bom.length === 0) {
+    setFill(doc, COLORS.white);
+    setDraw(doc, COLORS.border);
+    doc.rect(MARGIN_X, y, CONTENT_W, rowH, 'FD');
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(8);
+    setText(doc, COLORS.inkSubtle);
+    doc.text('No raw lumber required (assembly is empty).', MARGIN_X + 0.1, y + 0.165);
+    y += rowH;
+  } else {
+    for (let i = 0; i < cutList.bom.length; i++) {
+      if (y + rowH > FOOTER_RULE_Y - 0.2) {
+        doc.addPage();
+        y = drawPageHeader(doc, projectName, 'SHOPPING LIST (BOM) — CONTINUED');
+        drawBomTableHeader();
+      }
+      const entry = cutList.bom[i];
+      setFill(doc, i % 2 === 1 ? COLORS.stripeBg : COLORS.white);
+      setDraw(doc, COLORS.border);
+      doc.setLineWidth(0.006);
+      doc.rect(MARGIN_X, y, CONTENT_W, rowH, 'FD');
+
+      const notes: string[] = [];
+      if (entry.rippedNote) notes.push(entry.rippedNote);
+      if (entry.isCustomLength) notes.push('Custom length (> 16\')');
+
+      const cells = [
+        entry.stockLabel,
+        entry.boardLengthLabel,
+        String(entry.quantity),
+        `${formatFeetInches(entry.boardLength * entry.quantity)} (${formatLinearFeet(entry.boardLength * entry.quantity)})`,
+        notes.join(' · ') || '—',
+      ];
+
+      let colX = MARGIN_X;
+      for (let c = 0; c < bomCols.length; c++) {
+        const col = bomCols[c];
+        doc.setFont('helvetica', c === 0 || c === 2 ? 'bold' : 'normal');
+        doc.setFontSize(8);
+        setText(doc, COLORS.ink);
+        const tx = col.align === 'right' ? colX + col.width - 0.1 : colX + 0.1;
+        doc.text(fitTextToWidth(doc, cells[c], col.width - 0.18), tx, y + 0.165, {
+          align: col.align,
+        });
+        colX += col.width;
+      }
+      y += rowH;
+    }
+
+    // Totals footer row
+    setFill(doc, COLORS.headerBg);
+    setDraw(doc, COLORS.borderDark);
+    doc.setLineWidth(0.008);
+    doc.rect(MARGIN_X, y, CONTENT_W, rowH, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    setText(doc, COLORS.ink);
+    doc.text('TOTAL', MARGIN_X + 0.1, y + 0.165);
+    doc.text(String(totalBoards), MARGIN_X + bomCols[0].width + bomCols[1].width + bomCols[2].width - 0.1, y + 0.165, {
+      align: 'right',
+    });
+    doc.text(
+      `${formatFeetInches(cutList.totalBoardLength)} (${formatLinearFeet(cutList.totalBoardLength)})`,
+      MARGIN_X + bomCols[0].width + bomCols[1].width + bomCols[2].width + bomCols[3].width - 0.1,
+      y + 0.165,
+      { align: 'right' },
+    );
+    y += rowH;
+  }
+
+  y += 0.28;
+
+  // Section 2: Parts Schedule Table
+  ensureSpace(0.9, 'PARTS SCHEDULE — CONTINUED');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  setText(doc, COLORS.ink);
+  doc.text('PARTS SCHEDULE', MARGIN_X, y + 0.12);
+  y += 0.22;
+
+  const schedCols = [
+    { label: 'Part', width: 1.85, align: 'left' as const },
+    { label: 'Qty', width: 0.6, align: 'right' as const },
+    { label: 'Stock', width: 1.65, align: 'left' as const },
+    { label: 'Cut Length', width: 1.15, align: 'right' as const },
+    { label: 'End Cuts', width: 2.25, align: 'left' as const },
+  ];
+
+  const drawScheduleHeader = (): void => {
+    const hdrH = 0.26;
+    setFill(doc, COLORS.headerBg);
+    setDraw(doc, COLORS.border);
+    doc.setLineWidth(0.008);
+    doc.rect(MARGIN_X, y, CONTENT_W, hdrH, 'FD');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    setText(doc, COLORS.ink);
+    let colX = MARGIN_X;
+    for (const col of schedCols) {
+      const tx = col.align === 'right' ? colX + col.width - 0.1 : colX + 0.1;
+      doc.text(col.label, tx, y + 0.17, { align: col.align });
+      colX += col.width;
+    }
+    y += hdrH;
+  };
+
+  drawScheduleHeader();
+
+  if (cutList.schedule.length === 0) {
+    setFill(doc, COLORS.white);
+    setDraw(doc, COLORS.border);
+    doc.rect(MARGIN_X, y, CONTENT_W, rowH, 'FD');
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(8);
+    setText(doc, COLORS.inkSubtle);
+    doc.text('No parts placed in assembly.', MARGIN_X + 0.1, y + 0.165);
+  } else {
+    for (let i = 0; i < cutList.schedule.length; i++) {
+      if (y + rowH > FOOTER_RULE_Y - 0.14) {
+        doc.addPage();
+        y = drawPageHeader(doc, projectName, 'PARTS SCHEDULE — CONTINUED');
+        drawScheduleHeader();
+      }
+      const row = cutList.schedule[i];
+      setFill(doc, i % 2 === 1 ? COLORS.stripeBg : COLORS.white);
+      setDraw(doc, COLORS.border);
+      doc.setLineWidth(0.006);
+      doc.rect(MARGIN_X, y, CONTENT_W, rowH, 'FD');
+
+      const stockDisplay =
+        row.rippedWidth !== undefined
+          ? `${row.stockLabel} (rip ${formatInches(row.rippedWidth)})`
+          : row.stockLabel;
+
+      const cells = [
+        row.partId,
+        String(row.quantity),
+        stockDisplay,
+        formatInches(row.cutLength),
+        row.endCutsLabel,
+      ];
+
+      let colX = MARGIN_X;
+      for (let c = 0; c < schedCols.length; c++) {
+        const col = schedCols[c];
+        doc.setFont('helvetica', c === 0 ? 'bold' : 'normal');
+        doc.setFontSize(8);
+        setText(doc, COLORS.ink);
+        const tx = col.align === 'right' ? colX + col.width - 0.1 : colX + 0.1;
+        doc.text(fitTextToWidth(doc, cells[c], col.width - 0.18), tx, y + 0.165, {
+          align: col.align,
+        });
+        colX += col.width;
+      }
+      y += rowH;
+    }
+  }
+}
+
+/**
+ * Draw 45° diagonal hatch lines clipped mathematically inside rectangle (x0, y0, w, h).
+ */
+function drawHatchedRect(
+  doc: jsPDF,
+  x0: number,
+  y0: number,
+  w: number,
+  h: number,
+  spacing: number = 0.085,
+): void {
+  if (w <= 0.005 || h <= 0.005) return;
+  setDraw(doc, COLORS.hatchStroke);
+  doc.setLineWidth(0.006);
+
+  const maxS = w + h;
+  for (let s = spacing; s < maxS; s += spacing) {
+    const dx1 = Math.max(0, s - h);
+    const dy1 = s - dx1;
+    const dx2 = Math.min(w, s);
+    const dy2 = s - dx2;
+    if (dx2 - dx1 > 0.002) {
+      doc.line(x0 + dx1, y0 + dy1, x0 + dx2, y0 + dy2);
+    }
+  }
+}
+
+/**
+ * Draw a single 1D board cutting diagram card.
+ */
+function drawBoardDiagramCard(
+  doc: jsPDF,
+  board: BoardCutPlan,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): void {
+  // Card container
+  setFill(doc, COLORS.white);
+  setDraw(doc, COLORS.border);
+  doc.setLineWidth(0.01);
+  doc.rect(x, y, w, h, 'FD');
+
+  // Top header row inside card
+  const headerH = 0.25;
+  setFill(doc, COLORS.headerBg);
+  doc.rect(x, y, w, headerH, 'FD');
+
+  const boardTitle = `Board #${board.boardIndex} — ${board.headerLabel} @ ${formatFeetInches(board.boardLength)}${board.isCustomLength ? ' [CUSTOM]' : ''}`;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.2);
+  setText(doc, COLORS.ink);
+  doc.text(fitTextToWidth(doc, boardTitle, w * 0.56), x + 0.12, y + 0.165);
+
+  const metrics = `Used ${formatInches(board.usedLength)} · Offcut ${formatInches(board.offcutLength)} · Yield ${board.yieldPercent.toFixed(1)}%`;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  setText(doc, COLORS.inkMuted);
+  doc.text(metrics, x + w - 0.12, y + 0.165, { align: 'right' });
+
+  // Ruler & Board bar geometry
+  const barX = x + 0.18;
+  const barW = w - 0.36;
+  const rulerBaseY = y + 0.49;
+  const barY = rulerBaseY + 0.05;
+  const barH = 0.62;
+  const safeBoardLen = Math.max(board.boardLength, 1);
+  const pxPerInch = barW / safeBoardLen;
+
+  // Proportional tick ruler (0" to boardLength")
+  const majorStep = safeBoardLen > 144 ? 24 : 12;
+  const minorStep = majorStep / 2;
+
+  setDraw(doc, COLORS.inkSubtle);
+  doc.setLineWidth(0.006);
+  doc.line(barX, rulerBaseY, barX + barW, rulerBaseY);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(6.5);
+  setText(doc, COLORS.inkSubtle);
+
+  for (let inch = 0; inch <= safeBoardLen + 1e-6; inch += minorStep) {
+    const clampedInch = Math.min(inch, safeBoardLen);
+    const tx = barX + clampedInch * pxPerInch;
+    const isMajor = Math.abs(clampedInch % majorStep) < 1e-4 || Math.abs(clampedInch - safeBoardLen) < 1e-4;
+    const tickH = isMajor ? 0.06 : 0.032;
+    doc.line(tx, rulerBaseY - tickH, tx, rulerBaseY);
+    if (isMajor) {
+      const tickLabel = `${Math.round(clampedInch)}"`;
+      const align = clampedInch === 0 ? 'left' : Math.abs(clampedInch - safeBoardLen) < 1e-4 ? 'right' : 'center';
+      doc.text(tickLabel, tx, rulerBaseY - 0.085, { align });
+    }
+  }
+  // Ensure exact end tick if boardLength wasn't a multiple of minorStep (e.g. custom length)
+  if (Math.abs(safeBoardLen % minorStep) >= 1e-4) {
+    const endX = barX + barW;
+    doc.line(endX, rulerBaseY - 0.06, endX, rulerBaseY);
+    doc.text(`${Math.round(safeBoardLen)}"`, endX, rulerBaseY - 0.085, { align: 'right' });
+  }
+
+  // Outer board bar background
+  setFill(doc, COLORS.white);
+  setDraw(doc, COLORS.borderDark);
+  doc.setLineWidth(0.01);
+  doc.rect(barX, barY, barW, barH, 'FD');
+
+  // Render each cut segment + kerf mark
+  for (let i = 0; i < board.segments.length; i++) {
+    const seg = board.segments[i];
+    const segX = barX + seg.start * pxPerInch;
+    const segW = Math.max(0.015, seg.cutLength * pxPerInch);
+
+    setFill(doc, COLORS.woodFill);
+    setDraw(doc, COLORS.woodStroke);
+    doc.setLineWidth(0.008);
+    doc.rect(segX, barY, segW, barH, 'FD');
+
+    // Subtle angled slash markers at non-square miter/bevel ends
+    const slashDx = Math.min(0.08, segW * 0.22);
+    if (!seg.leftEnd.isSquare && segW > 0.14) {
+      setDraw(doc, COLORS.amberAccent);
+      doc.setLineWidth(0.01);
+      doc.line(segX + 0.015, barY + barH - 0.02, segX + 0.015 + slashDx, barY + 0.02);
+    }
+    if (!seg.rightEnd.isSquare && segW > 0.14) {
+      setDraw(doc, COLORS.amberAccent);
+      doc.setLineWidth(0.01);
+      doc.line(segX + segW - 0.015 - slashDx, barY + barH - 0.02, segX + segW - 0.015, barY + 0.02);
+    }
+
+    // Segment internal text labels (adapt gracefully to narrow segments)
+    const cx = segX + segW * 0.5;
+    const innerMaxW = segW - 0.08;
+    const angleBadge = formatSegmentAnglesBadge(seg);
+    const lenLabel = formatInches(seg.cutLength);
+
+    if (innerMaxW >= 0.34) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.8);
+      setText(doc, COLORS.ink);
+      const nameText = fitTextToWidth(doc, seg.partId, innerMaxW);
+      if (angleBadge && innerMaxW >= 0.62) {
+        doc.text(nameText, cx, barY + 0.2, { align: 'center' });
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.2);
+        setText(doc, COLORS.inkMuted);
+        doc.text(fitTextToWidth(doc, lenLabel, innerMaxW), cx, barY + 0.37, { align: 'center' });
+        doc.setFontSize(6.4);
+        setText(doc, COLORS.amberAccent);
+        doc.text(fitTextToWidth(doc, angleBadge, innerMaxW), cx, barY + 0.53, { align: 'center' });
+      } else {
+        doc.text(nameText, cx, barY + 0.26, { align: 'center' });
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.2);
+        setText(doc, COLORS.inkMuted);
+        doc.text(fitTextToWidth(doc, lenLabel, innerMaxW), cx, barY + 0.46, { align: 'center' });
+      }
+    } else if (innerMaxW >= 0.16) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.5);
+      setText(doc, COLORS.ink);
+      doc.text(String(i + 1), cx, barY + 0.35, { align: 'center' });
+    }
+
+    // Kerf bar immediately following this segment
+    if (seg.kerfAfter > 0 && seg.end < safeBoardLen - 1e-4) {
+      const kerfX = barX + seg.end * pxPerInch;
+      const kerfW = Math.max(0.018, seg.kerfAfter * pxPerInch);
+      const clampedW = Math.min(kerfW, barX + barW - kerfX);
+      if (clampedW > 0) {
+        setFill(doc, COLORS.kerfDark);
+        doc.rect(kerfX, barY, clampedW, barH, 'F');
+      }
+    }
+  }
+
+  // Hatched offcut remainder
+  const offcutStart = Math.min(safeBoardLen, Math.max(0, board.usedLength));
+  const offcutW = Math.max(0, (safeBoardLen - offcutStart) * pxPerInch);
+  if (board.offcutLength > 0.01 && offcutW > 0.015) {
+    const offX = barX + offcutStart * pxPerInch;
+    setFill(doc, COLORS.stripeBg);
+    doc.rect(offX, barY, offcutW, barH, 'F');
+    drawHatchedRect(doc, offX, barY, offcutW, barH, 0.085);
+    setDraw(doc, COLORS.borderDark);
+    doc.setLineWidth(0.008);
+    doc.rect(offX, barY, offcutW, barH, 'S');
+
+    if (offcutW >= 0.68) {
+      const offLabel = `Offcut ${formatInches(board.offcutLength)}`;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.8);
+      const lw = Math.min(offcutW - 0.1, doc.getTextWidth(offLabel) + 0.1);
+      const lx = offX + offcutW * 0.5;
+      setFill(doc, COLORS.white);
+      doc.rect(lx - lw * 0.5, barY + barH * 0.5 - 0.08, lw, 0.16, 'F');
+      setText(doc, COLORS.inkSubtle);
+      doc.text(fitTextToWidth(doc, offLabel, offcutW - 0.14), lx, barY + barH * 0.5 + 0.03, {
+        align: 'center',
+      });
+    }
+  }
+
+  // Crisp outer frame redraw so borders stay clean over hatches & kerfs
+  setDraw(doc, COLORS.borderDark);
+  doc.setLineWidth(0.01);
+  doc.rect(barX, barY, barW, barH, 'S');
+
+  // Tape-measure summary strip along bottom of card
+  const stripY = barY + barH + 0.2;
+  const summaryItems = board.segments.map((seg, idx) => {
+    const angleNote = formatSegmentAnglesBadge(seg);
+    return `${idx + 1}. ${seg.partId} (${formatInches(seg.start)}–${formatInches(seg.end)}${angleNote ? `, ${angleNote}` : ''})`;
+  });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(6.8);
+  setText(doc, COLORS.inkMuted);
+  doc.text(fitTextToWidth(doc, summaryItems.join('  ·  '), barW), barX, stripY);
+}
+
+/**
+ * Draw Page 3+: 1D Board Cutting Diagrams (5 boards per page, auto-paginated).
+ */
+function renderBoardCuttingDiagramPages(doc: jsPDF, params: PlanPdfParams): void {
+  const { projectName, kerf, cutList } = params;
+  const boards = cutList.boards;
+
+  if (boards.length === 0) {
+    doc.addPage();
+    const y = drawPageHeader(
+      doc,
+      projectName,
+      '1D BOARD CUTTING DIAGRAMS',
+      `Saw Kerf ${formatInches(kerf)}`,
+    );
+    setFill(doc, COLORS.stripeBg);
+    setDraw(doc, COLORS.border);
+    doc.setLineWidth(0.01);
+    doc.rect(MARGIN_X, y + 0.2, CONTENT_W, 1.4, 'FD');
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(9.5);
+    setText(doc, COLORS.inkSubtle);
+    doc.text(
+      'No cutting diagrams — place parts in the Assembly to generate an optimized cut list.',
+      MARGIN_X + CONTENT_W * 0.5,
+      y + 0.94,
+      { align: 'center' },
+    );
+    return;
+  }
+
+  const totalDiagramPages = Math.ceil(boards.length / BOARDS_PER_PAGE);
+  const cardH = 1.66;
+  const cardGap = 0.14;
+
+  for (let pageIdx = 0; pageIdx < totalDiagramPages; pageIdx++) {
+    doc.addPage();
+    const start = pageIdx * BOARDS_PER_PAGE;
+    const end = Math.min(boards.length, start + BOARDS_PER_PAGE);
+    const subtitle = `Boards ${start + 1}–${end} of ${boards.length} · Saw Kerf ${formatInches(kerf)} · Scale proportional to board length`;
+    let y = drawPageHeader(doc, projectName, '1D BOARD CUTTING DIAGRAMS', subtitle);
+
+    for (let i = start; i < end; i++) {
+      drawBoardDiagramCard(doc, boards[i], MARGIN_X, y, CONTENT_W, cardH);
+      y += cardH + cardGap;
+    }
+  }
+}
+
+/**
+ * Stamp consistent page footers (`Page X of Y`) on every page.
+ */
+function renderFooters(doc: jsPDF, projectName: string, planDate: Date): void {
+  const totalPages = doc.getNumberOfPages();
+  const dateStr = formatIsoDate(planDate);
+
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+    setDraw(doc, COLORS.border);
+    doc.setLineWidth(0.008);
+    doc.line(MARGIN_X, FOOTER_RULE_Y, MARGIN_X + CONTENT_W, FOOTER_RULE_Y);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    setText(doc, COLORS.inkSubtle);
+    doc.text(`Knifeline CAD · ${projectName} · ${dateStr}`, MARGIN_X, FOOTER_TEXT_Y);
+    doc.text(`Page ${p} of ${totalPages}`, MARGIN_X + CONTENT_W, FOOTER_TEXT_Y, { align: 'right' });
+  }
+}
+
+/**
+ * Build a clean kebab-case PDF filename from a project name (e.g. "Sawhorse" -> "sawhorse-plan.pdf").
+ */
+export function buildPlanPdfFileName(projectName: string): string {
+  const slug = projectName
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return `${slug || 'knifeline'}-plan.pdf`;
+}
+
+/**
+ * Compose a complete multi-page US Letter workshop plan PDF document.
+ * Pure function taking pre-captured views so it runs identically in browser & Node tests.
+ */
+export function generatePlanPdf(params: PlanPdfParams): jsPDF {
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'in',
+    format: 'letter',
+  });
+
+  const projectName = params.projectName.trim() || 'Untitled Project';
+  const normalizedParams: PlanPdfParams = { ...params, projectName };
+  const planDate = params.date ?? new Date();
+
+  // Page 1: Assembly Plan (2×2 views + vector dimension arrows)
+  renderAssemblyPlanPage(doc, normalizedParams, planDate);
+
+  // Page 2+: Shopping List (BOM) & Parts Schedule
+  doc.addPage();
+  renderShoppingListAndSchedulePages(doc, normalizedParams);
+
+  // Page 3+: 1D Board Cutting Diagrams (5 boards/page)
+  renderBoardCuttingDiagramPages(doc, normalizedParams);
+
+  // Stamp Page X of Y footers across all pages
+  renderFooters(doc, projectName, planDate);
+
+  return doc;
+}
+
+/**
+ * Generate the PDF and return an object Blob URL suitable for `<iframe src={blobUrl}>`.
+ * Callers should revoke prior URLs via `URL.revokeObjectURL(url)` on regeneration.
+ */
+export function generatePlanPdfBlobUrl(params: PlanPdfParams): string {
+  const doc = generatePlanPdf(params);
+  const blobUrl = doc.output('bloburl');
+  return typeof blobUrl === 'string' ? blobUrl : String(blobUrl);
+}
+
+/**
+ * Generate and trigger a browser download of `<project-name>-plan.pdf`.
+ */
+export function downloadPlanPdf(params: PlanPdfParams, fileName?: string): void {
+  const doc = generatePlanPdf(params);
+  doc.save(fileName ?? buildPlanPdfFileName(params.projectName));
+}

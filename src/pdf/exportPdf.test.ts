@@ -1,0 +1,259 @@
+import { describe, expect, it } from 'vitest';
+import type { BoardCutPlan, CutListResult, PartInstance } from '../types.ts';
+import { evaluateCutScript, SAWHORSE_DSL } from '../dsl/evaluator.ts';
+import { optimizeCutList } from '../cutlist/optimizer.ts';
+import type { CapturedAssemblyViews, PdfViewName } from '../viewport/PdfRenderer.ts';
+import { buildPlanPdfFileName, generatePlanPdf } from './exportPdf.ts';
+
+// Minimal valid 1x1 white PNG data URL for headless Node PDF tests
+const STUB_1X1_PNG =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==';
+
+function makeStubCapturedViews(
+  overallSize: { length: number; width: number; height: number } = {
+    length: 36,
+    width: 20.5,
+    height: 31.25,
+  },
+): CapturedAssemblyViews {
+  const isEmpty =
+    overallSize.length === 0 && overallSize.width === 0 && overallSize.height === 0;
+  const makeView = (view: PdfViewName) => ({
+    view,
+    dataUrl: STUB_1X1_PNG,
+    widthPx: 900,
+    heightPx: 675,
+    projectedBounds: isEmpty
+      ? { minU: 0.5, maxU: 0.5, minV: 0.5, maxV: 0.5 }
+      : { minU: 0.15, maxU: 0.85, minV: 0.18, maxV: 0.82 },
+  });
+
+  return {
+    views: {
+      isometric: makeView('isometric'),
+      front: makeView('front'),
+      side: makeView('side'),
+      top: makeView('top'),
+    },
+    overallSize,
+  };
+}
+
+function makeInstance(id: string, partId: string, label: string): PartInstance {
+  return {
+    id,
+    partId,
+    label,
+    position: [0, 0, 0],
+    quaternion: [0, 0, 0, 1],
+  };
+}
+
+/**
+ * Decode WinAnsi-encoded PDF string bytes (`\x97` -> `—`, `\x96` -> `–`, `\x95` -> `•`)
+ * and unescape PDF literal string parentheses (`\(` -> `(`, `\)` -> `)`) for readable assertions.
+ */
+function decodePdfStreams(rawPdf: string): string {
+  return rawPdf
+    .replace(/\x97/g, '—')
+    .replace(/\x96/g, '–')
+    .replace(/\x95/g, '•')
+    .replace(/\\\(/g, '(')
+    .replace(/\\\)/g, ')')
+    .replace(/\\\\/g, '\\');
+}
+
+describe('generatePlanPdf', () => {
+  it('generates a valid multi-page Sawhorse plan PDF with title, BOM, parts schedule, and board diagrams', () => {
+    const evalResult = evaluateCutScript(SAWHORSE_DSL, 0.125);
+    expect(evalResult.diagnostics).toEqual([]);
+
+    const instances: PartInstance[] = [
+      makeInstance('i-top', 'top_beam', 'top_beam #1'),
+      makeInstance('i-leg-1', 'leg', 'leg #1'),
+      makeInstance('i-leg-2', 'leg', 'leg #2'),
+      makeInstance('i-leg-3', 'leg', 'leg #3'),
+      makeInstance('i-leg-4', 'leg', 'leg #4'),
+      makeInstance('i-brace-1', 'brace', 'brace #1'),
+      makeInstance('i-brace-2', 'brace', 'brace #2'),
+      makeInstance('i-gusset-1', 'gusset', 'gusset #1'),
+      makeInstance('i-gusset-2', 'gusset', 'gusset #2'),
+    ];
+
+    const cutList = optimizeCutList(evalResult.parts, instances, 0.125);
+    expect(cutList.boards.length).toBeGreaterThanOrEqual(2);
+
+    const doc = generatePlanPdf({
+      projectName: 'Sawhorse',
+      kerf: 0.125,
+      cutList,
+      capturedViews: makeStubCapturedViews({ length: 36, width: 20.5, height: 31.25 }),
+      date: new Date('2026-12-07T12:00:00Z'),
+    });
+
+    const rawPdf = doc.output();
+    const decodedPdf = decodePdfStreams(rawPdf);
+
+    // Valid PDF header and at least 3 pages (Assembly Plan, BOM/Schedule, Cutting Diagrams)
+    expect(rawPdf.startsWith('%PDF-')).toBe(true);
+    expect(doc.getNumberOfPages()).toBeGreaterThanOrEqual(3);
+
+    // Page 1 title block, date, kerf, and fractional overall dimensions
+    expect(decodedPdf).toContain('SAWHORSE — ASSEMBLY PLAN');
+    expect(decodedPdf).toContain('2026-12-07');
+    expect(decodedPdf).toContain('1/8"');
+    expect(decodedPdf).toContain('36" × 20 1/2" × 31 1/4"');
+
+    // Page 2 BOM & Parts Schedule content
+    expect(decodedPdf).toContain('RAW LUMBER SHOPPING LIST (BOM)');
+    expect(decodedPdf).toContain('PARTS SCHEDULE');
+    expect(decodedPdf).toContain('2x4');
+    expect(decodedPdf).toContain('1x6');
+    expect(decodedPdf).toContain("8'-0\"");
+    expect(decodedPdf).toContain('top_beam');
+    expect(decodedPdf).toContain('leg');
+    expect(decodedPdf).toContain('brace');
+    expect(decodedPdf).toContain('gusset');
+
+    // Page 3 cutting diagrams
+    expect(decodedPdf).toContain('1D BOARD CUTTING DIAGRAMS');
+    expect(decodedPdf).toContain('Board #1');
+    expect(decodedPdf).toContain(`Page 1 of ${doc.getNumberOfPages()}`);
+  });
+
+  it('paginates 12 boards cleanly across 3 diagram pages (5 boards per page -> 5 total pages)', () => {
+    const boards: BoardCutPlan[] = Array.from({ length: 12 }, (_, idx) => {
+      const boardIndex = idx + 1;
+      return {
+        boardIndex,
+        groupKey: '2x4',
+        stockProfile: { label: '2x4', thickness: 1.5, width: 3.5, isNominal: true },
+        headerLabel: '2x4',
+        boardLength: 96,
+        isCustomLength: false,
+        segments: [
+          {
+            partId: `rail_${boardIndex}`,
+            start: 0,
+            end: 42,
+            cutLength: 42,
+            kerfAfter: 0.125,
+            leftEnd: { miterDeg: 0, bevelDeg: 0, isSquare: true, label: 'Square' },
+            rightEnd: { miterDeg: 15, bevelDeg: 0, isSquare: false, label: '15° miter' },
+          },
+          {
+            partId: `stile_${boardIndex}`,
+            start: 42.125,
+            end: 82.125,
+            cutLength: 40,
+            kerfAfter: 0.125,
+            leftEnd: { miterDeg: 0, bevelDeg: 0, isSquare: true, label: 'Square' },
+            rightEnd: { miterDeg: 0, bevelDeg: 0, isSquare: true, label: 'Square' },
+          },
+        ],
+        usedLength: 82.25,
+        offcutLength: 13.75,
+        yieldPercent: (82 / 96) * 100,
+      };
+    });
+
+    const cutList: CutListResult = {
+      kerf: 0.125,
+      boards,
+      bom: [
+        {
+          stockLabel: '2x4',
+          boardLength: 96,
+          boardLengthLabel: "8'-0\"",
+          quantity: 12,
+        },
+      ],
+      schedule: [
+        {
+          partId: 'rail_1',
+          quantity: 12,
+          stockLabel: '2x4',
+          cutLength: 42,
+          leftEnd: { miterDeg: 0, bevelDeg: 0, isSquare: true, label: 'Square' },
+          rightEnd: { miterDeg: 15, bevelDeg: 0, isSquare: false, label: '15° miter' },
+          endCutsLabel: 'Square / 15° miter',
+        },
+      ],
+      totalPartLength: 12 * 82,
+      totalBoardLength: 12 * 96,
+      overallYieldPercent: (82 / 96) * 100,
+      warnings: [],
+    };
+
+    const doc = generatePlanPdf({
+      projectName: 'Workbench Frame',
+      kerf: 0.125,
+      cutList,
+      capturedViews: makeStubCapturedViews({ length: 72, width: 30, height: 34 }),
+      date: new Date('2026-12-07T12:00:00Z'),
+    });
+
+    // Page 1 (Assembly) + Page 2 (BOM/Schedule) + 3 diagram pages (5 + 5 + 2 = 12 boards)
+    expect(doc.getNumberOfPages()).toBe(5);
+    const rawPdf = doc.output();
+    const decodedPdf = decodePdfStreams(rawPdf);
+    expect(rawPdf.startsWith('%PDF-')).toBe(true);
+    expect(decodedPdf).toContain('Board #1');
+    expect(decodedPdf).toContain('Board #5');
+    expect(decodedPdf).toContain('Board #6');
+    expect(decodedPdf).toContain('Board #10');
+    expect(decodedPdf).toContain('Board #11');
+    expect(decodedPdf).toContain('Board #12');
+    expect(decodedPdf).toContain('Boards 11–12 of 12');
+    expect(decodedPdf).toContain('Page 5 of 5');
+  });
+
+  it('handles an empty assembly gracefully without throwing', () => {
+    const emptyCutList = optimizeCutList(new Map(), [], 0.125);
+    const doc = generatePlanPdf({
+      projectName: 'Empty Project',
+      kerf: 0.125,
+      cutList: emptyCutList,
+      capturedViews: makeStubCapturedViews({ length: 0, width: 0, height: 0 }),
+      date: new Date('2026-12-07T12:00:00Z'),
+    });
+
+    expect(doc.getNumberOfPages()).toBe(3);
+    const rawPdf = doc.output();
+    const decodedPdf = decodePdfStreams(rawPdf);
+    expect(rawPdf.startsWith('%PDF-')).toBe(true);
+    expect(decodedPdf).toContain('EMPTY PROJECT — ASSEMBLY PLAN');
+    expect(decodedPdf).toContain('No parts placed in assembly');
+    expect(decodedPdf).toContain('No raw lumber required');
+  });
+
+  it('renders custom-length warnings on Page 2 when present in CutListResult', () => {
+    const dsl = `stock 2x6 20'\ncrosscut 200" -> mega_beam, _\n`;
+    const evalResult = evaluateCutScript(dsl, 0.125);
+    const cutList = optimizeCutList(
+      evalResult.parts,
+      [makeInstance('m1', 'mega_beam', 'mega_beam #1')],
+      0.125,
+    );
+    expect(cutList.warnings.length).toBeGreaterThan(0);
+
+    const doc = generatePlanPdf({
+      projectName: 'Long Span Beam',
+      kerf: 0.125,
+      cutList,
+      capturedViews: makeStubCapturedViews({ length: 200, width: 5.5, height: 1.5 }),
+      date: new Date('2026-12-07T12:00:00Z'),
+    });
+
+    const decodedPdf = decodePdfStreams(doc.output());
+    expect(decodedPdf).toContain('CUSTOM LENGTH / OPTIMIZER NOTICES');
+    expect(decodedPdf).toContain('mega_beam');
+    expect(decodedPdf).toContain('[CUSTOM]');
+  });
+
+  it('sanitizes project names into clean download filenames', () => {
+    expect(buildPlanPdfFileName('Sawhorse')).toBe('sawhorse-plan.pdf');
+    expect(buildPlanPdfFileName('Shop Workbench #2!')).toBe('shop-workbench-2-plan.pdf');
+    expect(buildPlanPdfFileName('   ')).toBe('knifeline-plan.pdf');
+  });
+});

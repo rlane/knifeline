@@ -1,0 +1,543 @@
+import type {
+  AngleSnapSettings,
+  GridSnapSettings,
+  PartInstance,
+  ProjectFile,
+  ProjectSettings,
+} from '../types';
+
+export const PROJECT_SCHEMA_VERSION = 1 as const;
+export const PROJECT_FILE_EXTENSION = '.knifeline.json';
+
+export interface FilePickerAcceptType {
+  description?: string;
+  accept: Record<string, string[]>;
+}
+
+export interface OpenFilePickerOptions {
+  multiple?: boolean;
+  excludeAcceptAllOption?: boolean;
+  types?: FilePickerAcceptType[];
+}
+
+export interface SaveFilePickerOptions {
+  suggestedName?: string;
+  excludeAcceptAllOption?: boolean;
+  types?: FilePickerAcceptType[];
+}
+
+export interface OpenProjectResult {
+  project: ProjectFile;
+  fileName: string;
+  handle: FileSystemFileHandle | null;
+}
+
+export interface SaveProjectResult {
+  fileName: string;
+  handle: FileSystemFileHandle | null;
+}
+
+declare global {
+  interface Window {
+    showOpenFilePicker?: (
+      options?: OpenFilePickerOptions,
+    ) => Promise<FileSystemFileHandle[]>;
+    showSaveFilePicker?: (
+      options?: SaveFilePickerOptions,
+    ) => Promise<FileSystemFileHandle>;
+  }
+}
+
+export class ProjectValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ProjectValidationError';
+  }
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isPositiveFiniteNumber(value: unknown): value is number {
+  return isFiniteNumber(value) && value > 0;
+}
+
+function isAbortError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'name' in error &&
+    (error as { name?: unknown }).name === 'AbortError'
+  );
+}
+
+function createPickerTypes(): FilePickerAcceptType[] {
+  // Chromium rejects multi-dot extensions like ".knifeline.json" inside accept.
+  return [
+    {
+      description: 'Knifeline Project',
+      accept: { 'application/json': ['.json'] },
+    },
+  ];
+}
+
+export function slugifyProjectName(name: string): string {
+  const withoutExt = name
+    .trim()
+    .replace(/\.knifeline\.json$/i, '')
+    .replace(/\.json$/i, '');
+  const slug = withoutExt
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return slug.length > 0 ? slug : 'project';
+}
+
+export function validateProjectFile(data: unknown): ProjectFile {
+  if (!isPlainObject(data)) {
+    throw new ProjectValidationError(
+      'Invalid project file: expected a JSON object at the top level.',
+    );
+  }
+
+  if (data.schemaVersion === undefined) {
+    throw new ProjectValidationError(
+      'Invalid project file: missing "schemaVersion" (expected 1).',
+    );
+  }
+  if (data.schemaVersion !== PROJECT_SCHEMA_VERSION) {
+    throw new ProjectValidationError(
+      `Unsupported project file version (${String(data.schemaVersion)}): Knifeline only supports schemaVersion ${PROJECT_SCHEMA_VERSION}.`,
+    );
+  }
+
+  if (typeof data.name !== 'string' || data.name.trim().length === 0) {
+    throw new ProjectValidationError(
+      'Invalid project file: "name" must be a non-empty string.',
+    );
+  }
+
+  if (!isPlainObject(data.settings)) {
+    throw new ProjectValidationError(
+      'Invalid project file: "settings" must be an object.',
+    );
+  }
+  const rawSettings = data.settings;
+
+  if (rawSettings.units !== 'imperial') {
+    throw new ProjectValidationError(
+      `Invalid project file: "settings.units" must be "imperial" (received ${JSON.stringify(rawSettings.units)}).`,
+    );
+  }
+
+  if (!isPositiveFiniteNumber(rawSettings.kerf)) {
+    throw new ProjectValidationError(
+      'Invalid project file: "settings.kerf" must be a positive finite number.',
+    );
+  }
+
+  if (!isPlainObject(rawSettings.gridSnap)) {
+    throw new ProjectValidationError(
+      'Invalid project file: "settings.gridSnap" must be an object.',
+    );
+  }
+  const rawGridSnap = rawSettings.gridSnap;
+  if (typeof rawGridSnap.enabled !== 'boolean') {
+    throw new ProjectValidationError(
+      'Invalid project file: "settings.gridSnap.enabled" must be a boolean.',
+    );
+  }
+  if (!isPositiveFiniteNumber(rawGridSnap.step)) {
+    throw new ProjectValidationError(
+      'Invalid project file: "settings.gridSnap.step" must be a positive finite number.',
+    );
+  }
+
+  if (!isPlainObject(rawSettings.angleSnap)) {
+    throw new ProjectValidationError(
+      'Invalid project file: "settings.angleSnap" must be an object.',
+    );
+  }
+  const rawAngleSnap = rawSettings.angleSnap;
+  if (typeof rawAngleSnap.enabled !== 'boolean') {
+    throw new ProjectValidationError(
+      'Invalid project file: "settings.angleSnap.enabled" must be a boolean.',
+    );
+  }
+  if (!isPositiveFiniteNumber(rawAngleSnap.stepDeg)) {
+    throw new ProjectValidationError(
+      'Invalid project file: "settings.angleSnap.stepDeg" must be a positive finite number.',
+    );
+  }
+
+  if (typeof data.cutScript !== 'string') {
+    throw new ProjectValidationError(
+      'Invalid project file: "cutScript" must be a string.',
+    );
+  }
+
+  if (!isPlainObject(data.assembly)) {
+    throw new ProjectValidationError(
+      'Invalid project file: "assembly" must be an object.',
+    );
+  }
+  const rawAssembly = data.assembly;
+
+  if (!Array.isArray(rawAssembly.instances)) {
+    throw new ProjectValidationError(
+      'Invalid project file: "assembly.instances" must be an array.',
+    );
+  }
+
+  const instances: PartInstance[] = rawAssembly.instances.map((item, index) => {
+    const path = `assembly.instances[${index}]`;
+    if (!isPlainObject(item)) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}" must be an object.`,
+      );
+    }
+
+    if (typeof item.id !== 'string' || item.id.trim().length === 0) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}.id" must be a non-empty string.`,
+      );
+    }
+
+    if (typeof item.label !== 'string') {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}.label" must be a string.`,
+      );
+    }
+
+    if (typeof item.partId !== 'string' || item.partId.trim().length === 0) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}.partId" must be a non-empty string.`,
+      );
+    }
+
+    if (
+      !Array.isArray(item.position) ||
+      item.position.length !== 3 ||
+      !item.position.every(isFiniteNumber)
+    ) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}.position" must be a 3-tuple of finite numbers.`,
+      );
+    }
+
+    if (
+      !Array.isArray(item.quaternion) ||
+      item.quaternion.length !== 4 ||
+      !item.quaternion.every(isFiniteNumber)
+    ) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}.quaternion" must be a 4-tuple of finite numbers.`,
+      );
+    }
+
+    const [qx, qy, qz, qw] = item.quaternion;
+    const normSq = qx * qx + qy * qy + qz * qz + qw * qw;
+    if (normSq <= 1e-12) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}.quaternion" must be a non-zero quaternion.`,
+      );
+    }
+
+    return {
+      id: item.id,
+      label: item.label,
+      partId: item.partId,
+      position: [item.position[0], item.position[1], item.position[2]],
+      quaternion: [qx, qy, qz, qw],
+    };
+  });
+
+  const gridSnap: GridSnapSettings = {
+    enabled: rawGridSnap.enabled,
+    step: rawGridSnap.step,
+  };
+  const angleSnap: AngleSnapSettings = {
+    enabled: rawAngleSnap.enabled,
+    stepDeg: rawAngleSnap.stepDeg,
+  };
+  const settings: ProjectSettings = {
+    units: 'imperial',
+    kerf: rawSettings.kerf,
+    gridSnap,
+    angleSnap,
+  };
+
+  return {
+    schemaVersion: PROJECT_SCHEMA_VERSION,
+    name: data.name,
+    settings,
+    cutScript: data.cutScript,
+    assembly: {
+      instances,
+    },
+  };
+}
+
+export function serializeProject(project: ProjectFile): string {
+  const validated = validateProjectFile(project);
+  return JSON.stringify(validated, null, 2);
+}
+
+export function parseProjectFile(jsonText: string): ProjectFile {
+  if (typeof jsonText !== 'string') {
+    throw new ProjectValidationError(
+      'Invalid project file: expected JSON text.',
+    );
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new ProjectValidationError(
+      `Invalid project file: malformed JSON (${detail}).`,
+    );
+  }
+
+  return validateProjectFile(parsed);
+}
+
+export function isFileSystemAccessSupported(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.showOpenFilePicker === 'function' &&
+    typeof window.showSaveFilePicker === 'function'
+  );
+}
+
+function openProjectWithInputFallback(): Promise<OpenProjectResult | null> {
+  if (typeof document === 'undefined') {
+    return Promise.reject(
+      new Error('Cannot open project file: browser document is unavailable.'),
+    );
+  }
+
+  return new Promise<OpenProjectResult | null>((resolve, reject) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.json';
+    if (input.style) {
+      input.style.display = 'none';
+    }
+
+    let settled = false;
+    const cleanup = () => {
+      input.removeEventListener('change', onChange);
+      input.removeEventListener('cancel', onCancel);
+      if (input.parentNode) {
+        input.parentNode.removeChild(input);
+      }
+    };
+
+    const finishResolve = (result: OpenProjectResult | null) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(result);
+    };
+
+    const finishReject = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
+    };
+
+    const onChange = () => {
+      const file = input.files?.[0];
+      if (!file) {
+        finishResolve(null);
+        return;
+      }
+
+      file
+        .text()
+        .then((text) => {
+          const project = parseProjectFile(text);
+          finishResolve({
+            project,
+            fileName: file.name,
+            handle: null,
+          });
+        })
+        .catch(finishReject);
+    };
+
+    const onCancel = () => {
+      finishResolve(null);
+    };
+
+    input.addEventListener('change', onChange);
+    input.addEventListener('cancel', onCancel);
+
+    if (document.body) {
+      document.body.appendChild(input);
+    }
+    input.click();
+  });
+}
+
+export async function openProjectFromDisk(): Promise<OpenProjectResult | null> {
+  if (!isFileSystemAccessSupported()) {
+    return openProjectWithInputFallback();
+  }
+
+  let handles: FileSystemFileHandle[];
+  try {
+    handles = await window.showOpenFilePicker!({
+      types: createPickerTypes(),
+    });
+  } catch (error) {
+    if (isAbortError(error)) {
+      return null;
+    }
+    throw error;
+  }
+
+  const handle = handles[0];
+  if (!handle) {
+    return null;
+  }
+
+  const file = await handle.getFile();
+  const text = await file.text();
+  const project = parseProjectFile(text);
+
+  return {
+    project,
+    fileName: file.name || handle.name,
+    handle,
+  };
+}
+
+function saveProjectWithBlobFallback(
+  jsonText: string,
+  suggestedName: string,
+): SaveProjectResult {
+  if (
+    typeof document === 'undefined' ||
+    typeof URL === 'undefined' ||
+    typeof URL.createObjectURL !== 'function'
+  ) {
+    throw new Error(
+      'Cannot save project file: browser download APIs are unavailable.',
+    );
+  }
+
+  const blob = new Blob([jsonText], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const revokeObjectURL =
+    typeof URL.revokeObjectURL === 'function'
+      ? URL.revokeObjectURL.bind(URL)
+      : null;
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = suggestedName;
+  if (anchor.style) {
+    anchor.style.display = 'none';
+  }
+
+  if (document.body) {
+    document.body.appendChild(anchor);
+  }
+  try {
+    anchor.click();
+  } finally {
+    if (anchor.parentNode) {
+      anchor.parentNode.removeChild(anchor);
+    }
+    if (revokeObjectURL) {
+      setTimeout(() => {
+        revokeObjectURL(url);
+      }, 100);
+    }
+  }
+
+  return {
+    fileName: suggestedName,
+    handle: null,
+  };
+}
+
+async function writeTextToHandle(
+  handle: FileSystemFileHandle,
+  jsonText: string,
+): Promise<void> {
+  const writable = await handle.createWritable();
+  try {
+    await writable.write(jsonText);
+    await writable.close();
+  } catch (error) {
+    if (typeof writable.abort === 'function') {
+      await writable.abort().catch(() => {});
+    }
+    throw error;
+  }
+}
+
+export async function saveProjectToDisk(
+  project: ProjectFile,
+  existingHandle: FileSystemFileHandle | null,
+  forceSaveAs = false,
+): Promise<SaveProjectResult | null> {
+  const jsonText = serializeProject(project);
+  const suggestedName = `${slugifyProjectName(project.name)}${PROJECT_FILE_EXTENSION}`;
+
+  if (existingHandle && !forceSaveAs) {
+    try {
+      await writeTextToHandle(existingHandle, jsonText);
+    } catch (error) {
+      if (isAbortError(error)) {
+        return null;
+      }
+      throw error;
+    }
+
+    return {
+      fileName: existingHandle.name || suggestedName,
+      handle: existingHandle,
+    };
+  }
+
+  if (!isFileSystemAccessSupported()) {
+    return saveProjectWithBlobFallback(jsonText, suggestedName);
+  }
+
+  let handle: FileSystemFileHandle;
+  try {
+    handle = await window.showSaveFilePicker!({
+      suggestedName,
+      types: createPickerTypes(),
+    });
+  } catch (error) {
+    if (isAbortError(error)) {
+      return null;
+    }
+    throw error;
+  }
+
+  try {
+    await writeTextToHandle(handle, jsonText);
+  } catch (error) {
+    if (isAbortError(error)) {
+      return null;
+    }
+    throw error;
+  }
+
+  return {
+    fileName: handle.name || suggestedName,
+    handle,
+  };
+}

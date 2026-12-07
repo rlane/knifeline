@@ -1,0 +1,604 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ProjectFile } from '../types';
+import {
+  ProjectValidationError,
+  isFileSystemAccessSupported,
+  openProjectFromDisk,
+  parseProjectFile,
+  saveProjectToDisk,
+  serializeProject,
+  slugifyProjectName,
+  validateProjectFile,
+  type OpenFilePickerOptions,
+  type SaveFilePickerOptions,
+} from './fileSystem';
+
+function makeValidProject(): ProjectFile {
+  return {
+    schemaVersion: 1,
+    name: 'Sawhorse',
+    settings: {
+      units: 'imperial',
+      kerf: 0.125,
+      gridSnap: { enabled: true, step: 0.125 },
+      angleSnap: { enabled: true, stepDeg: 15 },
+    },
+    cutScript: 'stock 2x4 8\'\ncrosscut 32" miter 15 -> leg, @\n',
+    assembly: {
+      instances: [
+        {
+          id: 'inst-1',
+          label: 'top_beam #1',
+          partId: 'top_beam',
+          position: [0, 28.25, 0],
+          quaternion: [0, 0, 0, 1],
+        },
+      ],
+    },
+  };
+}
+
+function makeAbortError(): Error {
+  const err = new Error('The user aborted a request.');
+  err.name = 'AbortError';
+  return err;
+}
+
+function makeMockHandle(name: string, initialText = '') {
+  let content = initialText;
+  const write = vi.fn(async (data: string) => {
+    content = data;
+  });
+  const close = vi.fn(async () => {});
+  const abort = vi.fn(async () => {});
+  const createWritable = vi.fn(async () => ({
+    write,
+    close,
+    abort,
+  }));
+  const getFile = vi.fn(async () => ({
+    name,
+    text: async () => content,
+  }));
+
+  const handle = {
+    kind: 'file',
+    name,
+    getFile,
+    createWritable,
+  } as unknown as FileSystemFileHandle;
+
+  return {
+    handle,
+    getFile,
+    createWritable,
+    write,
+    close,
+    abort,
+    getContent: () => content,
+  };
+}
+
+describe('slugifyProjectName', () => {
+  it('produces clean lowercase slugs and strips existing json extensions', () => {
+    expect(slugifyProjectName('Sawhorse')).toBe('sawhorse');
+    expect(slugifyProjectName('Shop Bench #2 (Heavy Duty)')).toBe(
+      'shop-bench-2-heavy-duty',
+    );
+    expect(slugifyProjectName('sawhorse.knifeline.json')).toBe('sawhorse');
+    expect(slugifyProjectName('MyProject.json')).toBe('myproject');
+    expect(slugifyProjectName('   ')).toBe('project');
+  });
+});
+
+describe('serializeProject and parseProjectFile', () => {
+  it('serializes pretty-printed 2-space JSON with schemaVersion 1 and round-trips cleanly', () => {
+    const project = makeValidProject();
+    const json = serializeProject(project);
+
+    expect(json).toContain('\n  "schemaVersion": 1,');
+    expect(json).toBe(JSON.stringify(project, null, 2));
+
+    const parsed = parseProjectFile(json);
+    expect(parsed).toEqual(project);
+    expect(parsed).not.toBe(project);
+    expect(parsed.assembly.instances[0].position).not.toBe(
+      project.assembly.instances[0].position,
+    );
+  });
+
+  it('accepts empty cutScript and empty instances array', () => {
+    const project = makeValidProject();
+    project.cutScript = '';
+    project.assembly.instances = [];
+
+    const parsed = parseProjectFile(serializeProject(project));
+    expect(parsed.cutScript).toBe('');
+    expect(parsed.assembly.instances).toEqual([]);
+  });
+
+  it('rejects malformed JSON with a clear ProjectValidationError', () => {
+    expect(() => parseProjectFile('{ "schemaVersion": 1, ')).toThrowError(
+      ProjectValidationError,
+    );
+    expect(() => parseProjectFile('{ "schemaVersion": 1, ')).toThrowError(
+      /malformed JSON/i,
+    );
+  });
+
+  it('rejects wrong or missing schemaVersion', () => {
+    const wrongVersion = { ...makeValidProject(), schemaVersion: 2 };
+    expect(() => parseProjectFile(JSON.stringify(wrongVersion))).toThrowError(
+      /schemaVersion/i,
+    );
+
+    const missingVersion = { ...makeValidProject() } as Record<string, unknown>;
+    delete missingVersion.schemaVersion;
+    expect(() => parseProjectFile(JSON.stringify(missingVersion))).toThrowError(
+      /missing "schemaVersion"/i,
+    );
+  });
+
+  it('rejects empty name and invalid settings including non-positive kerf', () => {
+    const emptyName = { ...makeValidProject(), name: '   ' };
+    expect(() => parseProjectFile(JSON.stringify(emptyName))).toThrowError(
+      /"name"/,
+    );
+
+    const zeroKerf = makeValidProject();
+    zeroKerf.settings.kerf = 0;
+    expect(() => parseProjectFile(JSON.stringify(zeroKerf))).toThrowError(
+      /"settings\.kerf"/,
+    );
+
+    const negativeKerf = makeValidProject();
+    negativeKerf.settings.kerf = -0.125;
+    expect(() => parseProjectFile(JSON.stringify(negativeKerf))).toThrowError(
+      /"settings\.kerf"/,
+    );
+
+    const badUnits = {
+      ...makeValidProject(),
+      settings: { ...makeValidProject().settings, units: 'metric' },
+    };
+    expect(() => parseProjectFile(JSON.stringify(badUnits))).toThrowError(
+      /"settings\.units"/,
+    );
+  });
+
+  it('rejects NaN, Infinity, null, and wrong-length position/quaternion tuples', () => {
+    const withNaNPosition = makeValidProject();
+    withNaNPosition.assembly.instances[0].position = [Number.NaN, 0, 0];
+
+    // Direct validation rejects NaN
+    expect(() => validateProjectFile(withNaNPosition)).toThrowError(
+      /position.*3-tuple of finite numbers/i,
+    );
+    // serializeProject refuses to silently write NaN as null
+    expect(() => serializeProject(withNaNPosition)).toThrowError(
+      ProjectValidationError,
+    );
+    // JSON.stringify turns NaN into null, which parseProjectFile rejects
+    expect(() =>
+      parseProjectFile(JSON.stringify(withNaNPosition)),
+    ).toThrowError(/position.*3-tuple of finite numbers/i);
+    // Raw non-standard JSON literal NaN is rejected as malformed JSON
+    expect(() =>
+      parseProjectFile(
+        serializeProject(makeValidProject()).replace('28.25', 'NaN'),
+      ),
+    ).toThrowError(ProjectValidationError);
+
+    const withInfinity = makeValidProject();
+    withInfinity.assembly.instances[0].position = [0, Number.POSITIVE_INFINITY, 0];
+    expect(() => validateProjectFile(withInfinity)).toThrowError(
+      /position.*3-tuple of finite numbers/i,
+    );
+
+    const badPosLength = makeValidProject() as unknown as {
+      assembly: { instances: Array<{ position: number[] }> };
+    };
+    badPosLength.assembly.instances[0].position = [0, 1];
+    expect(() => parseProjectFile(JSON.stringify(badPosLength))).toThrowError(
+      /position.*3-tuple of finite numbers/i,
+    );
+
+    const zeroQuat = makeValidProject();
+    zeroQuat.assembly.instances[0].quaternion = [0, 0, 0, 0];
+    expect(() => parseProjectFile(JSON.stringify(zeroQuat))).toThrowError(
+      /non-zero quaternion/i,
+    );
+
+    const badQuatLength = makeValidProject() as unknown as {
+      assembly: { instances: Array<{ quaternion: number[] }> };
+    };
+    badQuatLength.assembly.instances[0].quaternion = [0, 0, 1];
+    expect(() => parseProjectFile(JSON.stringify(badQuatLength))).toThrowError(
+      /quaternion.*4-tuple of finite numbers/i,
+    );
+  });
+
+  it('rejects non-string cutScript and non-array assembly.instances', () => {
+    const badScript = { ...makeValidProject(), cutScript: 42 };
+    expect(() => parseProjectFile(JSON.stringify(badScript))).toThrowError(
+      /"cutScript"/,
+    );
+
+    const badInstances = {
+      ...makeValidProject(),
+      assembly: { instances: {} },
+    };
+    expect(() => parseProjectFile(JSON.stringify(badInstances))).toThrowError(
+      /"assembly\.instances"/,
+    );
+  });
+});
+
+describe('File System Access API integration and fallbacks', () => {
+  const originalWindow = globalThis.window;
+  const originalDocument = globalThis.document;
+  const originalCreateObjectURL = URL.createObjectURL;
+  const originalRevokeObjectURL = URL.revokeObjectURL;
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    if (originalWindow === undefined) {
+      delete (globalThis as Record<string, unknown>).window;
+    } else {
+      Object.defineProperty(globalThis, 'window', {
+        value: originalWindow,
+        configurable: true,
+        writable: true,
+      });
+    }
+
+    if (originalDocument === undefined) {
+      delete (globalThis as Record<string, unknown>).document;
+    } else {
+      Object.defineProperty(globalThis, 'document', {
+        value: originalDocument,
+        configurable: true,
+        writable: true,
+      });
+    }
+
+    URL.createObjectURL = originalCreateObjectURL;
+    URL.revokeObjectURL = originalRevokeObjectURL;
+  });
+
+  function setMockWindow(mockWindow: Record<string, unknown>) {
+    Object.defineProperty(globalThis, 'window', {
+      value: mockWindow,
+      configurable: true,
+      writable: true,
+    });
+  }
+
+  it('detects File System Access API support accurately', () => {
+    delete (globalThis as Record<string, unknown>).window;
+    expect(isFileSystemAccessSupported()).toBe(false);
+
+    setMockWindow({ showOpenFilePicker: vi.fn() });
+    expect(isFileSystemAccessSupported()).toBe(false);
+
+    setMockWindow({
+      showOpenFilePicker: vi.fn(),
+      showSaveFilePicker: vi.fn(),
+    });
+    expect(isFileSystemAccessSupported()).toBe(true);
+  });
+
+  it('openProjectFromDisk passes ONLY [".json"] in accept and loads valid project', async () => {
+    const project = makeValidProject();
+    const mock = makeMockHandle(
+      'sawhorse.knifeline.json',
+      serializeProject(project),
+    );
+    const showOpenFilePicker = vi.fn(
+      async (_options?: OpenFilePickerOptions) => [mock.handle],
+    );
+    const showSaveFilePicker = vi.fn();
+
+    setMockWindow({ showOpenFilePicker, showSaveFilePicker });
+
+    const result = await openProjectFromDisk();
+
+    expect(showOpenFilePicker).toHaveBeenCalledTimes(1);
+    const passedOptions = showOpenFilePicker.mock.calls[0][0];
+    expect(passedOptions?.types).toEqual([
+      {
+        description: 'Knifeline Project',
+        accept: { 'application/json': ['.json'] },
+      },
+    ]);
+    expect(passedOptions?.types?.[0].accept['application/json']).toEqual([
+      '.json',
+    ]);
+
+    expect(result).toEqual({
+      project,
+      fileName: 'sawhorse.knifeline.json',
+      handle: mock.handle,
+    });
+  });
+
+  it('openProjectFromDisk returns null on AbortError', async () => {
+    const showOpenFilePicker = vi.fn(async () => {
+      throw makeAbortError();
+    });
+    setMockWindow({
+      showOpenFilePicker,
+      showSaveFilePicker: vi.fn(),
+    });
+
+    await expect(openProjectFromDisk()).resolves.toBeNull();
+  });
+
+  it('saveProjectToDisk calls showSaveFilePicker with slug suggestedName and ONLY [".json"] in accept', async () => {
+    const project = makeValidProject();
+    project.name = 'Shop Sawhorse #1';
+    const mock = makeMockHandle('shop-sawhorse-1.knifeline.json');
+    const showSaveFilePicker = vi.fn(
+      async (_options?: SaveFilePickerOptions) => mock.handle,
+    );
+
+    setMockWindow({
+      showOpenFilePicker: vi.fn(),
+      showSaveFilePicker,
+    });
+
+    const result = await saveProjectToDisk(project, null);
+
+    expect(showSaveFilePicker).toHaveBeenCalledTimes(1);
+    const passedOptions = showSaveFilePicker.mock.calls[0][0];
+    expect(passedOptions?.suggestedName).toBe('shop-sawhorse-1.knifeline.json');
+    expect(passedOptions?.types).toEqual([
+      {
+        description: 'Knifeline Project',
+        accept: { 'application/json': ['.json'] },
+      },
+    ]);
+    expect(passedOptions?.types?.[0].accept['application/json']).toEqual([
+      '.json',
+    ]);
+
+    expect(mock.createWritable).toHaveBeenCalledTimes(1);
+    expect(mock.write).toHaveBeenCalledWith(serializeProject(project));
+    expect(mock.close).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({
+      fileName: 'shop-sawhorse-1.knifeline.json',
+      handle: mock.handle,
+    });
+  });
+
+  it('saveProjectToDisk returns null when showSaveFilePicker throws AbortError', async () => {
+    const showSaveFilePicker = vi.fn(async () => {
+      throw makeAbortError();
+    });
+    setMockWindow({
+      showOpenFilePicker: vi.fn(),
+      showSaveFilePicker,
+    });
+
+    await expect(
+      saveProjectToDisk(makeValidProject(), null),
+    ).resolves.toBeNull();
+  });
+
+  it('saveProjectToDisk writes in-place to existingHandle without re-prompting', async () => {
+    const project = makeValidProject();
+    const existing = makeMockHandle('sawhorse.knifeline.json');
+    const showSaveFilePicker = vi.fn();
+
+    setMockWindow({
+      showOpenFilePicker: vi.fn(),
+      showSaveFilePicker,
+    });
+
+    const result = await saveProjectToDisk(project, existing.handle);
+
+    expect(showSaveFilePicker).not.toHaveBeenCalled();
+    expect(existing.createWritable).toHaveBeenCalledTimes(1);
+    expect(existing.write).toHaveBeenCalledWith(serializeProject(project));
+    expect(existing.close).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({
+      fileName: 'sawhorse.knifeline.json',
+      handle: existing.handle,
+    });
+  });
+
+  it('saveProjectToDisk prompts showSaveFilePicker when forceSaveAs is true', async () => {
+    const project = makeValidProject();
+    const existing = makeMockHandle('old.knifeline.json');
+    const fresh = makeMockHandle('new.knifeline.json');
+    const showSaveFilePicker = vi.fn(async () => fresh.handle);
+
+    setMockWindow({
+      showOpenFilePicker: vi.fn(),
+      showSaveFilePicker,
+    });
+
+    const result = await saveProjectToDisk(project, existing.handle, true);
+
+    expect(showSaveFilePicker).toHaveBeenCalledTimes(1);
+    expect(existing.createWritable).not.toHaveBeenCalled();
+    expect(fresh.createWritable).toHaveBeenCalledTimes(1);
+    expect(fresh.write).toHaveBeenCalledWith(serializeProject(project));
+    expect(result).toEqual({
+      fileName: 'new.knifeline.json',
+      handle: fresh.handle,
+    });
+  });
+
+  it('falls back to <input type="file" accept=".json"> when FS Access is unavailable', async () => {
+    const project = makeValidProject();
+    setMockWindow({});
+
+    const listeners: Record<string, Array<() => void>> = {};
+    const mockInput = {
+      type: '',
+      accept: '',
+      style: { display: '' },
+      files: null as Array<{ name: string; text: () => Promise<string> }> | null,
+      parentNode: null as { removeChild: (el: unknown) => void } | null,
+      addEventListener: vi.fn((event: string, cb: () => void) => {
+        listeners[event] ??= [];
+        listeners[event].push(cb);
+      }),
+      removeEventListener: vi.fn(),
+      click: vi.fn(() => {
+        mockInput.files = [
+          {
+            name: 'fallback.knifeline.json',
+            text: async () => serializeProject(project),
+          },
+        ];
+        for (const cb of listeners.change ?? []) {
+          cb();
+        }
+      }),
+    };
+
+    const removeChild = vi.fn();
+    const appendChild = vi.fn((el: typeof mockInput) => {
+      el.parentNode = { removeChild };
+    });
+
+    Object.defineProperty(globalThis, 'document', {
+      value: {
+        createElement: vi.fn(() => mockInput),
+        body: { appendChild },
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    const result = await openProjectFromDisk();
+
+    expect(mockInput.type).toBe('file');
+    expect(mockInput.accept).toBe('.json');
+    expect(mockInput.click).toHaveBeenCalledTimes(1);
+    expect(removeChild).toHaveBeenCalledWith(mockInput);
+    expect(result).toEqual({
+      project,
+      fileName: 'fallback.knifeline.json',
+      handle: null,
+    });
+  });
+
+  it('falls back to <input type="file" accept=".json"> and returns null on cancel', async () => {
+    setMockWindow({});
+
+    const listeners: Record<string, Array<() => void>> = {};
+    const mockInput = {
+      type: '',
+      accept: '',
+      style: { display: '' },
+      files: null,
+      parentNode: null as { removeChild: (el: unknown) => void } | null,
+      addEventListener: vi.fn((event: string, cb: () => void) => {
+        listeners[event] ??= [];
+        listeners[event].push(cb);
+      }),
+      removeEventListener: vi.fn(),
+      click: vi.fn(() => {
+        for (const cb of listeners.cancel ?? []) {
+          cb();
+        }
+      }),
+    };
+
+    const removeChild = vi.fn();
+    const appendChild = vi.fn((el: typeof mockInput) => {
+      el.parentNode = { removeChild };
+    });
+
+    Object.defineProperty(globalThis, 'document', {
+      value: {
+        createElement: vi.fn(() => mockInput),
+        body: { appendChild },
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    await expect(openProjectFromDisk()).resolves.toBeNull();
+    expect(removeChild).toHaveBeenCalledWith(mockInput);
+  });
+
+  it('aborts writable stream and rethrows when writing to handle fails', async () => {
+    const project = makeValidProject();
+    const existing = makeMockHandle('sawhorse.knifeline.json');
+    existing.write.mockRejectedValueOnce(new Error('Disk full'));
+
+    setMockWindow({
+      showOpenFilePicker: vi.fn(),
+      showSaveFilePicker: vi.fn(),
+    });
+
+    await expect(
+      saveProjectToDisk(project, existing.handle),
+    ).rejects.toThrowError('Disk full');
+    expect(existing.abort).toHaveBeenCalledTimes(1);
+    expect(existing.close).not.toHaveBeenCalled();
+  });
+
+  it('falls back to Blob download when FS Access is unavailable', async () => {
+    vi.useFakeTimers();
+    try {
+      const project = makeValidProject();
+      setMockWindow({});
+
+      const createObjectURL = vi.fn(
+        (_obj: Blob | MediaSource) => 'blob:mock-knifeline',
+      );
+      const revokeObjectURL = vi.fn((_url: string) => {});
+      URL.createObjectURL = createObjectURL;
+      URL.revokeObjectURL = revokeObjectURL;
+
+      const mockAnchor = {
+        href: '',
+        download: '',
+        style: { display: '' },
+        parentNode: null as { removeChild: (el: unknown) => void } | null,
+        click: vi.fn(),
+      };
+      const removeChild = vi.fn();
+      const appendChild = vi.fn((el: typeof mockAnchor) => {
+        el.parentNode = { removeChild };
+      });
+
+      Object.defineProperty(globalThis, 'document', {
+        value: {
+          createElement: vi.fn(() => mockAnchor),
+          body: { appendChild },
+        },
+        configurable: true,
+        writable: true,
+      });
+
+      const result = await saveProjectToDisk(project, null);
+
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
+      const blobArg = createObjectURL.mock.calls[0][0];
+      expect(blobArg).toBeInstanceOf(Blob);
+      expect(await (blobArg as Blob).text()).toBe(serializeProject(project));
+      expect(mockAnchor.href).toBe('blob:mock-knifeline');
+      expect(mockAnchor.download).toBe('sawhorse.knifeline.json');
+      expect(mockAnchor.click).toHaveBeenCalledTimes(1);
+      expect(removeChild).toHaveBeenCalledWith(mockAnchor);
+      expect(result).toEqual({
+        fileName: 'sawhorse.knifeline.json',
+        handle: null,
+      });
+
+      vi.runAllTimers();
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-knifeline');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

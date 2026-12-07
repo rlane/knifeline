@@ -369,7 +369,9 @@ export function AssemblyView() {
   const activeTool = useProjectStore((s) => s.activeTool);
   const facePickA = useProjectStore((s) => s.facePickA);
   const facePickB = useProjectStore((s) => s.facePickB);
+  const edgePickA = useProjectStore((s) => s.edgePickA);
   const lastParallelPair = useProjectStore((s) => s.lastParallelPair);
+  const mateFeedback = useProjectStore((s) => s.mateFeedback);
   const gridSnap = useProjectStore((s) => s.settings.gridSnap);
   const angleSnap = useProjectStore((s) => s.settings.angleSnap);
   const pastCount = useProjectStore((s) => s.past.length);
@@ -396,6 +398,7 @@ export function AssemblyView() {
   const clearFacePicks = useProjectStore((s) => s.clearFacePicks);
   const flipLastParallel = useProjectStore((s) => s.flipLastParallel);
   const clearLastParallelPair = useProjectStore((s) => s.clearLastParallelPair);
+  const clearMateFeedback = useProjectStore((s) => s.clearMateFeedback);
   const undoAssembly = useProjectStore((s) => s.undoAssembly);
   const redoAssembly = useProjectStore((s) => s.redoAssembly);
   const setGridSnap = useProjectStore((s) => s.setGridSnap);
@@ -419,6 +422,8 @@ export function AssemblyView() {
   const [faceBadges, setFaceBadges] = useState<FaceBadgePositions>({
     faceA: null,
     faceB: null,
+    edgeA: null,
+    edgeB: null,
   });
 
   const selectedInstance: PartInstance | null = useMemo(
@@ -464,6 +469,14 @@ export function AssemblyView() {
     [instances, facePickB],
   );
 
+  const edgeAInstance = useMemo(
+    () =>
+      edgePickA
+        ? instances.find((i) => i.id === edgePickA.instanceId) ?? null
+        : null,
+    [instances, edgePickA],
+  );
+
   // Mount & dispose Three.js AssemblyScene
   useEffect(() => {
     const container = viewportContainerRef.current;
@@ -478,6 +491,9 @@ export function AssemblyView() {
       },
       onPickFace: (instanceId, faceId) => {
         useProjectStore.getState().pickFace(instanceId, faceId);
+      },
+      onPickEdge: (instanceId, edgeId) => {
+        useProjectStore.getState().pickEdge(instanceId, edgeId);
       },
       onTransformStart: () => {
         useProjectStore.getState().pushAssemblySnapshot();
@@ -509,6 +525,7 @@ export function AssemblyView() {
       activeTool: st.activeTool,
       facePickA: st.facePickA,
       facePickB: st.facePickB,
+      edgePickA: st.edgePickA,
       gridSnap: st.settings.gridSnap,
       angleSnap: st.settings.angleSnap,
       resolvePart: st.getResolvedPart,
@@ -531,6 +548,7 @@ export function AssemblyView() {
       activeTool,
       facePickA,
       facePickB,
+      edgePickA,
       gridSnap,
       angleSnap,
       resolvePart: getResolvedPart,
@@ -542,6 +560,7 @@ export function AssemblyView() {
     activeTool,
     facePickA,
     facePickB,
+    edgePickA,
     gridSnap,
     angleSnap,
     evaluation,
@@ -560,6 +579,17 @@ export function AssemblyView() {
       window.clearTimeout(timer);
     };
   }, [lastParallelPair, clearLastParallelPair]);
+
+  // Auto-dismiss non-blocking Edge Mate feedback toast after 4 seconds
+  useEffect(() => {
+    if (!mateFeedback) return;
+    const timer = window.setTimeout(() => {
+      clearMateFeedback();
+    }, 4000);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [mateFeedback, clearMateFeedback]);
 
   // Clear Auto-Mate feedback when selection or active tool changes
   useEffect(() => {
@@ -623,7 +653,7 @@ export function AssemblyView() {
 
       if (event.key === ' ' || event.code === 'Space') {
         const st = useProjectStore.getState();
-        if (st.activeTool !== null || st.facePickA || st.facePickB) {
+        if (st.activeTool !== null || st.facePickA || st.facePickB || st.edgePickA) {
           event.preventDefault();
           st.cancelActiveCommand(false);
         }
@@ -661,7 +691,7 @@ export function AssemblyView() {
           break;
         case 'escape': {
           const st = useProjectStore.getState();
-          if (st.activeTool !== null || st.facePickA || st.facePickB) {
+          if (st.activeTool !== null || st.facePickA || st.facePickB || st.edgePickA) {
             event.preventDefault();
             st.cancelActiveCommand(false);
           } else if (st.selectedInstanceId) {
@@ -936,34 +966,67 @@ export function AssemblyView() {
             {isMeasureMode ? 'Face B' : 'Face B (Target)'}
           </div>
         )}
-
-        {/* Top-Left Subtle Hint + Live ΔY Badge */}
-        <div className="pointer-events-none absolute top-3 left-3 z-10 flex flex-col items-start gap-1.5">
-          <div className="rounded-md border border-[#2E3440]/70 bg-[#14171C]/80 px-2.5 py-1 text-[11px] text-[#9AA2B1] backdrop-blur-sm">
-            {activeTool === null
-              ? 'Click a part to select · G Move · R Rotate · P/M/F Align · D Measure'
-              : activeTool === 'move'
-                ? 'Move: Drag XZ · Shift+Drag Vertical (Y) · Esc/Space to cancel'
-                : activeTool === 'rotate'
-                  ? 'Rotate: Drag gizmo rings · Esc/Space to cancel'
-                  : activeTool === 'measure'
-                    ? 'Measure: Pick 2 faces · Esc/Space or click a 3rd piece to exit'
-                    : `${activeTool === 'parallel' ? 'Parallel' : activeTool === 'mate' ? 'Mate' : 'Flush'}: Pick Face A (moving), then Face B (target) · Esc/Space to cancel`}
+        {faceBadges.edgeA && (
+          <div
+            data-testid="edge-a-badge"
+            style={{
+              left: `${faceBadges.edgeA.x}px`,
+              top: `${faceBadges.edgeA.y}px`,
+            }}
+            className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-1/2 rounded-md border border-[#E08E45]/70 bg-[#20242B]/92 px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-[#E6E8EC] shadow-lg backdrop-blur-sm"
+          >
+            <span className="mr-1.5 inline-block h-2 w-2 rounded-full bg-[#E08E45]" />
+            Edge A
           </div>
-          {verticalDrag.active && (
-            <div
-              data-testid="delta-y-badge"
-              className="flex items-center gap-2 rounded-md border border-[#E08E45]/60 bg-[#20242B]/95 px-2.5 py-1 font-mono text-xs text-[#E6E8EC] shadow-lg backdrop-blur-sm"
-            >
-              <span className="font-semibold text-[#E08E45]">
-                ΔY {formatSignedDeltaInches(verticalDrag.deltaY)}
-              </span>
-              <span className="text-[#9AA2B1]">
-                (Y = {formatInches(verticalDrag.worldY, 16)})
-              </span>
-            </div>
-          )}
-        </div>
+        )}
+        {faceBadges.edgeB && (
+          <div
+            data-testid="edge-b-badge"
+            style={{
+              left: `${faceBadges.edgeB.x}px`,
+              top: `${faceBadges.edgeB.y}px`,
+            }}
+            className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-1/2 rounded-md border border-[#38BDF8]/70 bg-[#20242B]/92 px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-[#E6E8EC] shadow-lg backdrop-blur-sm"
+          >
+            <span className="mr-1.5 inline-block h-2 w-2 rounded-full bg-[#38BDF8]" />
+            Edge B
+          </div>
+        )}
+
+        {/* Top-Left Contextual Active-Tool Hint + Live ΔY Badge (hidden when idle) */}
+        {(activeTool !== null || verticalDrag.active) && (
+          <div className="pointer-events-none absolute top-3 left-3 z-10 flex flex-col items-start gap-1.5">
+            {activeTool !== null && (
+              <div
+                data-testid="assembly-tool-hint"
+                className="rounded-md border border-[#2E3440]/70 bg-[#14171C]/80 px-2.5 py-1 text-[11px] text-[#9AA2B1] backdrop-blur-sm"
+              >
+                {activeTool === 'move'
+                  ? 'Move: Drag XZ · Shift+Drag Vertical (Y) · Esc/Space to cancel'
+                  : activeTool === 'rotate'
+                    ? 'Rotate: Drag gizmo rings · Esc/Space to cancel'
+                    : activeTool === 'measure'
+                      ? 'Measure: Pick 2 faces · Esc/Space or click a 3rd piece to exit'
+                      : activeTool === 'mate'
+                        ? 'Mate: Click 2 faces or 2 edges (Esc/Space to cancel)'
+                        : `${activeTool === 'parallel' ? 'Parallel' : 'Flush'}: Pick Face A (moving), then Face B (target) · Esc/Space to cancel`}
+              </div>
+            )}
+            {verticalDrag.active && (
+              <div
+                data-testid="delta-y-badge"
+                className="flex items-center gap-2 rounded-md border border-[#E08E45]/60 bg-[#20242B]/95 px-2.5 py-1 font-mono text-xs text-[#E6E8EC] shadow-lg backdrop-blur-sm"
+              >
+                <span className="font-semibold text-[#E08E45]">
+                  ΔY {formatSignedDeltaInches(verticalDrag.deltaY)}
+                </span>
+                <span className="text-[#9AA2B1]">
+                  (Y = {formatInches(verticalDrag.worldY, 16)})
+                </span>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Top-Right Viewport Controls */}
         <div className="absolute top-3 right-3 z-20 flex items-center gap-1.5">
@@ -1044,6 +1107,31 @@ export function AssemblyView() {
                 {isMeasureMode
                   ? 'on any part to measure'
                   : 'on another part'}
+              </span>
+              <button
+                type="button"
+                onClick={clearFacePicks}
+                className="cursor-pointer rounded bg-[#262B34] px-2 py-0.5 text-[11px] text-[#9AA2B1] ring-1 ring-[#2E3440] hover:text-[#E6E8EC]"
+              >
+                Clear
+              </button>
+            </div>
+          )}
+
+          {/* Prompt when only Edge A is picked in Mate mode */}
+          {edgePickA && activeTool === 'mate' && (
+            <div
+              data-testid="edge-pick-prompt"
+              className="pointer-events-auto flex items-center gap-2.5 rounded-lg border border-[#2E3440] bg-[#20242B]/95 px-3 py-1.5 text-xs text-[#E6E8EC] shadow-xl backdrop-blur-md"
+            >
+              <span className="inline-block h-2 w-2 rounded-full bg-[#E08E45]" />
+              <span>
+                <strong className="text-[#E08E45]">Edge A</strong> selected on{' '}
+                <span className="font-mono">
+                  {edgeAInstance?.label ?? 'part'}
+                </span>{' '}
+                — click <strong className="text-[#38BDF8]">Edge B</strong> on
+                another part
               </span>
               <button
                 type="button"
@@ -1161,6 +1249,18 @@ export function AssemblyView() {
               >
                 Flip 180°
               </button>
+            </div>
+          )}
+
+          {/* Non-blocking Edge Mate feedback toast (e.g. non-parallel closest-point snap) */}
+          {mateFeedback && activeTool === null && (
+            <div
+              role="status"
+              data-testid="mate-feedback-toast"
+              className="pointer-events-auto flex items-center gap-2.5 rounded-lg border border-[#2E3440] bg-[#20242B]/95 px-3 py-1.5 text-xs text-[#E6E8EC] shadow-xl backdrop-blur-md"
+            >
+              <span className="inline-block h-2 w-2 rounded-full bg-[#E08E45]" />
+              <span>{mateFeedback.message}</span>
             </div>
           )}
 

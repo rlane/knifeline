@@ -1,10 +1,24 @@
 import { Quaternion, Vector3 } from 'three';
-import type { ConvexPart, Face, PartInstance, Vec3 } from '../types';
-import { measureFaces } from './measurement';
+import type { ConvexPart, Face, PartEdge, PartInstance, Vec3 } from '../types';
+import { closestPointsOnSegments, measureFaces } from './measurement';
 
 export interface WorldFaceFrame {
   normal: Vec3;
   centroid: Vec3;
+}
+
+export interface WorldEdgeFrame {
+  start: Vec3;
+  end: Vec3;
+  midpoint: Vec3;
+  direction: Vec3;
+  length: number;
+}
+
+export interface MateEdgesResult {
+  instance: PartInstance;
+  parallel: boolean;
+  translationDistance: number;
 }
 
 export type ParallelMode = 'opposing' | 'codirectional';
@@ -30,6 +44,8 @@ const HORIZONTAL_FACE_Y_THRESHOLD = 0.1;
 const UP_REF_FALLBACK_THRESHOLD = 0.9;
 const EPSILON = 1e-12;
 const AUTO_MATE_PARALLEL_COS = Math.cos((0.5 * Math.PI) / 180);
+const EDGE_MATE_PARALLEL_COS = Math.cos((0.5 * Math.PI) / 180);
+const EDGE_DEDUPE_EPS = 1e-5;
 const AUTO_MATE_LOCKED_EPS = 1e-5;
 const AUTO_MATE_MOVE_EPS = 1e-6;
 const AUTO_MATE_DELTA_TIE_EPS = 1e-9;
@@ -274,6 +290,197 @@ export function mateFaces(
 ): PartInstance {
   const aligned = alignFacesParallel(moving, faceA, target, faceB, 'opposing');
   return translateFaceToTargetPlane(aligned, faceA, target, faceB);
+}
+
+function compareVec3(a: Vec3, b: Vec3, eps = EDGE_DEDUPE_EPS): number {
+  if (Math.abs(a.x - b.x) > eps) return a.x - b.x;
+  if (Math.abs(a.y - b.y) > eps) return a.y - b.y;
+  if (Math.abs(a.z - b.z) > eps) return a.z - b.z;
+  return 0;
+}
+
+function pointsNear(a: Vec3, b: Vec3, eps = EDGE_DEDUPE_EPS): boolean {
+  return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) <= eps;
+}
+
+/**
+ * Extracts deterministically ordered, deduplicated undirected polygon edges
+ * from a `ConvexPart` (merging shared half-edges within `1e-5"`).
+ */
+export function extractPartEdges(part: ConvexPart): PartEdge[] {
+  const unique: Array<{ start: Vec3; end: Vec3 }> = [];
+
+  for (const face of part.faces) {
+    const verts = face.vertices;
+    const n = verts.length;
+    if (n < 2) continue;
+
+    for (let i = 0; i < n; i++) {
+      const a = verts[i];
+      const b = verts[(i + 1) % n];
+      const len = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+      if (len <= EDGE_DEDUPE_EPS) continue;
+
+      const [start, end] = compareVec3(a, b) <= 0 ? [a, b] : [b, a];
+
+      let duplicate = false;
+      for (let j = 0; j < unique.length; j++) {
+        const existing = unique[j];
+        if (
+          (pointsNear(start, existing.start) && pointsNear(end, existing.end)) ||
+          (pointsNear(start, existing.end) && pointsNear(end, existing.start))
+        ) {
+          duplicate = true;
+          break;
+        }
+      }
+
+      if (!duplicate) {
+        unique.push({
+          start: { x: cleanZero(start.x), y: cleanZero(start.y), z: cleanZero(start.z) },
+          end: { x: cleanZero(end.x), y: cleanZero(end.y), z: cleanZero(end.z) },
+        });
+      }
+    }
+  }
+
+  unique.sort((a, b) => {
+    const cmpStart = compareVec3(a.start, b.start);
+    if (cmpStart !== 0) return cmpStart;
+    return compareVec3(a.end, b.end);
+  });
+
+  return unique.map(({ start, end }, idx) => {
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const dz = end.z - start.z;
+    const length = Math.hypot(dx, dy, dz);
+    const invLen = length > EPSILON ? 1 / length : 0;
+
+    return {
+      id: `edge-${idx}`,
+      start,
+      end,
+      midpoint: {
+        x: cleanZero(0.5 * (start.x + end.x)),
+        y: cleanZero(0.5 * (start.y + end.y)),
+        z: cleanZero(0.5 * (start.z + end.z)),
+      },
+      direction: {
+        x: cleanZero(dx * invLen),
+        y: cleanZero(dy * invLen),
+        z: cleanZero(dz * invLen),
+      },
+      length: cleanZero(length),
+    };
+  });
+}
+
+/**
+ * Transforms a part-local `PartEdge` into world space using `instance`'s transform.
+ */
+export function getWorldEdgeFrame(
+  edge: PartEdge,
+  instance: PartInstance,
+): WorldEdgeFrame {
+  const q = toNormalizedQuaternion(instance.quaternion);
+  const pos = new Vector3(
+    instance.position[0],
+    instance.position[1],
+    instance.position[2],
+  );
+
+  const start = new Vector3(edge.start.x, edge.start.y, edge.start.z)
+    .applyQuaternion(q)
+    .add(pos);
+  const end = new Vector3(edge.end.x, edge.end.y, edge.end.z)
+    .applyQuaternion(q)
+    .add(pos);
+  const midpoint = new Vector3().addVectors(start, end).multiplyScalar(0.5);
+  const diff = new Vector3().subVectors(end, start);
+  const length = diff.length();
+  const direction =
+    length > EPSILON ? diff.divideScalar(length) : new Vector3(1, 0, 0);
+
+  return {
+    start: toVec3(start),
+    end: toVec3(end),
+    midpoint: toVec3(midpoint),
+    direction: toVec3(direction),
+    length: cleanZero(length),
+  };
+}
+
+/**
+ * Mates `edgeA` on `moving` against `edgeB` on `target` with **strictly ZERO rotation**:
+ * - If parallel (`|dA · dB| >= cos(0.5°)`): applies the pure perpendicular shift
+ *   `ΔP = w - (w · dB) * dB` (with `w = midB - midA`), making the two edge lines
+ *   strictly collinear/coincident with minimum translation and zero longitudinal sliding.
+ * - If non-parallel (`|dA · dB| < cos(0.5°)`): computes exact closest points `(qA, qB)`
+ *   on the two 3D line segments and translates by `ΔP = qB - qA` so the edges touch at
+ *   their closest point without rotating.
+ */
+export function mateEdges(
+  moving: PartInstance,
+  edgeA: PartEdge,
+  target: PartInstance,
+  edgeB: PartEdge,
+): MateEdgesResult {
+  const worldA = getWorldEdgeFrame(edgeA, moving);
+  const worldB = getWorldEdgeFrame(edgeB, target);
+
+  const dA = new Vector3(
+    worldA.direction.x,
+    worldA.direction.y,
+    worldA.direction.z,
+  );
+  const dB = new Vector3(
+    worldB.direction.x,
+    worldB.direction.y,
+    worldB.direction.z,
+  );
+
+  if (dA.lengthSq() > EPSILON) dA.normalize();
+  if (dB.lengthSq() > EPSILON) dB.normalize();
+
+  const parallel = Math.abs(dA.dot(dB)) >= EDGE_MATE_PARALLEL_COS;
+  let deltaP: Vector3;
+
+  if (parallel) {
+    const w = new Vector3(
+      worldB.midpoint.x - worldA.midpoint.x,
+      worldB.midpoint.y - worldA.midpoint.y,
+      worldB.midpoint.z - worldA.midpoint.z,
+    );
+    const along = w.dot(dB);
+    deltaP = w.addScaledVector(dB, -along);
+  } else {
+    const startA = new Vector3(worldA.start.x, worldA.start.y, worldA.start.z);
+    const endA = new Vector3(worldA.end.x, worldA.end.y, worldA.end.z);
+    const startB = new Vector3(worldB.start.x, worldB.start.y, worldB.start.z);
+    const endB = new Vector3(worldB.end.x, worldB.end.y, worldB.end.z);
+    const [qA, qB] = closestPointsOnSegments(startA, endA, startB, endB);
+    deltaP = new Vector3().subVectors(qB, qA);
+  }
+
+  return {
+    instance: {
+      ...moving,
+      position: [
+        cleanZero(moving.position[0] + deltaP.x),
+        cleanZero(moving.position[1] + deltaP.y),
+        cleanZero(moving.position[2] + deltaP.z),
+      ],
+      quaternion: [
+        moving.quaternion[0],
+        moving.quaternion[1],
+        moving.quaternion[2],
+        moving.quaternion[3],
+      ],
+    },
+    parallel,
+    translationDistance: cleanZero(deltaP.length()),
+  };
 }
 
 /**

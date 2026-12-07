@@ -1,17 +1,25 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
-import { getWorldFaceFrame } from '../geometry/alignment';
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
+import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
+import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
+import {
+  extractPartEdges,
+  getWorldEdgeFrame,
+  getWorldFaceFrame,
+} from '../geometry/alignment';
 import { computeAssemblyInterferences } from '../geometry/interference';
 import { measureFaces } from '../geometry/measurement';
 import { buildFaceOverlayGeometry, buildPartGeometry } from '../geometry/meshBuilder';
-import type { FacePick } from '../store/projectStore';
+import type { EdgePick, FacePick } from '../store/projectStore';
 import type {
   AngleSnapSettings,
   AssemblyTool,
   ConvexPart,
   Face,
   GridSnapSettings,
+  PartEdge,
   PartInstance,
   ProjectionMode,
   Vec3,
@@ -23,6 +31,7 @@ export interface AssemblySceneState {
   activeTool: AssemblyTool | null;
   facePickA: FacePick | null;
   facePickB: FacePick | null;
+  edgePickA: EdgePick | null;
   gridSnap: GridSnapSettings;
   angleSnap: AngleSnapSettings;
   resolvePart: (partId: string) => ConvexPart | undefined;
@@ -38,12 +47,15 @@ export interface VerticalDragReadout {
 export interface FaceBadgePositions {
   faceA: { x: number; y: number } | null;
   faceB: { x: number; y: number } | null;
+  edgeA: { x: number; y: number } | null;
+  edgeB: { x: number; y: number } | null;
 }
 
 export interface AssemblySceneCallbacks {
   onSelectInstance: (instanceId: string | null) => void;
   onCancelCommand: () => void;
   onPickFace: (instanceId: string, faceId: string) => void;
+  onPickEdge: (instanceId: string, edgeId: string) => void;
   onTransformStart: () => void;
   onTransformUpdate: (
     instanceId: string,
@@ -65,6 +77,21 @@ export interface AssemblyTestHelper {
   listFaces: (
     instanceId: string,
   ) => { id: string; normal: Vec3; centroid: Vec3 }[];
+  listEdges: (
+    instanceId: string,
+  ) => {
+    id: string;
+    start: Vec3;
+    end: Vec3;
+    midpoint: Vec3;
+    direction: Vec3;
+    length: number;
+  }[];
+  projectEdgeToScreen: (
+    instanceId: string,
+    edgeId: string,
+  ) => { x: number; y: number } | null;
+  getSelectedInstanceId: () => string | null;
   getMeasurementHelperCount: () => number;
   getInterferenceCount: () => number;
   getProjectionMode: () => ProjectionMode;
@@ -79,6 +106,9 @@ declare global {
 interface InstanceRenderEntry {
   instanceId: string;
   partRef: ConvexPart;
+  partEdges: PartEdge[];
+  faceToEdgeIds: Map<string, string[]>;
+  edgeToFaceIds: Map<string, string[]>;
   mesh: THREE.Mesh;
   edges: THREE.LineSegments;
   material: THREE.MeshStandardMaterial;
@@ -109,6 +139,16 @@ interface HoverFaceState {
   instanceId: string;
   faceId: string;
 }
+
+interface HoverEdgeState {
+  instanceId: string;
+  edgeId: string;
+}
+
+const EDGE_PICK1_SNAP_PX = 10;
+const EDGE_PICK2_SNAP_PX = 14;
+const EDGE_MATCH_EPS = 1e-4;
+const EDGE_OVERLAY_LINEWIDTH_PX = 4;
 
 const BG_COLOR = 0x14171c;
 const PINE_COLOR = 0xd9b07e;
@@ -310,6 +350,7 @@ export class AssemblyScene {
 
   private dragState: DragState | null = null;
   private hoverFace: HoverFaceState | null = null;
+  private hoverEdge: HoverEdgeState | null = null;
   private emptyPointerDown: { x: number; y: number } | null = null;
   private idlePartPointerDown: { x: number; y: number; instanceId: string } | null = null;
   private isSyncingFromStore = false;
@@ -506,6 +547,9 @@ export class AssemblyScene {
       projectFaceToScreen: this.projectFaceToScreen.bind(this),
       projectInstanceToScreen: this.projectInstanceToScreen.bind(this),
       listFaces: this.listFaces.bind(this),
+      listEdges: this.listEdges.bind(this),
+      projectEdgeToScreen: this.projectEdgeToScreen.bind(this),
+      getSelectedInstanceId: () => this.state?.selectedInstanceId ?? null,
       getMeasurementHelperCount: () => this.measurementGroup.children.length,
       getInterferenceCount: () => this.interferenceCount,
       getProjectionMode: () => this.projectionMode,
@@ -577,9 +621,19 @@ export class AssemblyScene {
     // Sync rotate gizmo attachment & angle snap
     this.syncTransformControls(nextState);
 
-    // Clear hover if leaving face-picking tools
+    // Clear hover if leaving face/edge-picking tools
     if (!isFacePickTool(nextState.activeTool)) {
       this.hoverFace = null;
+      this.hoverEdge = null;
+    } else if (nextState.activeTool !== 'mate') {
+      this.hoverEdge = null;
+    } else if (nextState.edgePickA !== null) {
+      this.hoverFace = null;
+      if (this.hoverEdge?.instanceId === nextState.edgePickA.instanceId) {
+        this.hoverEdge = null;
+      }
+    } else if (nextState.facePickA !== null) {
+      this.hoverEdge = null;
     }
 
     // Sync Face A / Face B / hover overlays, always-on interference overlay, and 3D measurement line
@@ -760,6 +814,11 @@ export class AssemblyScene {
     this.orthoCamera.updateProjectionMatrix();
 
     this.renderer.setSize(width, height, false);
+    this.overlaysGroup.traverse((node) => {
+      if (node instanceof LineSegments2 && node.material instanceof LineMaterial) {
+        node.material.resolution.set(width, height);
+      }
+    });
     this.emitFaceBadges(true);
   }
 
@@ -869,9 +928,51 @@ export class AssemblyScene {
     edges.raycast = NOOP_RAYCAST;
     mesh.add(edges);
 
+    const partEdges = extractPartEdges(part);
+    const faceToEdgeIds = new Map<string, string[]>();
+    const edgeToFaceIds = new Map<string, string[]>();
+    for (const edge of partEdges) {
+      edgeToFaceIds.set(edge.id, []);
+    }
+    for (const face of part.faces) {
+      const ids: string[] = [];
+      const verts = face.vertices;
+      const n = verts.length;
+      for (let i = 0; i < n; i++) {
+        const v0 = verts[i];
+        const v1 = verts[(i + 1) % n];
+        for (const edge of partEdges) {
+          const matchFwd =
+            Math.hypot(v0.x - edge.start.x, v0.y - edge.start.y, v0.z - edge.start.z) <=
+              EDGE_MATCH_EPS &&
+            Math.hypot(v1.x - edge.end.x, v1.y - edge.end.y, v1.z - edge.end.z) <=
+              EDGE_MATCH_EPS;
+          const matchRev =
+            Math.hypot(v0.x - edge.end.x, v0.y - edge.end.y, v0.z - edge.end.z) <=
+              EDGE_MATCH_EPS &&
+            Math.hypot(v1.x - edge.start.x, v1.y - edge.start.y, v1.z - edge.start.z) <=
+              EDGE_MATCH_EPS;
+          if (matchFwd || matchRev) {
+            if (!ids.includes(edge.id)) {
+              ids.push(edge.id);
+            }
+            const adjFaces = edgeToFaceIds.get(edge.id)!;
+            if (!adjFaces.includes(face.id)) {
+              adjFaces.push(face.id);
+            }
+            break;
+          }
+        }
+      }
+      faceToEdgeIds.set(face.id, ids);
+    }
+
     return {
       instanceId: inst.id,
       partRef: part,
+      partEdges,
+      faceToEdgeIds,
+      edgeToFaceIds,
       mesh,
       edges,
       material,
@@ -1043,7 +1144,7 @@ export class AssemblyScene {
     this.clearOverlayGroup();
     if (!this.state) return;
 
-    const { facePickA, facePickB, activeTool } = this.state;
+    const { facePickA, facePickB, edgePickA, activeTool } = this.state;
 
     // Hover highlight when a face-picking tool (alignment or measure) is active
     if (isFacePickTool(activeTool) && this.hoverFace) {
@@ -1072,6 +1173,24 @@ export class AssemblyScene {
       }
     }
 
+    // Hover highlight for logical edge picking in Mate (M) mode
+    if (activeTool === 'mate' && this.hoverEdge) {
+      const isAlreadyEdgeA =
+        edgePickA?.instanceId === this.hoverEdge.instanceId &&
+        edgePickA?.edgeId === this.hoverEdge.edgeId;
+
+      if (!isAlreadyEdgeA) {
+        const pickingEdgeB =
+          edgePickA !== null &&
+          edgePickA.instanceId !== this.hoverEdge.instanceId;
+        this.addEdgeHighlight(
+          this.hoverEdge.instanceId,
+          this.hoverEdge.edgeId,
+          pickingEdgeB ? CYAN_HEX : AMBER_HEX,
+        );
+      }
+    }
+
     if (facePickA) {
       this.addFaceHighlight(
         facePickA.instanceId,
@@ -1091,6 +1210,85 @@ export class AssemblyScene {
         true,
       );
     }
+
+    if (edgePickA) {
+      this.addEdgeHighlight(
+        edgePickA.instanceId,
+        edgePickA.edgeId,
+        AMBER_HEX,
+      );
+    }
+  }
+
+  private addEdgeHighlight(
+    instanceId: string,
+    edgeId: string,
+    colorHex: number,
+  ): void {
+    if (!this.state) return;
+    const inst = this.state.instances.find((i) => i.id === instanceId);
+    if (!inst) return;
+    const entry = this.entries.get(instanceId);
+    if (!entry) return;
+    const edge = entry.partEdges.find((e) => e.id === edgeId);
+    if (!edge) return;
+
+    const frame = getWorldEdgeFrame(edge, inst);
+    const width = Math.max(this.container.clientWidth, 1);
+    const height = Math.max(this.container.clientHeight, 1);
+
+    const lineGeom = new LineSegmentsGeometry();
+    lineGeom.setPositions([
+      frame.start.x,
+      frame.start.y,
+      frame.start.z,
+      frame.end.x,
+      frame.end.y,
+      frame.end.z,
+    ]);
+    const lineMat = new LineMaterial({
+      color: colorHex,
+      linewidth: EDGE_OVERLAY_LINEWIDTH_PX,
+      worldUnits: false,
+      resolution: new THREE.Vector2(width, height),
+      transparent: true,
+      opacity: 0.98,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const line = new LineSegments2(lineGeom, lineMat);
+    line.raycast = NOOP_RAYCAST;
+    line.renderOrder = 22;
+    this.overlaysGroup.add(line);
+
+    const dotRadius = clamp(frame.length * 0.04, 0.18, 0.3);
+    const startGeom = new THREE.SphereGeometry(dotRadius, 14, 14);
+    const startMat = new THREE.MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: 0.98,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const startDot = new THREE.Mesh(startGeom, startMat);
+    startDot.position.set(frame.start.x, frame.start.y, frame.start.z);
+    startDot.raycast = NOOP_RAYCAST;
+    startDot.renderOrder = 23;
+    this.overlaysGroup.add(startDot);
+
+    const endGeom = new THREE.SphereGeometry(dotRadius, 14, 14);
+    const endMat = new THREE.MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: 0.98,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const endDot = new THREE.Mesh(endGeom, endMat);
+    endDot.position.set(frame.end.x, frame.end.y, frame.end.z);
+    endDot.raycast = NOOP_RAYCAST;
+    endDot.renderOrder = 23;
+    this.overlaysGroup.add(endDot);
   }
 
   private addFaceHighlight(
@@ -1341,6 +1539,288 @@ export class AssemblyScene {
     };
   }
 
+  private measureEdgeScreenDistance(
+    edge: PartEdge,
+    inst: PartInstance,
+    clientX: number,
+    clientY: number,
+  ): { distPx: number; worldPoint: THREE.Vector3; camDist: number } | null {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+
+    this.activeCamera.updateMatrixWorld(true);
+    this.activeCamera.updateProjectionMatrix();
+
+    const frame = getWorldEdgeFrame(edge, inst);
+    const wA = new THREE.Vector3(frame.start.x, frame.start.y, frame.start.z);
+    const wB = new THREE.Vector3(frame.end.x, frame.end.y, frame.end.z);
+
+    if (this.activeCamera instanceof THREE.PerspectiveCamera) {
+      const invMat = this.activeCamera.matrixWorldInverse;
+      const vA = wA.clone().applyMatrix4(invMat);
+      const vB = wB.clone().applyMatrix4(invMat);
+      const nearZ = -(this.activeCamera.near + 1e-3);
+      if (vA.z > nearZ && vB.z > nearZ) return null;
+      if (vA.z > nearZ) {
+        const t = (nearZ - vA.z) / (vB.z - vA.z);
+        wA.lerp(wB, t);
+      } else if (vB.z > nearZ) {
+        const t = (nearZ - vB.z) / (vA.z - vB.z);
+        wB.lerp(wA, t);
+      }
+    }
+
+    const pA = wA.clone().project(this.activeCamera);
+    const pB = wB.clone().project(this.activeCamera);
+    if (
+      !Number.isFinite(pA.x) ||
+      !Number.isFinite(pA.y) ||
+      !Number.isFinite(pB.x) ||
+      !Number.isFinite(pB.y)
+    ) {
+      return null;
+    }
+
+    const ax = rect.left + (pA.x * 0.5 + 0.5) * rect.width;
+    const ay = rect.top + (-pA.y * 0.5 + 0.5) * rect.height;
+    const bx = rect.left + (pB.x * 0.5 + 0.5) * rect.width;
+    const by = rect.top + (-pB.y * 0.5 + 0.5) * rect.height;
+
+    const abx = bx - ax;
+    const aby = by - ay;
+    const lenSq = abx * abx + aby * aby;
+    const t =
+      lenSq > 1e-6
+        ? clamp(((clientX - ax) * abx + (clientY - ay) * aby) / lenSq, 0, 1)
+        : 0;
+    const cx = ax + t * abx;
+    const cy = ay + t * aby;
+    const distPx = Math.hypot(clientX - cx, clientY - cy);
+
+    const worldPoint = new THREE.Vector3().lerpVectors(wA, wB, t);
+    const camDist = worldPoint.distanceTo(this.activeCamera.position);
+    return { distPx, worldPoint, camDist };
+  }
+
+  private isEdgeVisibleFromCamera(
+    entry: InstanceRenderEntry,
+    edgeId: string,
+    inst: PartInstance,
+    worldPoint: THREE.Vector3,
+  ): boolean {
+    const adjFaceIds = entry.edgeToFaceIds.get(edgeId);
+    if (!adjFaceIds || adjFaceIds.length === 0) return true;
+
+    const toCam = new THREE.Vector3();
+    if (this.activeCamera instanceof THREE.OrthographicCamera) {
+      this.activeCamera.getWorldDirection(toCam).negate();
+    } else {
+      toCam.subVectors(this.activeCamera.position, worldPoint).normalize();
+    }
+
+    for (const fid of adjFaceIds) {
+      const face = entry.partRef.faces.find((f) => f.id === fid);
+      if (!face) continue;
+      const frame = getWorldFaceFrame(face, inst);
+      const dot =
+        frame.normal.x * toCam.x +
+        frame.normal.y * toCam.y +
+        frame.normal.z * toCam.z;
+      if (dot > -0.02) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private isPointOccludedByOtherMesh(
+    worldPoint: THREE.Vector3,
+    targetInstanceId: string,
+    clientX: number,
+    clientY: number,
+  ): boolean {
+    const ray = this.buildRayFromClient(clientX, clientY);
+    if (!ray) return false;
+
+    const pointDist = ray.origin.distanceTo(worldPoint);
+    const otherMeshes: THREE.Mesh[] = [];
+    for (const entry of this.entries.values()) {
+      if (entry.instanceId !== targetInstanceId) {
+        otherMeshes.push(entry.mesh);
+      }
+    }
+    if (otherMeshes.length === 0) return false;
+
+    this.raycaster.set(ray.origin, ray.direction);
+    const hits = this.raycaster.intersectObjects(otherMeshes, false);
+    if (hits.length === 0) return false;
+    return hits[0].distance < pointDist - 0.15;
+  }
+
+  private findClosestEdgeOnFace(
+    instanceId: string,
+    faceId: string,
+    clientX: number,
+    clientY: number,
+    maxDistPx: number,
+  ): { instanceId: string; edgeId: string; distPx: number } | null {
+    if (!this.state) return null;
+    const entry = this.entries.get(instanceId);
+    const inst = this.state.instances.find((i) => i.id === instanceId);
+    if (!entry || !inst) return null;
+
+    const edgeIds = entry.faceToEdgeIds.get(faceId);
+    if (!edgeIds || edgeIds.length === 0) return null;
+
+    let best: { instanceId: string; edgeId: string; distPx: number } | null = null;
+    for (const edgeId of edgeIds) {
+      const edge = entry.partEdges.find((e) => e.id === edgeId);
+      if (!edge) continue;
+      const m = this.measureEdgeScreenDistance(edge, inst, clientX, clientY);
+      if (!m || m.distPx > maxDistPx) continue;
+      if (!best || m.distPx < best.distPx) {
+        best = { instanceId, edgeId, distPx: m.distPx };
+      }
+    }
+    return best;
+  }
+
+  private findClosestVisibleEdgeAcrossInstances(
+    clientX: number,
+    clientY: number,
+    maxDistPx: number,
+    excludeInstanceId: string | null,
+  ): { instanceId: string; edgeId: string } | null {
+    if (!this.state) return null;
+    const candidates: Array<{
+      instanceId: string;
+      edgeId: string;
+      distPx: number;
+      camDist: number;
+    }> = [];
+
+    for (const inst of this.state.instances) {
+      if (excludeInstanceId && inst.id === excludeInstanceId) continue;
+      const entry = this.entries.get(inst.id);
+      if (!entry) continue;
+      for (const edge of entry.partEdges) {
+        const m = this.measureEdgeScreenDistance(edge, inst, clientX, clientY);
+        if (!m || m.distPx > maxDistPx) continue;
+        if (!this.isEdgeVisibleFromCamera(entry, edge.id, inst, m.worldPoint)) {
+          continue;
+        }
+        if (this.isPointOccludedByOtherMesh(m.worldPoint, inst.id, clientX, clientY)) {
+          continue;
+        }
+        candidates.push({
+          instanceId: inst.id,
+          edgeId: edge.id,
+          distPx: m.distPx,
+          camDist: m.camDist,
+        });
+      }
+    }
+
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => {
+      if (Math.abs(a.distPx - b.distPx) > 2.5) {
+        return a.distPx - b.distPx;
+      }
+      return a.camDist - b.camDist;
+    });
+    return { instanceId: candidates[0].instanceId, edgeId: candidates[0].edgeId };
+  }
+
+  private resolveMatePickTarget(
+    clientX: number,
+    clientY: number,
+  ):
+    | { kind: 'edge'; instanceId: string; edgeId: string }
+    | { kind: 'face'; instanceId: string; faceId: string }
+    | null {
+    if (!this.state || this.state.activeTool !== 'mate') return null;
+    const { facePickA, edgePickA } = this.state;
+    const hit = this.raycastParts(clientX, clientY);
+
+    // Once Face A is picked, Pick 2 strictly targets faces
+    if (facePickA !== null) {
+      if (hit && hit.faceId) {
+        return { kind: 'face', instanceId: hit.instanceId, faceId: hit.faceId };
+      }
+      return null;
+    }
+
+    // Once Edge A is picked, Pick 2 strictly targets edges on other instances within 14px
+    if (edgePickA !== null) {
+      if (hit && hit.faceId && hit.instanceId !== edgePickA.instanceId) {
+        const hitFaceEdge = this.findClosestEdgeOnFace(
+          hit.instanceId,
+          hit.faceId,
+          clientX,
+          clientY,
+          EDGE_PICK2_SNAP_PX,
+        );
+        if (hitFaceEdge) {
+          return {
+            kind: 'edge',
+            instanceId: hitFaceEdge.instanceId,
+            edgeId: hitFaceEdge.edgeId,
+          };
+        }
+      }
+      const fallbackEdge = this.findClosestVisibleEdgeAcrossInstances(
+        clientX,
+        clientY,
+        EDGE_PICK2_SNAP_PX,
+        edgePickA.instanceId,
+      );
+      if (fallbackEdge) {
+        return {
+          kind: 'edge',
+          instanceId: fallbackEdge.instanceId,
+          edgeId: fallbackEdge.edgeId,
+        };
+      }
+      return null;
+    }
+
+    // Pick 1 (nothing picked yet): edge within 10px of hit face, else hit face,
+    // else visible silhouette edge within 10px
+    if (hit && hit.faceId) {
+      const hitFaceEdge = this.findClosestEdgeOnFace(
+        hit.instanceId,
+        hit.faceId,
+        clientX,
+        clientY,
+        EDGE_PICK1_SNAP_PX,
+      );
+      if (hitFaceEdge) {
+        return {
+          kind: 'edge',
+          instanceId: hitFaceEdge.instanceId,
+          edgeId: hitFaceEdge.edgeId,
+        };
+      }
+      return { kind: 'face', instanceId: hit.instanceId, faceId: hit.faceId };
+    }
+
+    const silhouetteEdge = this.findClosestVisibleEdgeAcrossInstances(
+      clientX,
+      clientY,
+      EDGE_PICK1_SNAP_PX,
+      null,
+    );
+    if (silhouetteEdge) {
+      return {
+        kind: 'edge',
+        instanceId: silhouetteEdge.instanceId,
+        edgeId: silhouetteEdge.edgeId,
+      };
+    }
+
+    return null;
+  }
+
   private buildVerticalDragPlane(anchor: THREE.Vector3): THREE.Plane {
     const camFwd = new THREE.Vector3();
     this.activeCamera.getWorldDirection(camFwd);
@@ -1492,6 +1972,21 @@ export class AssemblyScene {
     const hit = this.raycastParts(event.clientX, event.clientY);
 
     if (isFacePickTool(this.state.activeTool)) {
+      if (this.state.activeTool === 'mate') {
+        const target = this.resolveMatePickTarget(event.clientX, event.clientY);
+        if (target) {
+          event.stopImmediatePropagation();
+          if (target.kind === 'edge') {
+            this.callbacks.onPickEdge(target.instanceId, target.edgeId);
+          } else {
+            this.callbacks.onPickFace(target.instanceId, target.faceId);
+          }
+          return;
+        }
+        this.emptyPointerDown = { x: event.clientX, y: event.clientY };
+        return;
+      }
+
       if (hit && hit.faceId) {
         event.stopImmediatePropagation();
         this.callbacks.onPickFace(hit.instanceId, hit.faceId);
@@ -1691,7 +2186,7 @@ export class AssemblyScene {
       return;
     }
 
-    // Hover logical face preview when a face-picking tool (alignment or measure) is active
+    // Hover logical face/edge preview when a face-picking tool (alignment or measure) is active
     if (isFacePickTool(this.state.activeTool)) {
       const rect = this.renderer.domElement.getBoundingClientRect();
       const insideCanvas =
@@ -1699,27 +2194,54 @@ export class AssemblyScene {
         event.clientX <= rect.right &&
         event.clientY >= rect.top &&
         event.clientY <= rect.bottom;
-      const hit = insideCanvas
-        ? this.raycastParts(event.clientX, event.clientY)
-        : null;
-      const nextHover: HoverFaceState | null =
-        hit && hit.faceId
-          ? { instanceId: hit.instanceId, faceId: hit.faceId }
-          : null;
 
-      const prev = this.hoverFace;
-      const same =
-        prev?.instanceId === nextHover?.instanceId &&
-        prev?.faceId === nextHover?.faceId;
-      if (!same) {
-        this.hoverFace = nextHover;
-        this.renderer.domElement.style.cursor = nextHover ? 'pointer' : 'default';
-        this.rebuildFaceOverlays();
+      let nextHoverFace: HoverFaceState | null = null;
+      let nextHoverEdge: HoverEdgeState | null = null;
+
+      if (insideCanvas) {
+        if (this.state.activeTool === 'mate') {
+          const target = this.resolveMatePickTarget(event.clientX, event.clientY);
+          if (target?.kind === 'edge') {
+            nextHoverEdge = {
+              instanceId: target.instanceId,
+              edgeId: target.edgeId,
+            };
+          } else if (target?.kind === 'face') {
+            nextHoverFace = {
+              instanceId: target.instanceId,
+              faceId: target.faceId,
+            };
+          }
+        } else {
+          const hit = this.raycastParts(event.clientX, event.clientY);
+          if (hit && hit.faceId) {
+            nextHoverFace = { instanceId: hit.instanceId, faceId: hit.faceId };
+          }
+        }
       }
-    } else if (this.hoverFace !== null) {
+
+      const prevFace = this.hoverFace;
+      const prevEdge = this.hoverEdge;
+      const sameFace =
+        prevFace?.instanceId === nextHoverFace?.instanceId &&
+        prevFace?.faceId === nextHoverFace?.faceId;
+      const sameEdge =
+        prevEdge?.instanceId === nextHoverEdge?.instanceId &&
+        prevEdge?.edgeId === nextHoverEdge?.edgeId;
+      if (!sameFace || !sameEdge) {
+        this.hoverFace = nextHoverFace;
+        this.hoverEdge = nextHoverEdge;
+        this.renderer.domElement.style.cursor =
+          nextHoverFace || nextHoverEdge ? 'pointer' : 'default';
+        this.rebuildFaceOverlays();
+        this.emitFaceBadges(true);
+      }
+    } else if (this.hoverFace !== null || this.hoverEdge !== null) {
       this.hoverFace = null;
+      this.hoverEdge = null;
       this.renderer.domElement.style.cursor = 'default';
       this.rebuildFaceOverlays();
+      this.emitFaceBadges(true);
     } else {
       this.renderer.domElement.style.cursor = 'default';
     }
@@ -1910,9 +2432,58 @@ export class AssemblyScene {
     });
   }
 
+  public listEdges(instanceId: string): {
+    id: string;
+    start: Vec3;
+    end: Vec3;
+    midpoint: Vec3;
+    direction: Vec3;
+    length: number;
+  }[] {
+    if (!this.state) return [];
+    const inst = this.state.instances.find((i) => i.id === instanceId);
+    if (!inst) return [];
+    const entry = this.entries.get(instanceId);
+    const part = entry?.partRef ?? this.state.resolvePart(inst.partId);
+    if (!part) return [];
+    const edges = entry?.partEdges ?? extractPartEdges(part);
+
+    return edges.map((edge) => {
+      const frame = getWorldEdgeFrame(edge, inst);
+      return {
+        id: edge.id,
+        start: frame.start,
+        end: frame.end,
+        midpoint: frame.midpoint,
+        direction: frame.direction,
+        length: frame.length,
+      };
+    });
+  }
+
+  public projectEdgeToScreen(
+    instanceId: string,
+    edgeId: string,
+  ): { x: number; y: number } | null {
+    if (!this.state) return null;
+    const inst = this.state.instances.find((i) => i.id === instanceId);
+    if (!inst) return null;
+    const entry = this.entries.get(instanceId);
+    const part = entry?.partRef ?? this.state.resolvePart(inst.partId);
+    if (!part) return null;
+    const edges = entry?.partEdges ?? extractPartEdges(part);
+    const edge = edges.find((e) => e.id === edgeId);
+    if (!edge) return null;
+
+    const frame = getWorldEdgeFrame(edge, inst);
+    return this.projectWorldPointToClient(
+      new THREE.Vector3(frame.midpoint.x, frame.midpoint.y, frame.midpoint.z),
+    );
+  }
+
   private emitFaceBadges(force = false): void {
     if (!this.callbacks.onFaceBadgesChange || !this.state) return;
-    const { facePickA, facePickB } = this.state;
+    const { facePickA, facePickB, edgePickA, activeTool } = this.state;
 
     const projectBadge = (
       pick: FacePick | null,
@@ -1934,13 +2505,49 @@ export class AssemblyScene {
       return this.projectWorldPointToLocalCanvas(tip);
     };
 
+    const projectEdgeBadge = (
+      pick: EdgePick | null,
+    ): { x: number; y: number } | null => {
+      if (!pick || !this.state) return null;
+      const inst = this.state.instances.find((i) => i.id === pick.instanceId);
+      if (!inst) return null;
+      const entry = this.entries.get(pick.instanceId);
+      const part = entry?.partRef ?? this.state.resolvePart(inst.partId);
+      if (!part) return null;
+      const edges = entry?.partEdges ?? extractPartEdges(part);
+      const edge = edges.find((e) => e.id === pick.edgeId);
+      if (!edge) return null;
+
+      const frame = getWorldEdgeFrame(edge, inst);
+      const pt = this.projectWorldPointToLocalCanvas(
+        new THREE.Vector3(frame.midpoint.x, frame.midpoint.y, frame.midpoint.z),
+      );
+      if (!pt) return null;
+      return { x: pt.x, y: Math.max(16, pt.y - 18) };
+    };
+
     const faceA = projectBadge(facePickA);
     const faceB = projectBadge(facePickB);
-    const key = `${faceA ? `${Math.round(faceA.x)},${Math.round(faceA.y)}` : 'null'}|${faceB ? `${Math.round(faceB.x)},${Math.round(faceB.y)}` : 'null'}`;
+    const activeEdgeA =
+      edgePickA ??
+      (activeTool === 'mate' && !facePickA ? this.hoverEdge : null);
+    const activeEdgeB =
+      activeTool === 'mate' &&
+      edgePickA !== null &&
+      this.hoverEdge &&
+      this.hoverEdge.instanceId !== edgePickA.instanceId
+        ? this.hoverEdge
+        : null;
+    const edgeA = projectEdgeBadge(activeEdgeA);
+    const edgeB = projectEdgeBadge(activeEdgeB);
+
+    const fmt = (p: { x: number; y: number } | null) =>
+      p ? `${Math.round(p.x)},${Math.round(p.y)}` : 'null';
+    const key = `${fmt(faceA)}|${fmt(faceB)}|${fmt(edgeA)}|${fmt(edgeB)}`;
 
     if (force || key !== this.lastBadgeKey) {
       this.lastBadgeKey = key;
-      this.callbacks.onFaceBadgesChange({ faceA, faceB });
+      this.callbacks.onFaceBadgesChange({ faceA, faceB, edgeA, edgeB });
     }
   }
 

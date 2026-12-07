@@ -6,12 +6,13 @@ import type { AppMode } from '../types';
 interface ModeTab {
   id: AppMode;
   label: string;
+  shortcut: string;
 }
 
 const MODE_TABS: ModeTab[] = [
-  { id: 'cut-editor', label: 'Cut Editor' },
-  { id: 'assembly', label: 'Assembly' },
-  { id: 'cut-list', label: 'Cut List & PDF' },
+  { id: 'cut-editor', label: 'Cut Editor', shortcut: 'E' },
+  { id: 'assembly', label: 'Assembly', shortcut: 'A' },
+  { id: 'cut-list', label: 'Cut List & PDF', shortcut: 'L' },
 ];
 
 const KERF_PRESETS: Array<{ label: string; value: number }> = [
@@ -259,15 +260,27 @@ export function TopBar() {
             <button
               key={tab.id}
               type="button"
+              data-testid={`mode-tab-${tab.id}`}
+              title={`${tab.label} (${tab.shortcut})`}
               onClick={() => setMode(tab.id)}
               aria-current={active ? 'page' : undefined}
-              className={`cursor-pointer rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+              className={`flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors ${
                 active
                   ? 'bg-[#E08E45] text-[#181B20] shadow-sm'
                   : 'text-[#9AA2B1] hover:bg-[#262B34] hover:text-[#E6E8EC]'
               }`}
             >
-              {tab.label}
+              <span>{tab.label}</span>
+              <kbd
+                aria-hidden="true"
+                className={`rounded px-1 py-px font-mono text-[10px] leading-tight font-semibold ${
+                  active
+                    ? 'bg-[#181B20]/15 text-[#181B20]'
+                    : 'bg-[#262B34] text-[#7B8494]'
+                }`}
+              >
+                {tab.shortcut}
+              </kbd>
             </button>
           );
         })}

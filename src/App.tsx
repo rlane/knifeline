@@ -5,6 +5,21 @@ import { CutEditorView } from './ui/CutEditorView';
 import { CutListView } from './ui/CutListView';
 import { TopBar } from './ui/TopBar';
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (target.isContentEditable) return true;
+  if (target.closest('[contenteditable="true"]')) return true;
+  if (target.closest('.cm-editor') || target.closest('.cm-content')) return true;
+  return false;
+}
+
+function hasOpenModal(): boolean {
+  if (typeof document === 'undefined') return false;
+  return Boolean(document.querySelector('[aria-modal="true"]'));
+}
+
 export function App() {
   const mode = useProjectStore((s) => s.mode);
   const name = useProjectStore((s) => s.name);
@@ -17,19 +32,42 @@ export function App() {
     document.title = `Knifeline — ${name}${isDirty ? ' •' : ''}`;
   }, [name, isDirty]);
 
-  // Global Save / Save As / Open keyboard shortcuts
+  // Global Save / Save As / Open and Mode-switching (E / A / L) keyboard shortcuts
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       const mod = event.ctrlKey || event.metaKey;
-      if (!mod) return;
-
       const key = event.key.toLowerCase();
-      if (key === 's') {
+
+      if (mod) {
+        if (key === 's') {
+          event.preventDefault();
+          void useProjectStore.getState().saveProject(event.shiftKey);
+        } else if (key === 'o' && !event.shiftKey) {
+          event.preventDefault();
+          void useProjectStore.getState().openProject();
+        }
+        return;
+      }
+
+      if (
+        event.altKey ||
+        event.defaultPrevented ||
+        hasOpenModal() ||
+        isEditableTarget(event.target) ||
+        isEditableTarget(document.activeElement)
+      ) {
+        return;
+      }
+
+      if (key === 'e') {
         event.preventDefault();
-        void useProjectStore.getState().saveProject(event.shiftKey);
-      } else if (key === 'o' && !event.shiftKey) {
+        useProjectStore.getState().setMode('cut-editor');
+      } else if (key === 'a') {
         event.preventDefault();
-        void useProjectStore.getState().openProject();
+        useProjectStore.getState().setMode('assembly');
+      } else if (key === 'l') {
+        event.preventDefault();
+        useProjectStore.getState().setMode('cut-list');
       }
     };
 

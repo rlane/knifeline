@@ -1,6 +1,6 @@
 import { Quaternion, Vector3 } from 'three';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { getWorldFaceFrame } from '../geometry/alignment';
+import { extractPartEdges, getWorldEdgeFrame, getWorldFaceFrame } from '../geometry/alignment';
 import { computeAssemblyInterferences } from '../geometry/interference';
 import type { ConvexPart, PartInstance, ProjectFile } from '../types';
 import {
@@ -633,5 +633,113 @@ describe('projectStore', () => {
         afterOccupied.instances,
       ),
     ).toEqual([]);
+  });
+
+  it('supports zero-rotation edge-to-edge Mate (M) with immediate apply, undo, non-parallel toast, and cancel', () => {
+    const store = useProjectStore.getState();
+    const bracePart = store.evaluation.parts.get('brace')!;
+    const edges = extractPartEdges(bracePart);
+    const longTopFrontEdge = edges.find(
+      (e) => Math.abs(e.direction.x) > 0.99 && e.start.y > 0 && e.start.z > 0,
+    )!;
+    const longTopBackEdge = edges.find(
+      (e) => Math.abs(e.direction.x) > 0.99 && e.start.y > 0 && e.start.z < 0,
+    )!;
+    expect(longTopFrontEdge).toBeDefined();
+    expect(longTopBackEdge).toBeDefined();
+
+    // Spawn two braces separated in X, Y, Z with distinct rotations around X so their +X edges remain parallel
+    const a = store.spawnInstance('brace', [35, 0, 30])!;
+    const b = store.spawnInstance('brace', [60, 0, 45])!;
+    const qTilted = new Quaternion().setFromAxisAngle(
+      new Vector3(1, 0, 0),
+      (20 * Math.PI) / 180,
+    );
+    useProjectStore.getState().updateInstanceTransform(
+      a.id,
+      {
+        position: [35, 10, 30],
+        quaternion: [qTilted.x, qTilted.y, qTilted.z, qTilted.w],
+      },
+      false,
+    );
+
+    const aBefore = useProjectStore
+      .getState()
+      .instances.find((i) => i.id === a.id)!;
+    const bTarget = useProjectStore
+      .getState()
+      .instances.find((i) => i.id === b.id)!;
+
+    // 1. Cancel clears edgePickA cleanly
+    useProjectStore.getState().setActiveTool('mate');
+    useProjectStore.getState().pickEdge(a.id, longTopFrontEdge.id);
+    expect(useProjectStore.getState().edgePickA).toEqual({
+      instanceId: a.id,
+      edgeId: longTopFrontEdge.id,
+    });
+    expect(useProjectStore.getState().activeTool).toBe('mate');
+
+    useProjectStore.getState().cancelActiveCommand(false);
+    expect(useProjectStore.getState().activeTool).toBeNull();
+    expect(useProjectStore.getState().edgePickA).toBeNull();
+
+    // 2. Parallel edge-to-edge mate: immediately applies, pushes 1 undo snapshot, preserves rotation, deselects tool & picks
+    useProjectStore.getState().setActiveTool('mate');
+    useProjectStore.getState().pickEdge(a.id, longTopFrontEdge.id);
+    // Picking another edge on the same instance replaces Edge A instead of mating with itself
+    useProjectStore.getState().pickEdge(a.id, longTopBackEdge.id);
+    expect(useProjectStore.getState().edgePickA).toEqual({
+      instanceId: a.id,
+      edgeId: longTopBackEdge.id,
+    });
+    useProjectStore.getState().pickEdge(a.id, longTopFrontEdge.id);
+
+    const pastBefore = useProjectStore.getState().past.length;
+    useProjectStore.getState().pickEdge(b.id, longTopBackEdge.id);
+
+    const afterEdgeMate = useProjectStore.getState();
+    expect(afterEdgeMate.activeTool).toBeNull();
+    expect(afterEdgeMate.edgePickA).toBeNull();
+    expect(afterEdgeMate.facePickA).toBeNull();
+    expect(afterEdgeMate.mateFeedback).toBeNull();
+    expect(afterEdgeMate.past.length).toBe(pastBefore + 1);
+    expect(afterEdgeMate.selectedInstanceId).toBe(a.id);
+
+    const aAfter = afterEdgeMate.instances.find((i) => i.id === a.id)!;
+    // Strictly zero rotation
+    expect(aAfter.quaternion).toEqual(aBefore.quaternion);
+    // Zero longitudinal sliding along X
+    expect(aAfter.position[0]).toBeCloseTo(aBefore.position[0], 6);
+
+    // Parallel edges are now strictly collinear (same Y and Z world coordinates)
+    const worldA = getWorldEdgeFrame(longTopFrontEdge, aAfter);
+    const worldB = getWorldEdgeFrame(longTopBackEdge, bTarget);
+    expect(worldA.midpoint.y).toBeCloseTo(worldB.midpoint.y, 6);
+    expect(worldA.midpoint.z).toBeCloseTo(worldB.midpoint.z, 6);
+
+    // 3. Undo restores pre-mate position in one step
+    useProjectStore.getState().undoAssembly();
+    const aUndone = useProjectStore
+      .getState()
+      .instances.find((i) => i.id === a.id)!;
+    expect(aUndone.position[0]).toBeCloseTo(aBefore.position[0], 6);
+    expect(aUndone.position[1]).toBeCloseTo(aBefore.position[1], 6);
+    expect(aUndone.position[2]).toBeCloseTo(aBefore.position[2], 6);
+
+    // 4. Non-parallel edges snap closest points without rotating and set non-blocking toast message
+    const zEdgeB = edges.find((e) => Math.abs(e.direction.z) > 0.99)!;
+    useProjectStore.getState().setActiveTool('mate');
+    useProjectStore.getState().pickEdge(a.id, longTopFrontEdge.id);
+    useProjectStore.getState().pickEdge(b.id, zEdgeB.id);
+
+    const afterSkew = useProjectStore.getState();
+    expect(afterSkew.activeTool).toBeNull();
+    expect(afterSkew.edgePickA).toBeNull();
+    expect(afterSkew.mateFeedback?.message).toBe(
+      "Edges aren't parallel — snapped closest points without rotating",
+    );
+    const aSkewAfter = afterSkew.instances.find((i) => i.id === a.id)!;
+    expect(aSkewAfter.quaternion).toEqual(aBefore.quaternion);
   });
 });

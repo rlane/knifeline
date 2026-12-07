@@ -205,7 +205,7 @@ function isPointInConvexPolygon(p: Vector3, poly: WorldPolygon): boolean {
  * Computes exact closest points `(q1, q2)` between 3D line segments `[p1, q1]` and `[p2, q2]`.
  * For overlapping parallel segments, chooses the midpoint of their shared overlap.
  */
-function closestPointsOnSegments(
+export function closestPointsOnSegments(
   p1: Vector3,
   q1: Vector3,
   p2: Vector3,

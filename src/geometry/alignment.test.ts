@@ -6,11 +6,15 @@ import {
   autoMateInstance,
   computeShortestArcRotation,
   dropInstanceToFloor,
+  extractPartEdges,
   flipParallelFace,
   flushFaces,
+  getWorldEdgeFrame,
   getWorldFaceFrame,
+  mateEdges,
   mateFaces,
 } from './alignment';
+import { closestPointsOnSegments } from './measurement';
 
 const EPS = 1e-6;
 
@@ -904,5 +908,130 @@ describe('autoMateInstance', () => {
     expect(angledRes.instance.position[1]).toBeCloseTo(0, 10);
     expect(angledRes.instance.position[2]).toBeCloseTo(0, 10);
     expect(angledRes.totalMoveDistance).toBeCloseTo(shiftY, 10);
+  });
+});
+
+describe('extractPartEdges and mateEdges', () => {
+  it('deterministically deduplicates all 12 undirected edges of a rectangular box', () => {
+    const board = makeBoxPart('beam', 36, 1.5, 3.5);
+    const edgesA = extractPartEdges(board);
+    const edgesB = extractPartEdges(board);
+
+    expect(edgesA).toHaveLength(12);
+    expect(edgesA).toEqual(edgesB);
+
+    // Every edge has unit direction, accurate length, and exact midpoint
+    let len36 = 0;
+    let len15 = 0;
+    let len35 = 0;
+    for (const edge of edgesA) {
+      expect(length(edge.direction)).toBeCloseTo(1, 10);
+      expect(edge.midpoint.x).toBeCloseTo(0.5 * (edge.start.x + edge.end.x), 10);
+      expect(edge.midpoint.y).toBeCloseTo(0.5 * (edge.start.y + edge.end.y), 10);
+      expect(edge.midpoint.z).toBeCloseTo(0.5 * (edge.start.z + edge.end.z), 10);
+      if (Math.abs(edge.length - 36) < 1e-6) len36++;
+      else if (Math.abs(edge.length - 1.5) < 1e-6) len15++;
+      else if (Math.abs(edge.length - 3.5) < 1e-6) len35++;
+    }
+    expect(len36).toBe(4);
+    expect(len15).toBe(4);
+    expect(len35).toBe(4);
+  });
+
+  it('mates parallel edges strictly coincident with zero rotation and zero longitudinal sliding', () => {
+    const boardA = makeBoxPart('boardA', 20, 1.5, 3.5);
+    const boardB = makeBoxPart('boardB', 36, 1.5, 3.5);
+
+    // Rotate both boards around X so they share an angled parallel edge direction along X (and test non-identity quaternion preservation!)
+    const rotA = quatFromEulerDeg(25, 0, 0);
+    const rotB = quatFromEulerDeg(-15, 0, 0);
+    const moving = makeInstance('a-1', 'boardA', [12, 8, 6], rotA);
+    const target = makeInstance('b-1', 'boardB', [-5, 2, -4], rotB);
+
+    const edgesA = extractPartEdges(boardA);
+    const edgesB = extractPartEdges(boardB);
+
+    // Pick a longitudinal (+X) edge on each board
+    const edgeA = edgesA.find((e) => Math.abs(e.direction.x) > 0.99 && e.start.y > 0 && e.start.z > 0)!;
+    const edgeB = edgesB.find((e) => Math.abs(e.direction.x) > 0.99 && e.start.y > 0 && e.start.z < 0)!;
+    expect(edgeA).toBeDefined();
+    expect(edgeB).toBeDefined();
+
+    const beforeA = getWorldEdgeFrame(edgeA, moving);
+    const worldB = getWorldEdgeFrame(edgeB, target);
+
+    const res = mateEdges(moving, edgeA, target, edgeB);
+    expect(res.parallel).toBe(true);
+    expect(res.translationDistance).toBeGreaterThan(0);
+
+    // Strictly ZERO rotation: quaternion is identical to moving.quaternion
+    expect(res.instance.quaternion).toEqual(moving.quaternion);
+    // Input instance is not mutated
+    expect(moving.position).toEqual([12, 8, 6]);
+
+    const afterA = getWorldEdgeFrame(edgeA, res.instance);
+
+    // Zero longitudinal sliding along edgeB's direction (+X): X coordinate of midpoint unchanged!
+    const deltaMid = sub(afterA.midpoint, beforeA.midpoint);
+    expect(Math.abs(dot(deltaMid, worldB.direction))).toBeLessThan(1e-10);
+    expect(afterA.midpoint.x).toBeCloseTo(beforeA.midpoint.x, 10);
+
+    // Strictly collinear / coincident: perpendicular distance from both endpoints of edgeA' to line edgeB is 0
+    const distPointToLineB = (p: Vec3): number => {
+      const v = sub(p, worldB.midpoint);
+      const proj = dot(v, worldB.direction);
+      const perp: Vec3 = {
+        x: v.x - proj * worldB.direction.x,
+        y: v.y - proj * worldB.direction.y,
+        z: v.z - proj * worldB.direction.z,
+      };
+      return length(perp);
+    };
+    expect(distPointToLineB(afterA.start)).toBeLessThan(1e-10);
+    expect(distPointToLineB(afterA.end)).toBeLessThan(1e-10);
+    expect(distPointToLineB(afterA.midpoint)).toBeLessThan(1e-10);
+
+    // Idempotent when called again
+    const again = mateEdges(res.instance, edgeA, target, edgeB);
+    expect(again.parallel).toBe(true);
+    expect(again.translationDistance).toBeLessThan(1e-10);
+    expect(again.instance.position[0]).toBeCloseTo(res.instance.position[0], 10);
+    expect(again.instance.position[1]).toBeCloseTo(res.instance.position[1], 10);
+    expect(again.instance.position[2]).toBeCloseTo(res.instance.position[2], 10);
+  });
+
+  it('snaps non-parallel skew edges at their exact closest points with zero rotation and parallel: false', () => {
+    const boardA = makeBoxPart('boardA', 20, 1.5, 3.5);
+    const boardB = makeBoxPart('boardB', 20, 1.5, 3.5);
+
+    const rotA = quatFromEulerDeg(0, 15, 0);
+    const rotB = quatFromEulerDeg(0, 75, 0); // 60° skew relative to boardA
+    const moving = makeInstance('a-1', 'boardA', [2, 10, 3], rotA);
+    const target = makeInstance('b-1', 'boardB', [0, 0, 0], rotB);
+
+    const edgeA = extractPartEdges(boardA).find(
+      (e) => Math.abs(e.direction.x) > 0.99 && e.start.y > 0 && e.start.z > 0,
+    )!;
+    const edgeB = extractPartEdges(boardB).find(
+      (e) => Math.abs(e.direction.x) > 0.99 && e.start.y > 0 && e.start.z > 0,
+    )!;
+
+    const res = mateEdges(moving, edgeA, target, edgeB);
+    expect(res.parallel).toBe(false);
+    expect(res.translationDistance).toBeGreaterThan(0);
+
+    // Strictly ZERO rotation
+    expect(res.instance.quaternion).toEqual(moving.quaternion);
+
+    // After snapping, the two 3D line segments touch at distance === 0
+    const afterA = getWorldEdgeFrame(edgeA, res.instance);
+    const worldB = getWorldEdgeFrame(edgeB, target);
+    const [qA, qB] = closestPointsOnSegments(
+      new Vector3(afterA.start.x, afterA.start.y, afterA.start.z),
+      new Vector3(afterA.end.x, afterA.end.y, afterA.end.z),
+      new Vector3(worldB.start.x, worldB.start.y, worldB.start.z),
+      new Vector3(worldB.end.x, worldB.end.y, worldB.end.z),
+    );
+    expect(qA.distanceTo(qB)).toBeLessThan(1e-10);
   });
 });

@@ -45,6 +45,21 @@ export interface Face {
   cutMeta?: CutMeta;
 }
 
+export interface PartEdge {
+  /** Deterministic logical edge ID derived from deduplicated polyhedron edges */
+  id: string;
+  /** First endpoint in part-local coordinates */
+  start: Vec3;
+  /** Second endpoint in part-local coordinates */
+  end: Vec3;
+  /** Midpoint in part-local coordinates */
+  midpoint: Vec3;
+  /** Unit direction vector from start toward end in part-local coordinates */
+  direction: Vec3;
+  /** Edge length in inches */
+  length: number;
+}
+
 export interface ConvexPart {
   /** Part name from DSL (or internal preview ID for discarded/anonymous pieces) */
   id: string;

@@ -278,10 +278,12 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     const assemblyCanvas = page.locator('[data-testid="assembly-viewport"] canvas');
     await assertCanvasHasRenderedPixels(page, assemblyCanvas);
 
-    // Default Sawhorse starts in idle mode (`activeTool === null`), perspective mode, and 0 interferences
+    // Default Sawhorse starts in idle mode (`activeTool === null`), no idle hint box, perspective mode, and 0 interferences
     await expect(page.getByTestId('tool-move')).toHaveAttribute('aria-pressed', 'false');
     await expect(page.getByTestId('tool-rotate')).toHaveAttribute('aria-pressed', 'false');
     await expect(page.getByTestId('tool-mate')).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.getByTestId('assembly-tool-hint')).toHaveCount(0);
+    await expect(page.getByText('Click a part to select')).toHaveCount(0);
     await expect(page.getByTestId('projection-persp')).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByTestId('projection-ortho')).toHaveAttribute('aria-pressed', 'false');
     expect(
@@ -1091,6 +1093,195 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await expect(page.getByTitle('Click to rename project')).toContainText(
       'Untitled',
     );
+
+    await tracker.assertClean(page);
+  });
+
+  test('Journey 6: E/A/L Mode Shortcuts, Clean Idle Assembly & Edge-to-Edge Mate (M)', async ({
+    page,
+  }) => {
+    const tracker = await attachErrorTrackers(page);
+    await page.goto('/');
+
+    // Top bar mode tabs show subtle E / A / L shortcut badges
+    await expect(page.getByTestId('mode-tab-cut-editor')).toContainText('E');
+    await expect(page.getByTestId('mode-tab-assembly')).toContainText('A');
+    await expect(page.getByTestId('mode-tab-cut-list')).toContainText('L');
+
+    // 1. Typing `e`, `a`, `l` inside CodeMirror 6 must NOT switch modes
+    const cmContent = page.locator('[data-testid="cut-dsl-editor"] .cm-content');
+    await cmContent.click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' # eal');
+    await expect(page.getByTestId('cut-preview-viewport')).toBeVisible();
+    await expect(page.getByTestId('assembly-viewport')).toHaveCount(0);
+
+    // Undo the comment edit and blur CodeMirror
+    await page.keyboard.press('Control+z');
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+
+    // 2. Typing `a` / `l` inside an <input> (project title) must NOT switch modes
+    await page.getByTitle('Click to rename project').click();
+    const titleInput = page.getByLabel('Project title');
+    await expect(titleInput).toBeVisible();
+    await titleInput.type('al');
+    await expect(page.getByTestId('cut-preview-viewport')).toBeVisible();
+    await titleInput.press('Escape');
+
+    // 3. Pressing `a` / `l` while an aria-modal="true" dialog is open must NOT switch modes
+    await page.getByTestId('dsl-help-button').click();
+    const helpDialog = page.getByRole('dialog', { name: 'Cut DSL Syntax Reference' });
+    await expect(helpDialog).toBeVisible();
+    await page.keyboard.press('a');
+    await page.keyboard.press('l');
+    await expect(helpDialog).toBeVisible();
+    await expect(page.getByTestId('cut-preview-viewport')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(helpDialog).toHaveCount(0);
+
+    // 4. Global `a`, `l`, `e` switch modes cleanly when focus is outside inputs/CodeMirror/modals
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('a');
+    await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineAssemblyTest));
+
+    await page.keyboard.press('l');
+    await expect(page.getByTestId('board-diagram-1')).toBeVisible();
+
+    await page.keyboard.press('e');
+    await expect(page.getByTestId('cut-preview-viewport')).toBeVisible();
+
+    // Switch back to Assembly via `a`
+    await page.keyboard.press('a');
+    await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineAssemblyTest));
+    const assemblyCanvas = page.locator('[data-testid="assembly-viewport"] canvas');
+    await assertCanvasHasRenderedPixels(page, assemblyCanvas);
+
+    // 5. No idle hint box is rendered in Assembly when activeTool === null
+    await expect(page.getByTestId('assembly-tool-hint')).toHaveCount(0);
+    await expect(page.getByText('Click a part to select')).toHaveCount(0);
+
+    // 6. Edge-to-Edge Coincident Mating (Zero Rotation) in Mate (M)
+    // Spawn a fresh `brace #3` on the open floor in front of the Sawhorse and tilt it 15° around X
+    // so its 14" +X edges remain parallel to `sawhorse-top-beam-1`'s 36" +X edges while proving strictly ZERO rotation!
+    await page.getByTestId('add-part-brace').click();
+    await expect(page.getByLabel('Instance label')).toHaveValue('brace #3');
+
+    const brace3Id = await page.evaluate(() =>
+      window.__knifelineAssemblyTest!.getSelectedInstanceId(),
+    );
+    expect(brace3Id).toBeTruthy();
+
+    const rotXInput = page.getByLabel('Rotation X');
+    const rotYInput = page.getByLabel('Rotation Y');
+    const rotZInput = page.getByLabel('Rotation Z');
+
+    await rotXInput.click();
+    await rotXInput.fill('15');
+    await rotXInput.press('Enter');
+    await expect(rotXInput).toHaveValue('15°');
+
+    const preRot = [
+      await rotXInput.inputValue(),
+      await rotYInput.inputValue(),
+      await rotZInput.inputValue(),
+    ];
+
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+
+    // Activate Mate (M) -> contextual active-tool hint pill appears mentioning faces or edges
+    await page.keyboard.press('m');
+    await expect(page.getByTestId('tool-mate')).toHaveAttribute('aria-pressed', 'true');
+    const toolHint = page.getByTestId('assembly-tool-hint');
+    await expect(toolHint).toBeVisible();
+    await expect(toolHint).toContainText(/2 faces or 2 edges/i);
+
+    // Find top-front X-aligned edge on `brace #3` (Edge A) and top-front X-aligned edge on `sawhorse-top-beam-1` (Edge B)
+    const edgeTargets = await page.evaluate((movingId: string) => {
+      const helper = window.__knifelineAssemblyTest!;
+      const pickTopFrontXEdge = (id: string) => {
+        const edges = helper.listEdges(id);
+        const xEdges = edges.filter((e) => Math.abs(e.direction.x) > 0.99);
+        xEdges.sort(
+          (a, b) =>
+            b.midpoint.y + b.midpoint.z * 0.5 - (a.midpoint.y + a.midpoint.z * 0.5),
+        );
+        const chosen = xEdges[0];
+        if (!chosen) return null;
+        const pt = helper.projectEdgeToScreen(id, chosen.id);
+        return pt ? { edge: chosen, pt } : null;
+      };
+      return {
+        a: pickTopFrontXEdge(movingId),
+        b: pickTopFrontXEdge('sawhorse-top-beam-1'),
+      };
+    }, brace3Id!);
+    expect(edgeTargets.a).not.toBeNull();
+    expect(edgeTargets.b).not.toBeNull();
+
+    // Hover & click Edge A on `brace #3`
+    await page.mouse.move(edgeTargets.a!.pt.x, edgeTargets.a!.pt.y);
+    await expect(page.getByTestId('edge-a-badge')).toBeVisible();
+    await page.mouse.click(edgeTargets.a!.pt.x, edgeTargets.a!.pt.y);
+    await expect(page.getByTestId('edge-pick-prompt')).toBeVisible();
+    await expect(page.getByTestId('edge-a-badge')).toBeVisible();
+
+    // Hover Edge B on `sawhorse-top-beam-1` so both amber Edge A and cyan Edge B highlights render cleanly
+    await page.mouse.move(edgeTargets.b!.pt.x, edgeTargets.b!.pt.y);
+    await expect(page.getByTestId('edge-b-badge')).toBeVisible();
+
+    // Wait two animation frames and capture 1280x800 screenshot showing Edge Mate highlights + E/A/L mode shortcuts
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    await maybeCaptureScreenshot(page, 'assembly-edge-mate.png');
+
+    // Click Edge B -> immediately mates edges coincident without rotating and deselects Mate (M)!
+    await page.mouse.click(edgeTargets.b!.pt.x, edgeTargets.b!.pt.y);
+
+    await expect(page.getByTestId('tool-mate')).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.getByTestId('assembly-tool-hint')).toHaveCount(0);
+    await expect(page.getByTestId('edge-pick-prompt')).toHaveCount(0);
+
+    // Strictly ZERO rotation!
+    expect([
+      await rotXInput.inputValue(),
+      await rotYInput.inputValue(),
+      await rotZInput.inputValue(),
+    ]).toEqual(preRot);
+
+    // Verify the two edges are now strictly collinear/coincident in world space (same Y and Z, zero X sliding)
+    const postEdges = await page.evaluate(
+      ({ movingId, edgeIdA, edgeIdB }) => {
+        const helper = window.__knifelineAssemblyTest!;
+        const edgeA = helper
+          .listEdges(movingId)
+          .find((e) => e.id === edgeIdA)!;
+        const edgeB = helper
+          .listEdges('sawhorse-top-beam-1')
+          .find((e) => e.id === edgeIdB)!;
+        return { edgeA, edgeB };
+      },
+      {
+        movingId: brace3Id!,
+        edgeIdA: edgeTargets.a!.edge.id,
+        edgeIdB: edgeTargets.b!.edge.id,
+      },
+    );
+
+    expect(postEdges.edgeA.midpoint.y).toBeCloseTo(postEdges.edgeB.midpoint.y, 4);
+    expect(postEdges.edgeA.midpoint.z).toBeCloseTo(postEdges.edgeB.midpoint.z, 4);
+    expect(postEdges.edgeA.midpoint.x).toBeCloseTo(edgeTargets.a!.edge.midpoint.x, 4);
 
     await tracker.assertClean(page);
   });

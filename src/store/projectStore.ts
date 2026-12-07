@@ -6,9 +6,11 @@ import {
   autoMateInstance,
   DEFAULT_SPAWN_CLEARANCE,
   dropInstanceToFloor,
+  extractPartEdges,
   findClearFloorSpawnPosition,
   flipParallelFace,
   flushFaces,
+  mateEdges,
   mateFaces,
   type AutoMateResult,
 } from '../geometry/alignment';
@@ -28,6 +30,7 @@ import type {
   EvaluationResult,
   Face,
   GridSnapSettings,
+  PartEdge,
   PartInstance,
   ProjectFile,
   ProjectSettings,
@@ -36,6 +39,16 @@ import type {
 export interface FacePick {
   instanceId: string;
   faceId: string;
+}
+
+export interface EdgePick {
+  instanceId: string;
+  edgeId: string;
+}
+
+export interface MateFeedbackToast {
+  message: string;
+  id: number;
 }
 
 export interface ParallelFlipContext {
@@ -77,7 +90,9 @@ export interface ProjectStoreState {
   activeTool: AssemblyTool | null;
   facePickA: FacePick | null;
   facePickB: FacePick | null;
+  edgePickA: EdgePick | null;
   lastParallelPair: ParallelFlipContext | null;
+  mateFeedback: MateFeedbackToast | null;
 
   // Scoped Assembly undo/redo history
   past: PartInstance[][];
@@ -119,10 +134,12 @@ export interface ProjectStoreState {
   toggleTool: (tool: AssemblyTool) => void;
   cancelActiveCommand: (deselectInstance?: boolean) => void;
   pickFace: (instanceId: string, faceId: string) => void;
+  pickEdge: (instanceId: string, edgeId: string) => void;
   clearFacePicks: () => void;
   applyFaceAlignment: (action: AlignmentAction) => boolean;
   flipLastParallel: () => boolean;
   clearLastParallelPair: () => void;
+  clearMateFeedback: () => void;
 
   // Scoped Assembly undo/redo
   pushAssemblySnapshot: () => void;
@@ -506,7 +523,9 @@ function buildInitialState() {
     activeTool: null as AssemblyTool | null,
     facePickA: null as FacePick | null,
     facePickB: null as FacePick | null,
+    edgePickA: null as EdgePick | null,
     lastParallelPair: null as ParallelFlipContext | null,
+    mateFeedback: null as MateFeedbackToast | null,
     past: [] as PartInstance[][],
     future: [] as PartInstance[][],
   };
@@ -515,6 +534,11 @@ function buildInitialState() {
 function findPartFace(part: ConvexPart | undefined, faceId: string): Face | undefined {
   if (!part) return undefined;
   return part.faces.find((face) => face.id === faceId);
+}
+
+function findPartEdge(part: ConvexPart | undefined, edgeId: string): PartEdge | undefined {
+  if (!part) return undefined;
+  return extractPartEdges(part).find((edge) => edge.id === edgeId);
 }
 
 function pushPast(
@@ -699,7 +723,12 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           state.facePickB && ids.has(state.facePickB.instanceId)
             ? state.facePickB
             : null,
+        edgePickA:
+          state.edgePickA && ids.has(state.edgePickA.instanceId)
+            ? state.edgePickA
+            : null,
         lastParallelPair: null,
+        mateFeedback: null,
         isDirty: true,
       };
     });
@@ -730,7 +759,12 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           state.facePickB && ids.has(state.facePickB.instanceId)
             ? state.facePickB
             : null,
+        edgePickA:
+          state.edgePickA && ids.has(state.edgePickA.instanceId)
+            ? state.edgePickA
+            : null,
         lastParallelPair: null,
+        mateFeedback: null,
         isDirty: true,
       };
     });
@@ -886,6 +920,8 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           state.facePickA?.instanceId === targetId ? null : state.facePickA,
         facePickB:
           state.facePickB?.instanceId === targetId ? null : state.facePickB,
+        edgePickA:
+          state.edgePickA?.instanceId === targetId ? null : state.edgePickA,
         isDirty: true,
       };
     });
@@ -975,6 +1011,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           return {
             facePickA: null,
             facePickB: null,
+            edgePickA: null,
           };
         }
         return state;
@@ -983,7 +1020,9 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         activeTool: tool,
         facePickA: null,
         facePickB: null,
+        edgePickA: null,
         lastParallelPair: null,
+        mateFeedback: null,
       };
     });
   },
@@ -998,20 +1037,25 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           return {
             facePickA: null,
             facePickB: null,
+            edgePickA: null,
           };
         }
         return {
           activeTool: null,
           facePickA: null,
           facePickB: null,
+          edgePickA: null,
           lastParallelPair: null,
+          mateFeedback: null,
         };
       }
       return {
         activeTool: tool,
         facePickA: null,
         facePickB: null,
+        edgePickA: null,
         lastParallelPair: null,
+        mateFeedback: null,
       };
     });
   },
@@ -1021,7 +1065,9 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       activeTool: null,
       facePickA: null,
       facePickB: null,
+      edgePickA: null,
       lastParallelPair: null,
+      mateFeedback: null,
       selectedInstanceId: deselectInstance ? null : state.selectedInstanceId,
     }));
   },
@@ -1072,10 +1118,16 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       // 2nd click on same instance -> replaces Face A
       // 2nd click on different instance -> IMMEDIATELY apply, push undo, and deselect command & faces
       if (tool === 'parallel' || tool === 'mate' || tool === 'flush') {
+        // Once Edge A is picked in Mate mode, Pick 2 strictly targets edges on other parts
+        if (tool === 'mate' && state.edgePickA !== null) {
+          return state;
+        }
+
         if (!state.facePickA || state.facePickA.instanceId === instanceId) {
           return {
             facePickA: { instanceId, faceId },
             facePickB: null,
+            edgePickA: null,
             selectedInstanceId: instanceId,
           };
         }
@@ -1089,6 +1141,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
             activeTool: null,
             facePickA: null,
             facePickB: null,
+            edgePickA: null,
           };
         }
 
@@ -1107,6 +1160,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
             activeTool: null,
             facePickA: null,
             facePickB: null,
+            edgePickA: null,
           };
         }
 
@@ -1130,6 +1184,8 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           activeTool: null,
           facePickA: null,
           facePickB: null,
+          edgePickA: null,
+          mateFeedback: null,
           lastParallelPair:
             tool === 'parallel'
               ? {
@@ -1149,8 +1205,88 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     });
   },
 
+  pickEdge: (instanceId: string, edgeId: string) => {
+    set((state) => {
+      if (state.activeTool !== 'mate') {
+        return {
+          selectedInstanceId: instanceId,
+        };
+      }
+
+      // Once Face A is picked in Mate mode, Pick 2 strictly targets faces
+      if (state.facePickA !== null) {
+        return state;
+      }
+
+      if (!state.edgePickA || state.edgePickA.instanceId === instanceId) {
+        return {
+          edgePickA: { instanceId, edgeId },
+          facePickA: null,
+          facePickB: null,
+          selectedInstanceId: instanceId,
+        };
+      }
+
+      const movingIdx = state.instances.findIndex(
+        (inst) => inst.id === state.edgePickA!.instanceId,
+      );
+      const target = state.instances.find((inst) => inst.id === instanceId);
+      if (movingIdx === -1 || !target) {
+        return {
+          activeTool: null,
+          facePickA: null,
+          facePickB: null,
+          edgePickA: null,
+        };
+      }
+
+      const moving = state.instances[movingIdx];
+      const movingPart =
+        state.evaluation.parts.get(moving.partId) ??
+        state.partCache.get(moving.partId);
+      const targetPart =
+        state.evaluation.parts.get(target.partId) ??
+        state.partCache.get(target.partId);
+
+      const edgeA = findPartEdge(movingPart, state.edgePickA.edgeId);
+      const edgeB = findPartEdge(targetPart, edgeId);
+      if (!edgeA || !edgeB) {
+        return {
+          activeTool: null,
+          facePickA: null,
+          facePickB: null,
+          edgePickA: null,
+        };
+      }
+
+      const result = mateEdges(moving, edgeA, target, edgeB);
+      const nextInstances = state.instances.slice();
+      nextInstances[movingIdx] = result.instance;
+
+      return {
+        past: pushPast(state.past, state.instances),
+        future: [],
+        instances: nextInstances,
+        selectedInstanceId: result.instance.id,
+        activeTool: null,
+        facePickA: null,
+        facePickB: null,
+        edgePickA: null,
+        lastParallelPair: null,
+        mateFeedback: result.parallel
+          ? null
+          : {
+              message:
+                "Edges aren't parallel — snapped closest points without rotating",
+              id: (state.mateFeedback?.id ?? 0) + 1,
+            },
+        isDirty: true,
+      };
+    });
+  },
+
   clearFacePicks: () => {
-    set({ facePickA: null, facePickB: null });
+    set({ facePickA: null, facePickB: null, edgePickA: null });
   },
 
   flipLastParallel: () => {
@@ -1206,6 +1342,10 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
 
   clearLastParallelPair: () => {
     set({ lastParallelPair: null });
+  },
+
+  clearMateFeedback: () => {
+    set({ mateFeedback: null });
   },
 
   applyFaceAlignment: (action: AlignmentAction) => {
@@ -1317,7 +1457,9 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       activeTool: null,
       facePickA: null,
       facePickB: null,
+      edgePickA: null,
       lastParallelPair: null,
+      mateFeedback: null,
       past: [],
       future: [],
     });
@@ -1385,7 +1527,9 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       activeTool: null,
       facePickA: null,
       facePickB: null,
+      edgePickA: null,
       lastParallelPair: null,
+      mateFeedback: null,
       past: [],
       future: [],
     });

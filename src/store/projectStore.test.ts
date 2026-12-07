@@ -742,4 +742,42 @@ describe('projectStore', () => {
     const aSkewAfter = afterSkew.instances.find((i) => i.id === a.id)!;
     expect(aSkewAfter.quaternion).toEqual(aBefore.quaternion);
   });
+
+  it('tracks ephemeral assemblyExploded state without dirtying or persisting to ProjectFile, and resets on newProject/loadProjectFile', () => {
+    const initial = useProjectStore.getState();
+    expect(initial.assemblyExploded).toBe(false);
+    expect(initial.isDirty).toBe(false);
+    const originalPositions = initial.instances.map((inst) => [...inst.position]);
+
+    initial.toggleAssemblyExploded();
+    expect(useProjectStore.getState().assemblyExploded).toBe(true);
+    expect(useProjectStore.getState().isDirty).toBe(false);
+    // True instance positions remain untouched
+    useProjectStore.getState().instances.forEach((inst, idx) => {
+      expect(inst.position).toEqual(originalPositions[idx]);
+    });
+
+    // Not persisted to .knifeline.json ProjectFile
+    const savedFile = useProjectStore.getState().getProjectFile();
+    expect('assemblyExploded' in savedFile).toBe(false);
+    expect('assemblyExploded' in savedFile.assembly).toBe(false);
+
+    // Explicit setter works both ways
+    useProjectStore.getState().setAssemblyExploded(false);
+    expect(useProjectStore.getState().assemblyExploded).toBe(false);
+    useProjectStore.getState().setAssemblyExploded(true);
+    expect(useProjectStore.getState().assemblyExploded).toBe(true);
+
+    // Resets to false on loadProjectFile
+    useProjectStore
+      .getState()
+      .loadProjectFile(savedFile, 'sawhorse.knifeline.json', null);
+    expect(useProjectStore.getState().assemblyExploded).toBe(false);
+
+    // Resets to false on newProject
+    useProjectStore.getState().setAssemblyExploded(true);
+    expect(useProjectStore.getState().assemblyExploded).toBe(true);
+    useProjectStore.getState().newProject();
+    expect(useProjectStore.getState().assemblyExploded).toBe(false);
+  });
 });

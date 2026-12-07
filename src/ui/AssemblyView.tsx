@@ -367,6 +367,7 @@ export function AssemblyView() {
   const instances = useProjectStore((s) => s.instances);
   const selectedInstanceId = useProjectStore((s) => s.selectedInstanceId);
   const activeTool = useProjectStore((s) => s.activeTool);
+  const assemblyExploded = useProjectStore((s) => s.assemblyExploded);
   const facePickA = useProjectStore((s) => s.facePickA);
   const facePickB = useProjectStore((s) => s.facePickB);
   const edgePickA = useProjectStore((s) => s.edgePickA);
@@ -395,6 +396,9 @@ export function AssemblyView() {
   );
   const setActiveTool = useProjectStore((s) => s.setActiveTool);
   const toggleTool = useProjectStore((s) => s.toggleTool);
+  const toggleAssemblyExploded = useProjectStore(
+    (s) => s.toggleAssemblyExploded,
+  );
   const clearFacePicks = useProjectStore((s) => s.clearFacePicks);
   const flipLastParallel = useProjectStore((s) => s.flipLastParallel);
   const clearLastParallelPair = useProjectStore((s) => s.clearLastParallelPair);
@@ -523,6 +527,7 @@ export function AssemblyView() {
       instances: st.instances,
       selectedInstanceId: st.selectedInstanceId,
       activeTool: st.activeTool,
+      exploded: st.assemblyExploded,
       facePickA: st.facePickA,
       facePickB: st.facePickB,
       edgePickA: st.edgePickA,
@@ -546,6 +551,7 @@ export function AssemblyView() {
       instances,
       selectedInstanceId,
       activeTool,
+      exploded: assemblyExploded,
       facePickA,
       facePickB,
       edgePickA,
@@ -558,6 +564,7 @@ export function AssemblyView() {
     instances,
     selectedInstanceId,
     activeTool,
+    assemblyExploded,
     facePickA,
     facePickB,
     edgePickA,
@@ -685,6 +692,10 @@ export function AssemblyView() {
           event.preventDefault();
           setActiveTool('measure');
           break;
+        case 'x':
+          event.preventDefault();
+          toggleAssemblyExploded();
+          break;
         case 'home':
           event.preventDefault();
           sceneRef.current?.resetView();
@@ -719,6 +730,7 @@ export function AssemblyView() {
     duplicateSelectedInstance,
     redoAssembly,
     setActiveTool,
+    toggleAssemblyExploded,
     undoAssembly,
   ]);
 
@@ -1084,6 +1096,20 @@ export function AssemblyView() {
           </div>
           <button
             type="button"
+            data-testid="assembly-explode-toggle"
+            aria-pressed={assemblyExploded}
+            onClick={toggleAssemblyExploded}
+            title="Toggle exploded assembly view (X)"
+            className={`cursor-pointer rounded-md border px-2.5 py-1.5 text-xs font-medium shadow-lg backdrop-blur-sm transition-colors ${
+              assemblyExploded
+                ? 'border-[#E08E45] bg-[#E08E45] font-semibold text-[#181B20]'
+                : 'border-[#2E3440] bg-[#20242B]/90 text-[#E6E8EC] hover:border-[#E08E45] hover:bg-[#262B34]'
+            }`}
+          >
+            Explode (X)
+          </button>
+          <button
+            type="button"
             onClick={() => sceneRef.current?.resetView()}
             title="Reset camera view (Home)"
             className="cursor-pointer rounded-md border border-[#2E3440] bg-[#20242B]/90 px-3 py-1.5 text-xs font-medium text-[#E6E8EC] shadow-lg backdrop-blur-sm transition-colors hover:border-[#E08E45] hover:bg-[#262B34]"
@@ -1175,8 +1201,16 @@ export function AssemblyView() {
                   data-testid="measurement-distance"
                   className="rounded-lg border border-[#2E3440] bg-[#181B20]/90 px-3 py-2"
                 >
-                  <div className="text-[10px] font-medium tracking-wide text-[#9AA2B1] uppercase">
-                    Closest Distance
+                  <div className="flex items-center gap-1.5 text-[10px] font-medium tracking-wide text-[#9AA2B1] uppercase">
+                    <span>Closest Distance</span>
+                    {assemblyExploded && (
+                      <span
+                        data-testid="measurement-assembled-tag"
+                        className="rounded bg-[#E08E45]/15 px-1 py-0.5 text-[9px] font-semibold tracking-normal text-[#E08E45] normal-case"
+                      >
+                        (assembled)
+                      </span>
+                    )}
                   </div>
                   {measurement.distance < 1e-4 ? (
                     <div className="mt-0.5 font-mono text-sm font-semibold text-[#38BDF8]">

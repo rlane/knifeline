@@ -5,6 +5,7 @@ import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import {
+  computeAssemblyExplodeOffsets,
   extractPartEdges,
   getWorldEdgeFrame,
   getWorldFaceFrame,
@@ -29,6 +30,7 @@ export interface AssemblySceneState {
   instances: PartInstance[];
   selectedInstanceId: string | null;
   activeTool: AssemblyTool | null;
+  exploded: boolean;
   facePickA: FacePick | null;
   facePickB: FacePick | null;
   edgePickA: EdgePick | null;
@@ -95,6 +97,8 @@ export interface AssemblyTestHelper {
   getMeasurementHelperCount: () => number;
   getInterferenceCount: () => number;
   getProjectionMode: () => ProjectionMode;
+  isExploded: () => boolean;
+  getDisplayedPosition: (instanceId: string) => Vec3 | null;
 }
 
 declare global {
@@ -167,6 +171,7 @@ const MAX_DRAG_DELTA = 300;
 const CLICK_DRAG_THRESHOLD_PX = 5;
 
 const NOOP_RAYCAST: THREE.Object3D['raycast'] = () => {};
+const ZERO_OFFSET: Vec3 = { x: 0, y: 0, z: 0 };
 
 function cleanZero(n: number): number {
   return Object.is(n, -0) || n === 0 ? 0 : n;
@@ -343,6 +348,7 @@ export class AssemblyScene {
   private interferenceTexture: THREE.CanvasTexture | null;
   private interferenceCount = 0;
   private entries = new Map<string, InstanceRenderEntry>();
+  private explodeOffsets = new Map<string, Vec3>();
   private state: AssemblySceneState | null = null;
 
   private raycaster = new THREE.Raycaster();
@@ -553,6 +559,8 @@ export class AssemblyScene {
       getMeasurementHelperCount: () => this.measurementGroup.children.length,
       getInterferenceCount: () => this.interferenceCount,
       getProjectionMode: () => this.projectionMode,
+      isExploded: () => Boolean(this.state?.exploded),
+      getDisplayedPosition: this.getDisplayedPosition.bind(this),
     };
     window.__knifelineAssemblyTest = this.testHelper;
 
@@ -567,7 +575,16 @@ export class AssemblyScene {
   public sync(nextState: AssemblySceneState): void {
     if (this.disposed) return;
     this.isSyncingFromStore = true;
+    const prevExploded = this.state?.exploded ?? false;
     this.state = nextState;
+
+    const explodedToggled = prevExploded !== nextState.exploded;
+    if (
+      explodedToggled ||
+      (!this.dragState && !this.transformControls.dragging)
+    ) {
+      this.recomputeExplodeOffsets(nextState);
+    }
 
     const activeIds = new Set<string>();
 
@@ -589,11 +606,12 @@ export class AssemblyScene {
         this.partsGroup.add(entry.mesh);
       }
 
-      // Sync transform
+      // Sync transform at displayed (exploded or assembled) position
+      const off = this.getExplodeOffset(inst.id);
       entry.mesh.position.set(
-        inst.position[0],
-        inst.position[1],
-        inst.position[2],
+        inst.position[0] + off.x,
+        inst.position[1] + off.y,
+        inst.position[2] + off.z,
       );
       entry.mesh.quaternion.set(
         inst.quaternion[0],
@@ -1069,9 +1087,68 @@ export class AssemblyScene {
     }
   }
 
+  private getExplodeOffset(instanceId: string): Vec3 {
+    return this.explodeOffsets.get(instanceId) ?? ZERO_OFFSET;
+  }
+
+  private getDisplayedInstance(inst: PartInstance): PartInstance {
+    const off = this.getExplodeOffset(inst.id);
+    if (off.x === 0 && off.y === 0 && off.z === 0) {
+      return inst;
+    }
+    return {
+      ...inst,
+      position: [
+        inst.position[0] + off.x,
+        inst.position[1] + off.y,
+        inst.position[2] + off.z,
+      ],
+    };
+  }
+
+  private recomputeExplodeOffsets(state: AssemblySceneState): void {
+    if (!state.exploded) {
+      this.explodeOffsets = new Map();
+      return;
+    }
+    const resolvedParts = new Map<string, ConvexPart>();
+    for (const inst of state.instances) {
+      if (!resolvedParts.has(inst.partId)) {
+        const part = state.resolvePart(inst.partId);
+        if (part) {
+          resolvedParts.set(inst.partId, part);
+        }
+      }
+    }
+    this.explodeOffsets = computeAssemblyExplodeOffsets(
+      resolvedParts,
+      state.instances,
+    );
+  }
+
+  private applyDisplayedMeshTransforms(): void {
+    if (!this.state) return;
+    this.isSyncingFromStore = true;
+    for (const inst of this.state.instances) {
+      const entry = this.entries.get(inst.id);
+      if (!entry) continue;
+      const off = this.getExplodeOffset(inst.id);
+      entry.mesh.position.set(
+        inst.position[0] + off.x,
+        inst.position[1] + off.y,
+        inst.position[2] + off.z,
+      );
+      entry.mesh.updateMatrixWorld(true);
+    }
+    this.rebuildFaceOverlays();
+    this.rebuildMeasurementVisuals();
+    this.isSyncingFromStore = false;
+    this.emitFaceBadges(true);
+  }
+
   private rebuildInterferenceOverlays(): void {
     this.clearInterferenceGroup();
-    if (!this.state) {
+    if (!this.state || this.state.exploded) {
       this.interferenceCount = 0;
       return;
     }
@@ -1233,7 +1310,7 @@ export class AssemblyScene {
     const edge = entry.partEdges.find((e) => e.id === edgeId);
     if (!edge) return;
 
-    const frame = getWorldEdgeFrame(edge, inst);
+    const frame = getWorldEdgeFrame(edge, this.getDisplayedInstance(inst));
     const width = Math.max(this.container.clientWidth, 1);
     const height = Math.max(this.container.clientHeight, 1);
 
@@ -1306,6 +1383,7 @@ export class AssemblyScene {
     const face = part.faces.find((f) => f.id === faceId);
     if (!face) return;
 
+    const displayInst = this.getDisplayedInstance(inst);
     const geom = buildFaceOverlayGeometry(face, 0.018);
     const mat = new THREE.MeshBasicMaterial({
       color: colorHex,
@@ -1319,15 +1397,15 @@ export class AssemblyScene {
     });
     const overlayMesh = new THREE.Mesh(geom, mat);
     overlayMesh.position.set(
-      inst.position[0],
-      inst.position[1],
-      inst.position[2],
+      displayInst.position[0],
+      displayInst.position[1],
+      displayInst.position[2],
     );
     overlayMesh.quaternion.set(
-      inst.quaternion[0],
-      inst.quaternion[1],
-      inst.quaternion[2],
-      inst.quaternion[3],
+      displayInst.quaternion[0],
+      displayInst.quaternion[1],
+      displayInst.quaternion[2],
+      displayInst.quaternion[3],
     );
     overlayMesh.raycast = NOOP_RAYCAST;
     overlayMesh.renderOrder = 10;
@@ -1359,7 +1437,7 @@ export class AssemblyScene {
     }
 
     if (withArrow) {
-      const frame = getWorldFaceFrame(face, inst);
+      const frame = getWorldFaceFrame(face, displayInst);
       const dir = new THREE.Vector3(
         frame.normal.x,
         frame.normal.y,
@@ -1399,10 +1477,21 @@ export class AssemblyScene {
     if (!faceA || !faceB) return;
 
     const result = measureFaces(faceA, instA, faceB, instB);
-    const pA = new THREE.Vector3(result.pointA.x, result.pointA.y, result.pointA.z);
-    const pB = new THREE.Vector3(result.pointB.x, result.pointB.y, result.pointB.z);
+    const offA = this.getExplodeOffset(instA.id);
+    const offB = this.getExplodeOffset(instB.id);
+    const pA = new THREE.Vector3(
+      result.pointA.x + offA.x,
+      result.pointA.y + offA.y,
+      result.pointA.z + offA.z,
+    );
+    const pB = new THREE.Vector3(
+      result.pointB.x + offB.x,
+      result.pointB.y + offB.y,
+      result.pointB.z + offB.z,
+    );
+    const displayDist = pA.distanceTo(pB);
 
-    if (result.distance < 1e-4) {
+    if (displayDist < 1e-4) {
       const contactGeom = new THREE.SphereGeometry(0.32, 16, 16);
       const contactMat = new THREE.MeshBasicMaterial({
         color: CYAN_HEX,
@@ -1429,7 +1518,7 @@ export class AssemblyScene {
         3,
       ),
     );
-    const dashSize = clamp(result.distance * 0.08, 0.25, 0.9);
+    const dashSize = clamp(displayDist * 0.08, 0.25, 0.9);
     const lineMat = new THREE.LineDashedMaterial({
       vertexColors: true,
       dashSize,
@@ -1444,8 +1533,8 @@ export class AssemblyScene {
     measureLine.renderOrder = 24;
     this.measurementGroup.add(measureLine);
 
-    // Endpoint witness dots at pointA (amber) and pointB (cyan)
-    const dotRadius = clamp(result.distance * 0.035, 0.28, 0.42);
+    // Endpoint witness dots at pointA + offsetA (amber) and pointB + offsetB (cyan)
+    const dotRadius = clamp(displayDist * 0.035, 0.28, 0.42);
     const dotAGeom = new THREE.SphereGeometry(dotRadius, 16, 16);
     const dotAMat = new THREE.MeshBasicMaterial({
       color: AMBER_HEX,
@@ -1551,7 +1640,7 @@ export class AssemblyScene {
     this.activeCamera.updateMatrixWorld(true);
     this.activeCamera.updateProjectionMatrix();
 
-    const frame = getWorldEdgeFrame(edge, inst);
+    const frame = getWorldEdgeFrame(edge, this.getDisplayedInstance(inst));
     const wA = new THREE.Vector3(frame.start.x, frame.start.y, frame.start.z);
     const wB = new THREE.Vector3(frame.end.x, frame.end.y, frame.end.z);
 
@@ -1618,10 +1707,11 @@ export class AssemblyScene {
       toCam.subVectors(this.activeCamera.position, worldPoint).normalize();
     }
 
+    const displayInst = this.getDisplayedInstance(inst);
     for (const fid of adjFaceIds) {
       const face = entry.partRef.faces.find((f) => f.id === fid);
       if (!face) continue;
-      const frame = getWorldFaceFrame(face, inst);
+      const frame = getWorldFaceFrame(face, displayInst);
       const dot =
         frame.normal.x * toCam.x +
         frame.normal.y * toCam.y +
@@ -1917,7 +2007,14 @@ export class AssemblyScene {
     drag.P0.copy(drag.currentPos);
 
     if (nextMode === 'vertical') {
-      this.updateDropLine(drag.currentPos);
+      const off = this.getExplodeOffset(drag.instanceId);
+      this.updateDropLine(
+        new THREE.Vector3(
+          drag.currentPos.x + off.x,
+          drag.currentPos.y + off.y,
+          drag.currentPos.z + off.z,
+        ),
+      );
       this.callbacks.onVerticalDragChange?.({
         active: true,
         deltaY: cleanZero(drag.currentPos.y - drag.initialDragY),
@@ -2069,7 +2166,10 @@ export class AssemblyScene {
       };
 
       if (mode === 'vertical') {
-        this.updateDropLine(P0);
+        const off = this.getExplodeOffset(hit.instanceId);
+        this.updateDropLine(
+          new THREE.Vector3(P0.x + off.x, P0.y + off.y, P0.z + off.z),
+        );
         this.callbacks.onVerticalDragChange?.({
           active: true,
           deltaY: 0,
@@ -2153,9 +2253,14 @@ export class AssemblyScene {
 
       drag.currentPos.set(nextX, nextY, nextZ);
 
+      const off = this.getExplodeOffset(drag.instanceId);
       const entry = this.entries.get(drag.instanceId);
       if (entry) {
-        entry.mesh.position.set(nextX, nextY, nextZ);
+        entry.mesh.position.set(
+          nextX + off.x,
+          nextY + off.y,
+          nextZ + off.z,
+        );
         entry.mesh.updateMatrixWorld(true);
       }
 
@@ -2176,7 +2281,9 @@ export class AssemblyScene {
       );
 
       if (drag.mode === 'vertical') {
-        this.updateDropLine(drag.currentPos);
+        this.updateDropLine(
+          new THREE.Vector3(nextX + off.x, nextY + off.y, nextZ + off.z),
+        );
         this.callbacks.onVerticalDragChange?.({
           active: true,
           deltaY: cleanZero(nextY - drag.initialDragY),
@@ -2262,6 +2369,10 @@ export class AssemblyScene {
           worldY: 0,
         });
       }
+      if (this.state?.exploded) {
+        this.recomputeExplodeOffsets(this.state);
+        this.applyDisplayedMeshTransforms();
+      }
     }
 
     if (this.idlePartPointerDown) {
@@ -2302,6 +2413,10 @@ export class AssemblyScene {
     const dragging = Boolean(event.value);
     this.orbitControls.enabled = !dragging;
     this.rotateSnapshotPushed = false;
+    if (!dragging && this.state?.exploded) {
+      this.recomputeExplodeOffsets(this.state);
+      this.applyDisplayedMeshTransforms();
+    }
   };
 
   private handleTransformObjectChange = (): void => {
@@ -2316,11 +2431,16 @@ export class AssemblyScene {
       this.callbacks.onTransformStart();
     }
 
+    const off = this.getExplodeOffset(instanceId);
     const q = obj.quaternion.clone().normalize();
     const p = obj.position;
     this.callbacks.onTransformUpdate(
       instanceId,
-      [cleanZero(p.x), cleanZero(p.y), cleanZero(p.z)],
+      [
+        cleanZero(p.x - off.x),
+        cleanZero(p.y - off.y),
+        cleanZero(p.z - off.z),
+      ],
       [cleanZero(q.x), cleanZero(q.y), cleanZero(q.z), cleanZero(q.w)],
     );
   };
@@ -2395,7 +2515,18 @@ export class AssemblyScene {
     const face = part.faces.find((f) => f.id === faceId);
     if (!face) return null;
 
-    const frame = getWorldFaceFrame(face, inst);
+    const entry = this.entries.get(instanceId);
+    if (entry) {
+      entry.mesh.updateMatrixWorld(true);
+      const worldPt = new THREE.Vector3(
+        face.centroid.x,
+        face.centroid.y,
+        face.centroid.z,
+      ).applyMatrix4(entry.mesh.matrixWorld);
+      return this.projectWorldPointToClient(worldPt);
+    }
+
+    const frame = getWorldFaceFrame(face, this.getDisplayedInstance(inst));
     return this.projectWorldPointToClient(
       new THREE.Vector3(frame.centroid.x, frame.centroid.y, frame.centroid.z),
     );
@@ -2408,9 +2539,33 @@ export class AssemblyScene {
     const inst = this.state.instances.find((i) => i.id === instanceId);
     if (!inst) return null;
 
+    const entry = this.entries.get(instanceId);
+    if (entry) {
+      entry.mesh.updateMatrixWorld(true);
+      const worldPt = new THREE.Vector3(0, 0, 0).applyMatrix4(
+        entry.mesh.matrixWorld,
+      );
+      return this.projectWorldPointToClient(worldPt);
+    }
+
+    const displayInst = this.getDisplayedInstance(inst);
     return this.projectWorldPointToClient(
-      new THREE.Vector3(inst.position[0], inst.position[1], inst.position[2]),
+      new THREE.Vector3(
+        displayInst.position[0],
+        displayInst.position[1],
+        displayInst.position[2],
+      ),
     );
+  }
+
+  public getDisplayedPosition(instanceId: string): Vec3 | null {
+    const entry = this.entries.get(instanceId);
+    if (!entry) return null;
+    return {
+      x: cleanZero(entry.mesh.position.x),
+      y: cleanZero(entry.mesh.position.y),
+      z: cleanZero(entry.mesh.position.z),
+    };
   }
 
   public listFaces(
@@ -2475,7 +2630,17 @@ export class AssemblyScene {
     const edge = edges.find((e) => e.id === edgeId);
     if (!edge) return null;
 
-    const frame = getWorldEdgeFrame(edge, inst);
+    if (entry) {
+      entry.mesh.updateMatrixWorld(true);
+      const worldPt = new THREE.Vector3(
+        edge.midpoint.x,
+        edge.midpoint.y,
+        edge.midpoint.z,
+      ).applyMatrix4(entry.mesh.matrixWorld);
+      return this.projectWorldPointToClient(worldPt);
+    }
+
+    const frame = getWorldEdgeFrame(edge, this.getDisplayedInstance(inst));
     return this.projectWorldPointToClient(
       new THREE.Vector3(frame.midpoint.x, frame.midpoint.y, frame.midpoint.z),
     );
@@ -2496,7 +2661,7 @@ export class AssemblyScene {
       const face = part.faces.find((f) => f.id === pick.faceId);
       if (!face) return null;
 
-      const frame = getWorldFaceFrame(face, inst);
+      const frame = getWorldFaceFrame(face, this.getDisplayedInstance(inst));
       const tip = new THREE.Vector3(
         frame.centroid.x + frame.normal.x * 5.8,
         frame.centroid.y + frame.normal.y * 5.8,
@@ -2518,7 +2683,7 @@ export class AssemblyScene {
       const edge = edges.find((e) => e.id === pick.edgeId);
       if (!edge) return null;
 
-      const frame = getWorldEdgeFrame(edge, inst);
+      const frame = getWorldEdgeFrame(edge, this.getDisplayedInstance(inst));
       const pt = this.projectWorldPointToLocalCanvas(
         new THREE.Vector3(frame.midpoint.x, frame.midpoint.y, frame.midpoint.z),
       );

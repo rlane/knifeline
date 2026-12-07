@@ -88,6 +88,7 @@ export interface ProjectStoreState {
   instances: PartInstance[];
   selectedInstanceId: string | null;
   activeTool: AssemblyTool | null;
+  assemblyExploded: boolean;
   facePickA: FacePick | null;
   facePickB: FacePick | null;
   edgePickA: EdgePick | null;
@@ -132,6 +133,8 @@ export interface ProjectStoreState {
   // Tool & face-alignment actions
   setActiveTool: (tool: AssemblyTool | null) => void;
   toggleTool: (tool: AssemblyTool) => void;
+  setAssemblyExploded: (exploded: boolean) => void;
+  toggleAssemblyExploded: () => void;
   cancelActiveCommand: (deselectInstance?: boolean) => void;
   pickFace: (instanceId: string, faceId: string) => void;
   pickEdge: (instanceId: string, edgeId: string) => void;
@@ -521,6 +524,7 @@ function buildInitialState() {
     instances,
     selectedInstanceId: null as string | null,
     activeTool: null as AssemblyTool | null,
+    assemblyExploded: false,
     facePickA: null as FacePick | null,
     facePickB: null as FacePick | null,
     edgePickA: null as EdgePick | null,
@@ -671,6 +675,14 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
 
   setCutPreviewExploded: (exploded: boolean) => {
     set({ cutPreviewExploded: exploded });
+  },
+
+  setAssemblyExploded: (exploded: boolean) => {
+    set({ assemblyExploded: exploded });
+  },
+
+  toggleAssemblyExploded: () => {
+    set((state) => ({ assemblyExploded: !state.assemblyExploded }));
   },
 
   clearStorageError: () => {
@@ -1455,6 +1467,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       instances: loadedInstances,
       selectedInstanceId: null,
       activeTool: null,
+      assemblyExploded: false,
       facePickA: null,
       facePickB: null,
       edgePickA: null,
@@ -1525,6 +1538,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       instances: [],
       selectedInstanceId: null,
       activeTool: null,
+      assemblyExploded: false,
       facePickA: null,
       facePickB: null,
       edgePickA: null,

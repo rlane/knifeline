@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { Euler, Quaternion, Vector3 } from 'three';
+import { evaluateCutScript, SAWHORSE_DSL } from '../dsl/evaluator';
+import { createDefaultSawhorseInstances } from '../store/projectStore';
 import type { ConvexPart, Face, PartInstance, Vec3 } from '../types';
 import {
   alignFacesParallel,
   autoMateInstance,
+  computeAssemblyExplodeOffsets,
   computeShortestArcRotation,
   dropInstanceToFloor,
   extractPartEdges,
@@ -1033,5 +1036,170 @@ describe('extractPartEdges and mateEdges', () => {
       new Vector3(worldB.end.x, worldB.end.y, worldB.end.z),
     );
     expect(qA.distanceTo(qB)).toBeLessThan(1e-10);
+  });
+});
+
+function computeDisplayedBounds(
+  instance: PartInstance,
+  part: ConvexPart,
+  offset: Vec3,
+) {
+  const q = new Quaternion(...instance.quaternion).normalize();
+  const pos = new Vector3(
+    instance.position[0] + offset.x,
+    instance.position[1] + offset.y,
+    instance.position[2] + offset.z,
+  );
+  const v = new Vector3();
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+
+  for (const face of part.faces) {
+    for (const vertex of face.vertices) {
+      v.set(vertex.x, vertex.y, vertex.z).applyQuaternion(q).add(pos);
+      if (v.x < minX) minX = v.x;
+      if (v.x > maxX) maxX = v.x;
+      if (v.y < minY) minY = v.y;
+      if (v.y > maxY) maxY = v.y;
+      if (v.z < minZ) minZ = v.z;
+      if (v.z > maxZ) maxZ = v.z;
+    }
+  }
+  return { minX, maxX, minY, maxY, minZ, maxZ };
+}
+
+function aabbGap3D(
+  a: ReturnType<typeof computeDisplayedBounds>,
+  b: ReturnType<typeof computeDisplayedBounds>,
+): number {
+  const gx = Math.max(0, a.minX - b.maxX, b.minX - a.maxX);
+  const gy = Math.max(0, a.minY - b.maxY, b.minY - a.maxY);
+  const gz = Math.max(0, a.minZ - b.maxZ, b.minZ - a.maxZ);
+  return Math.hypot(gx, gy, gz);
+}
+
+function aabbsOverlap3D(
+  a: ReturnType<typeof computeDisplayedBounds>,
+  b: ReturnType<typeof computeDisplayedBounds>,
+): boolean {
+  return (
+    a.maxX > b.minX &&
+    b.maxX > a.minX &&
+    a.maxY > b.minY &&
+    b.maxY > a.minY &&
+    a.maxZ > b.minZ &&
+    b.maxZ > a.minZ
+  );
+}
+
+describe('computeAssemblyExplodeOffsets', () => {
+  it('returns zero offset for a single instance and empty map for zero instances', () => {
+    const board = makeBoxPart('board', 24, 1.5, 3.5);
+    const parts = new Map<string, ConvexPart>([['board', board]]);
+
+    expect(computeAssemblyExplodeOffsets(parts, []).size).toBe(0);
+
+    const single = makeInstance('only-1', 'board', [5, 0.75, -3], [0, 0, 0, 1]);
+    const offsets = computeAssemblyExplodeOffsets(parts, [single]);
+    expect(offsets.get('only-1')).toEqual({ x: 0, y: 0, z: 0 });
+    expect(single.position).toEqual([5, 0.75, -3]);
+  });
+
+  it('separates two face-to-face mated boxes with >= 2" gap, displayMinY >= 0, and zero mutation', () => {
+    const board = makeBoxPart('board', 12, 1.5, 3.5);
+    const parts = new Map<string, ConvexPart>([['board', board]]);
+
+    // Stacked vertically face-to-face on the workshop floor (minY = 0 and minY = 1.5)
+    const bottom = makeInstance('b-1', 'board', [0, 0.75, 0], [0, 0, 0, 1]);
+    const top = makeInstance('b-2', 'board', [0, 2.25, 0], [0, 0, 0, 1]);
+    const offsets = computeAssemblyExplodeOffsets(parts, [bottom, top]);
+
+    const offBottom = offsets.get('b-1')!;
+    const offTop = offsets.get('b-2')!;
+    expect(offBottom).toBeDefined();
+    expect(offTop).toBeDefined();
+
+    const boundsBottom = computeDisplayedBounds(bottom, board, offBottom);
+    const boundsTop = computeDisplayedBounds(top, board, offTop);
+
+    expect(boundsBottom.minY).toBeGreaterThanOrEqual(-1e-6);
+    expect(boundsTop.minY).toBeGreaterThanOrEqual(-1e-6);
+    expect(aabbsOverlap3D(boundsBottom, boundsTop)).toBe(false);
+    expect(aabbGap3D(boundsBottom, boundsTop)).toBeGreaterThanOrEqual(2);
+
+    // Input instances were never mutated
+    expect(bottom.position).toEqual([0, 0.75, 0]);
+    expect(top.position).toEqual([0, 2.25, 0]);
+  });
+
+  it('separates two overlapping / identical-center parts cleanly (>= 2" gap) with no NaN', () => {
+    const board = makeBoxPart('board', 10, 1.5, 3.5);
+    const parts = new Map<string, ConvexPart>([['board', board]]);
+
+    const a = makeInstance('dup-1', 'board', [0, 0.75, 0], [0, 0, 0, 1]);
+    const b = makeInstance('dup-2', 'board', [0, 0.75, 0], [0, 0, 0, 1]);
+    const offsets = computeAssemblyExplodeOffsets(parts, [a, b]);
+
+    const offA = offsets.get('dup-1')!;
+    const offB = offsets.get('dup-2')!;
+    for (const off of [offA, offB]) {
+      expect(Number.isFinite(off.x)).toBe(true);
+      expect(Number.isFinite(off.y)).toBe(true);
+      expect(Number.isFinite(off.z)).toBe(true);
+    }
+
+    const boundsA = computeDisplayedBounds(a, board, offA);
+    const boundsB = computeDisplayedBounds(b, board, offB);
+    expect(boundsA.minY).toBeGreaterThanOrEqual(-1e-6);
+    expect(boundsB.minY).toBeGreaterThanOrEqual(-1e-6);
+    expect(aabbsOverlap3D(boundsA, boundsB)).toBe(false);
+    expect(aabbGap3D(boundsA, boundsB)).toBeGreaterThanOrEqual(2);
+  });
+
+  it('separates ALL pairs in the full 9-part default Sawhorse assembly with >= 2" gap, zero AABB overlap, and displayMinY >= 0', () => {
+    const evaluated = evaluateCutScript(SAWHORSE_DSL);
+    const instances = createDefaultSawhorseInstances(evaluated.parts);
+    expect(instances).toHaveLength(9);
+
+    const originalPositions = instances.map((i) => [...i.position]);
+    const offsetsA = computeAssemblyExplodeOffsets(evaluated.parts, instances);
+    const offsetsB = computeAssemblyExplodeOffsets(evaluated.parts, instances);
+
+    // Deterministic output & zero mutation of PartInstance.position
+    expect(offsetsA).toEqual(offsetsB);
+    instances.forEach((inst, idx) => {
+      expect(inst.position).toEqual(originalPositions[idx]);
+    });
+
+    const displayedBounds = instances.map((inst) => {
+      const part = evaluated.parts.get(inst.partId)!;
+      const off = offsetsA.get(inst.id)!;
+      expect(off).toBeDefined();
+      expect(Number.isFinite(off.x)).toBe(true);
+      expect(Number.isFinite(off.y)).toBe(true);
+      expect(Number.isFinite(off.z)).toBe(true);
+      const b = computeDisplayedBounds(inst, part, off);
+      expect(b.minY).toBeGreaterThanOrEqual(-1e-6);
+      return { id: inst.id, bounds: b };
+    });
+
+    for (let i = 0; i < displayedBounds.length; i++) {
+      for (let j = i + 1; j < displayedBounds.length; j++) {
+        const a = displayedBounds[i];
+        const b = displayedBounds[j];
+        expect(
+          aabbsOverlap3D(a.bounds, b.bounds),
+          `Expected zero displayed AABB overlap between ${a.id} and ${b.id}`,
+        ).toBe(false);
+        expect(
+          aabbGap3D(a.bounds, b.bounds),
+          `Expected >= 2" gap between ${a.id} and ${b.id}`,
+        ).toBeGreaterThanOrEqual(2);
+      }
+    }
   });
 });

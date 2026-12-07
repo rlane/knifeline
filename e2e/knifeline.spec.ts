@@ -1285,4 +1285,235 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
 
     await tracker.assertClean(page);
   });
+
+  test('Journey 7: Assembly Explode (X) Toggle, Hidden Face Picking, Measure & Mate', async ({
+    page,
+  }) => {
+    const tracker = await attachErrorTrackers(page);
+    await page.goto('/');
+
+    // Switch to Assembly tab and wait for deterministic WebGL helper
+    await page.getByRole('button', { name: 'Assembly', exact: true }).click();
+    await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineAssemblyTest));
+    const assemblyCanvas = page.locator('[data-testid="assembly-viewport"] canvas');
+    await assertCanvasHasRenderedPixels(page, assemblyCanvas);
+
+    const explodeBtn = page.getByTestId('assembly-explode-toggle');
+    await expect(explodeBtn).toBeVisible();
+    await expect(explodeBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(
+      await page.evaluate(() => window.__knifelineAssemblyTest!.isExploded()),
+    ).toBe(false);
+
+    const pickVisibleFace = async (
+      instanceId: string,
+      prefer: 'top' | 'front' | 'right',
+    ) => {
+      const result = await page.evaluate(
+        ({ id, pref }) => {
+          const helper = window.__knifelineAssemblyTest;
+          if (!helper) return null;
+          const faces = helper.listFaces(id);
+          let best = faces[0];
+          let bestScore = -Infinity;
+          for (const f of faces) {
+            const score =
+              pref === 'top'
+                ? f.normal.y * 2 + f.normal.z * 0.2
+                : pref === 'front'
+                  ? f.normal.z * 2 + f.normal.y * 0.2
+                  : f.normal.x * 2 + f.normal.z * 0.3;
+            if (score > bestScore) {
+              bestScore = score;
+              best = f;
+            }
+          }
+          if (!best) return null;
+          const pt = helper.projectFaceToScreen(id, best.id);
+          return pt ? { faceId: best.id, ...pt } : null;
+        },
+        { id: instanceId, pref: prefer },
+      );
+      expect(result).not.toBeNull();
+      return result!;
+    };
+
+    // Select top_beam #1 and record true Inspector coordinates & assembled displayed positions
+    const beamTop = await pickVisibleFace('sawhorse-top-beam-1', 'top');
+    await page.mouse.click(beamTop.x, beamTop.y);
+    await expect(page.getByLabel('Instance label')).toHaveValue('top_beam #1');
+
+    const posXInput = page.getByLabel('Position X');
+    const posYInput = page.getByLabel('Position Y');
+    const posZInput = page.getByLabel('Position Z');
+    const trueBeamPos = [
+      await posXInput.inputValue(),
+      await posYInput.inputValue(),
+      await posZInput.inputValue(),
+    ];
+
+    const assembledPositions = await page.evaluate(() => ({
+      beam: window.__knifelineAssemblyTest!.getDisplayedPosition('sawhorse-top-beam-1')!,
+      leg4: window.__knifelineAssemblyTest!.getDisplayedPosition('sawhorse-leg-4')!,
+      gusset2: window.__knifelineAssemblyTest!.getDisplayedPosition('sawhorse-gusset-2')!,
+    }));
+
+    // 1. Click Explode (X) -> displayed positions separate while true Inspector coordinates stay identical
+    await explodeBtn.click();
+    await expect(explodeBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(
+      await page.evaluate(() => window.__knifelineAssemblyTest!.isExploded()),
+    ).toBe(true);
+
+    const explodedPositions = await page.evaluate(() => ({
+      beam: window.__knifelineAssemblyTest!.getDisplayedPosition('sawhorse-top-beam-1')!,
+      leg4: window.__knifelineAssemblyTest!.getDisplayedPosition('sawhorse-leg-4')!,
+      gusset2: window.__knifelineAssemblyTest!.getDisplayedPosition('sawhorse-gusset-2')!,
+    }));
+
+    expect(explodedPositions.beam.y).toBeGreaterThan(assembledPositions.beam.y + 1);
+    expect(
+      Math.hypot(
+        explodedPositions.leg4.x - assembledPositions.leg4.x,
+        explodedPositions.leg4.y - assembledPositions.leg4.y,
+        explodedPositions.leg4.z - assembledPositions.leg4.z,
+      ),
+    ).toBeGreaterThan(2);
+    expect(
+      Math.hypot(
+        explodedPositions.gusset2.x - assembledPositions.gusset2.x,
+        explodedPositions.gusset2.y - assembledPositions.gusset2.y,
+        explodedPositions.gusset2.z - assembledPositions.gusset2.z,
+      ),
+    ).toBeGreaterThan(2);
+
+    // True Inspector coordinates are untouched and project stays clean (not dirty)
+    expect([
+      await posXInput.inputValue(),
+      await posYInput.inputValue(),
+      await posZInput.inputValue(),
+    ]).toEqual(trueBeamPos);
+    await expect(page.getByTestId('dirty-indicator')).toHaveCount(0);
+
+    // Frame the exploded Sawhorse cleanly via Reset View (Home) and capture crisp 1280x800 screenshot
+    await page.getByRole('button', { name: 'Reset View (Home)' }).click();
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('Escape');
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    await maybeCaptureScreenshot(page, 'assembly-exploded.png');
+
+    // Typing `x` inside an Inspector input must NOT toggle Explode
+    const beamTopExp = await pickVisibleFace('sawhorse-top-beam-1', 'top');
+    await page.mouse.click(beamTopExp.x, beamTopExp.y);
+    const labelInput = page.getByLabel('Instance label');
+    await labelInput.click();
+    await page.keyboard.type('x');
+    await expect(explodeBtn).toHaveAttribute('aria-pressed', 'true');
+    await page.keyboard.press('Backspace');
+    await labelInput.press('Escape');
+
+    // 2. Measure (D) while exploded: picks displayed faces, shows TRUE assembled distance (27") + (assembled) tag
+    await page.keyboard.press('d');
+    await expect(page.getByTestId('tool-measure')).toHaveAttribute('aria-pressed', 'true');
+
+    const leg2FrontExp = await pickVisibleFace('sawhorse-leg-2', 'front');
+    const leg4FrontExp = await pickVisibleFace('sawhorse-leg-4', 'front');
+    await page.mouse.click(leg2FrontExp.x, leg2FrontExp.y);
+    await page.mouse.click(leg4FrontExp.x, leg4FrontExp.y);
+
+    const popover = page.getByTestId('measurement-popover');
+    await expect(popover).toBeVisible();
+    await expect(page.getByTestId('measurement-assembled-tag')).toContainText(
+      '(assembled)',
+    );
+    await expect(page.getByTestId('measurement-distance')).toContainText('27"');
+    await expect(page.getByTestId('measurement-distance')).toContainText(
+      '(27.000")',
+    );
+    await expect(page.getByTestId('measurement-angle')).toContainText(
+      '0° (Parallel · co-directional)',
+    );
+    expect(
+      await page.evaluate(() =>
+        window.__knifelineAssemblyTest!.getMeasurementHelperCount(),
+      ),
+    ).toBe(3);
+
+    await page.keyboard.press('Escape');
+    await expect(popover).toHaveCount(0);
+
+    // 3. Mate (M) while exploded: spawn brace #3, mate its front face to top_beam #1's front face
+    await page.getByTestId('add-part-brace').click();
+    await expect(page.getByLabel('Instance label')).toHaveValue('brace #3');
+    const brace3Id = await page.evaluate(() =>
+      window.__knifelineAssemblyTest!.getSelectedInstanceId(),
+    );
+    expect(brace3Id).toBeTruthy();
+
+    await page.getByRole('button', { name: 'Reset View (Home)' }).click();
+    const bracePosBeforeMate = [
+      await posXInput.inputValue(),
+      await posYInput.inputValue(),
+      await posZInput.inputValue(),
+    ];
+
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('m');
+    await expect(page.getByTestId('tool-mate')).toHaveAttribute('aria-pressed', 'true');
+
+    const braceFrontExp = await pickVisibleFace(brace3Id!, 'front');
+    const beamFrontExp = await pickVisibleFace('sawhorse-top-beam-1', 'front');
+    await page.mouse.click(braceFrontExp.x, braceFrontExp.y);
+    await page.mouse.click(beamFrontExp.x, beamFrontExp.y);
+
+    await expect(page.getByTestId('tool-mate')).toHaveAttribute('aria-pressed', 'false');
+    await expect
+      .poll(async () => [
+        await posXInput.inputValue(),
+        await posYInput.inputValue(),
+        await posZInput.inputValue(),
+      ])
+      .not.toEqual(bracePosBeforeMate);
+
+    // Delete temporary brace #3 so original Sawhorse coordinates can be verified cleanly
+    await page.getByRole('button', { name: 'Delete Instance' }).click();
+
+    // 4. Press `X` keyboard shortcut -> un-explodes and restores exact assembled displayed positions
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('x');
+    await expect(explodeBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(
+      await page.evaluate(() => window.__knifelineAssemblyTest!.isExploded()),
+    ).toBe(false);
+
+    const restoredPositions = await page.evaluate(() => ({
+      beam: window.__knifelineAssemblyTest!.getDisplayedPosition('sawhorse-top-beam-1')!,
+      leg4: window.__knifelineAssemblyTest!.getDisplayedPosition('sawhorse-leg-4')!,
+      gusset2: window.__knifelineAssemblyTest!.getDisplayedPosition('sawhorse-gusset-2')!,
+    }));
+
+    expect(restoredPositions.beam.x).toBeCloseTo(assembledPositions.beam.x, 5);
+    expect(restoredPositions.beam.y).toBeCloseTo(assembledPositions.beam.y, 5);
+    expect(restoredPositions.beam.z).toBeCloseTo(assembledPositions.beam.z, 5);
+    expect(restoredPositions.leg4.x).toBeCloseTo(assembledPositions.leg4.x, 5);
+    expect(restoredPositions.leg4.y).toBeCloseTo(assembledPositions.leg4.y, 5);
+    expect(restoredPositions.leg4.z).toBeCloseTo(assembledPositions.leg4.z, 5);
+    expect(restoredPositions.gusset2.x).toBeCloseTo(assembledPositions.gusset2.x, 5);
+    expect(restoredPositions.gusset2.y).toBeCloseTo(assembledPositions.gusset2.y, 5);
+    expect(restoredPositions.gusset2.z).toBeCloseTo(assembledPositions.gusset2.z, 5);
+
+    await tracker.assertClean(page);
+  });
 });

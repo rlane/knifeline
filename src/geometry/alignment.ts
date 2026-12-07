@@ -57,6 +57,13 @@ const SPAWN_DIST_TIE_EPS = 1e-4;
 const SPAWN_LINE_DEDUPE_EPS = 1e-3;
 const SPAWN_PAIRWISE_MAX_OBSTACLES = 30;
 const SPAWN_RING_DIRECTIONS = 16;
+const EXPLODE_RADIAL_FACTOR = 0.55;
+const EXPLODE_CENTROID_EPS = 1e-3;
+const EXPLODE_CENTROID_FALLBACK_DIST = 4;
+const EXPLODE_MIN_GAP = 2.5;
+const EXPLODE_GAP_MARGIN = 1e-3;
+const EXPLODE_MAX_ITERS = 12;
+const EXPLODE_GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
 
 function cleanZero(value: number): number {
   return value === 0 ? 0 : value;
@@ -1075,4 +1082,290 @@ export function autoMateInstance(
     totalMoveDistance: cleanZero(totalMoveDistance),
     matchedConstraints,
   };
+}
+
+interface WorldAABB3D {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+}
+
+function computeInstanceWorldBounds3D(
+  instance: PartInstance,
+  part: ConvexPart | undefined,
+): WorldAABB3D {
+  const px = instance.position[0];
+  const py = instance.position[1];
+  const pz = instance.position[2];
+
+  if (!part || part.faces.length === 0) {
+    return { minX: px, maxX: px, minY: py, maxY: py, minZ: pz, maxZ: pz };
+  }
+
+  const q = toNormalizedQuaternion(instance.quaternion);
+  const pos = new Vector3(px, py, pz);
+  const v = new Vector3();
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+
+  for (const face of part.faces) {
+    for (const vertex of face.vertices) {
+      v.set(vertex.x, vertex.y, vertex.z).applyQuaternion(q).add(pos);
+      if (v.x < minX) minX = v.x;
+      if (v.x > maxX) maxX = v.x;
+      if (v.y < minY) minY = v.y;
+      if (v.y > maxY) maxY = v.y;
+      if (v.z < minZ) minZ = v.z;
+      if (v.z > maxZ) maxZ = v.z;
+    }
+  }
+
+  if (!Number.isFinite(minX)) {
+    return { minX: px, maxX: px, minY: py, maxY: py, minZ: pz, maxZ: pz };
+  }
+
+  return { minX, maxX, minY, maxY, minZ, maxZ };
+}
+
+/**
+ * Computes pure display-only 3D explode offsets (`Vec3`) per assembly instance
+ * without mutating `PartInstance.position`:
+ * - Returns `[0, 0, 0]` when `instances.length <= 1`.
+ * - Expands radially outward from the overall assembly centroid (`offset = 0.55 * (p - C)`),
+ *   assigning deterministic `+Y` / golden-angle `4"` separation vectors for any parts sitting
+ *   at the exact centroid (`||p - C|| <= 1e-3`).
+ * - Runs a deterministic pairwise AABB separation pass (target `minGap = 2.5"`) so tightly
+ *   mated adjacent parts open clean visible gaps exposing hidden faces and edges.
+ * - Guarantees no exploded part sinks below the workshop floor (`displayMinY >= 0`).
+ */
+export function computeAssemblyExplodeOffsets(
+  parts: Map<string, ConvexPart>,
+  instances: PartInstance[],
+): Map<string, Vec3> {
+  const result = new Map<string, Vec3>();
+  const n = instances.length;
+  if (n === 0) return result;
+
+  if (n === 1) {
+    result.set(instances[0].id, { x: 0, y: 0, z: 0 });
+    return result;
+  }
+
+  const baseBounds: WorldAABB3D[] = new Array(n);
+  const basePos: Vector3[] = new Array(n);
+  const baseCenter: Vector3[] = new Array(n);
+  const centroid = new Vector3(0, 0, 0);
+
+  for (let i = 0; i < n; i++) {
+    const inst = instances[i];
+    const bounds = computeInstanceWorldBounds3D(inst, parts.get(inst.partId));
+    baseBounds[i] = bounds;
+    const pos = new Vector3(
+      inst.position[0],
+      inst.position[1],
+      inst.position[2],
+    );
+    basePos[i] = pos;
+    baseCenter[i] = new Vector3(
+      0.5 * (bounds.minX + bounds.maxX),
+      0.5 * (bounds.minY + bounds.maxY),
+      0.5 * (bounds.minZ + bounds.maxZ),
+    );
+    centroid.add(pos);
+  }
+  centroid.divideScalar(n);
+
+  // 1. Radial outward expansion from overall assembly centroid
+  const offsets: Vector3[] = new Array(n);
+  let centroidFallbackIdx = 0;
+
+  for (let i = 0; i < n; i++) {
+    const v = new Vector3().subVectors(basePos[i], centroid);
+    let offset: Vector3;
+    if (v.length() <= EXPLODE_CENTROID_EPS) {
+      if (centroidFallbackIdx === 0) {
+        offset = new Vector3(0, EXPLODE_CENTROID_FALLBACK_DIST, 0);
+      } else {
+        const theta = centroidFallbackIdx * EXPLODE_GOLDEN_ANGLE;
+        const elevY = 0.35;
+        const horiz = Math.sqrt(1 - elevY * elevY);
+        offset = new Vector3(
+          horiz * Math.cos(theta),
+          elevY,
+          horiz * Math.sin(theta),
+        ).multiplyScalar(EXPLODE_CENTROID_FALLBACK_DIST);
+      }
+      centroidFallbackIdx++;
+    } else {
+      offset = v.multiplyScalar(EXPLODE_RADIAL_FACTOR);
+    }
+
+    if (baseBounds[i].minY + offset.y < 0) {
+      offset.y = -baseBounds[i].minY;
+    }
+    offsets[i] = offset;
+  }
+
+  // 2. Deterministic pairwise AABB separation pass (minGap = 2.5")
+  const targetGap = EXPLODE_MIN_GAP + EXPLODE_GAP_MARGIN;
+  const gapThreshold = EXPLODE_MIN_GAP - 1e-4;
+
+  for (let iter = 0; iter < EXPLODE_MAX_ITERS; iter++) {
+    let anySeparated = false;
+
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
+        const bi = baseBounds[i];
+        const bj = baseBounds[j];
+        const oi = offsets[i];
+        const oj = offsets[j];
+
+        const aMinX = bi.minX + oi.x;
+        const aMaxX = bi.maxX + oi.x;
+        const aMinY = bi.minY + oi.y;
+        const aMaxY = bi.maxY + oi.y;
+        const aMinZ = bi.minZ + oi.z;
+        const aMaxZ = bi.maxZ + oi.z;
+
+        const bMinX = bj.minX + oj.x;
+        const bMaxX = bj.maxX + oj.x;
+        const bMinY = bj.minY + oj.y;
+        const bMaxY = bj.maxY + oj.y;
+        const bMinZ = bj.minZ + oj.z;
+        const bMaxZ = bj.maxZ + oj.z;
+
+        const gapX = Math.max(0, aMinX - bMaxX, bMinX - aMaxX);
+        const gapY = Math.max(0, aMinY - bMaxY, bMinY - aMaxY);
+        const gapZ = Math.max(0, aMinZ - bMaxZ, bMinZ - aMaxZ);
+        if (Math.hypot(gapX, gapY, gapZ) >= gapThreshold) {
+          continue;
+        }
+
+        const dcX = baseCenter[j].x + oj.x - (baseCenter[i].x + oi.x);
+        const dcY = baseCenter[j].y + oj.y - (baseCenter[i].y + oi.y);
+        const dcZ = baseCenter[j].z + oj.z - (baseCenter[i].z + oi.z);
+
+        // Compute minimum single-axis separation direction and distance
+        const axisSep = (
+          dcComp: number,
+          sepPos: number,
+          sepNeg: number,
+        ): { sign: number; need: number } => {
+          if (dcComp > 1e-6) return { sign: 1, need: targetGap - sepPos };
+          if (dcComp < -1e-6) return { sign: -1, need: targetGap - sepNeg };
+          return sepPos >= sepNeg
+            ? { sign: 1, need: targetGap - sepPos }
+            : { sign: -1, need: targetGap - sepNeg };
+        };
+
+        const sx = axisSep(dcX, bMinX - aMaxX, aMinX - bMaxX);
+        const sy = axisSep(dcY, bMinY - aMaxY, aMinY - bMaxY);
+        const sz = axisSep(dcZ, bMinZ - aMaxZ, aMinZ - bMaxZ);
+
+        // Deterministic tie-breaker: prefer Y, then X, then Z
+        let bestAxis: 0 | 1 | 2 = 1;
+        let bestSign = sy.sign;
+        let tAxis = sy.need;
+        if (sx.need < tAxis - 1e-6) {
+          bestAxis = 0;
+          bestSign = sx.sign;
+          tAxis = sx.need;
+        }
+        if (sz.need < tAxis - 1e-6) {
+          bestAxis = 2;
+          bestSign = sz.sign;
+          tAxis = sz.need;
+        }
+
+        let dirX = bestAxis === 0 ? bestSign : 0;
+        let dirY = bestAxis === 1 ? bestSign : 0;
+        let dirZ = bestAxis === 2 ? bestSign : 0;
+        let pushDist = Math.max(0, tAxis);
+
+        const dcLen = Math.hypot(dcX, dcY, dcZ);
+        if (dcLen > 1e-4) {
+          const ux = dcX / dcLen;
+          const uy = dcY / dcLen;
+          const uz = dcZ / dcLen;
+
+          let tU = Infinity;
+          if (ux > 1e-4) tU = Math.min(tU, (targetGap - (bMinX - aMaxX)) / ux);
+          else if (ux < -1e-4)
+            tU = Math.min(tU, (targetGap - (aMinX - bMaxX)) / -ux);
+
+          if (uy > 1e-4) tU = Math.min(tU, (targetGap - (bMinY - aMaxY)) / uy);
+          else if (uy < -1e-4)
+            tU = Math.min(tU, (targetGap - (aMinY - bMaxY)) / -uy);
+
+          if (uz > 1e-4) tU = Math.min(tU, (targetGap - (bMinZ - aMaxZ)) / uz);
+          else if (uz < -1e-4)
+            tU = Math.min(tU, (targetGap - (aMinZ - bMaxZ)) / -uz);
+
+          if (Number.isFinite(tU) && tU > 0 && tU <= pushDist * 1.75) {
+            dirX = ux;
+            dirY = uy;
+            dirZ = uz;
+            pushDist = tU;
+          }
+        }
+
+        if (!Number.isFinite(pushDist) || pushDist <= 0) {
+          continue;
+        }
+
+        const halfX = 0.5 * pushDist * dirX;
+        const halfY = 0.5 * pushDist * dirY;
+        const halfZ = 0.5 * pushDist * dirZ;
+
+        oi.x -= halfX;
+        oj.x += halfX;
+        oi.z -= halfZ;
+        oj.z += halfZ;
+
+        // Preserve floor constraint (displayMinY >= 0) without losing vertical separation
+        if (halfY >= 0) {
+          const availDownI = Math.max(0, bi.minY + oi.y);
+          const moveDownI = Math.min(halfY, availDownI);
+          const moveUpJ = 2 * halfY - moveDownI;
+          oi.y -= moveDownI;
+          oj.y += moveUpJ;
+        } else {
+          const absHalfY = -halfY;
+          const availDownJ = Math.max(0, bj.minY + oj.y);
+          const moveDownJ = Math.min(absHalfY, availDownJ);
+          const moveUpI = 2 * absHalfY - moveDownJ;
+          oj.y -= moveDownJ;
+          oi.y += moveUpI;
+        }
+
+        anySeparated = true;
+      }
+    }
+
+    if (!anySeparated) {
+      break;
+    }
+  }
+
+  for (let i = 0; i < n; i++) {
+    const oi = offsets[i];
+    if (baseBounds[i].minY + oi.y < 0) {
+      oi.y = -baseBounds[i].minY;
+    }
+    result.set(instances[i].id, {
+      x: cleanZero(oi.x),
+      y: cleanZero(oi.y),
+      z: cleanZero(oi.z),
+    });
+  }
+
+  return result;
 }

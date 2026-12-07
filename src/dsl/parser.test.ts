@@ -1,0 +1,284 @@
+import { describe, expect, it } from 'vitest';
+import { parseCutScript } from './parser.ts';
+import {
+  computeStockLayoutOffsets,
+  evaluateCutScript,
+  SAWHORSE_DSL,
+} from './evaluator.ts';
+import { computeBoundingBox, vecDot, vecSub } from '../geometry/halfSpace.ts';
+
+describe('Cut DSL parser & static checks', () => {
+  it('supports explicit @ active-piece handoff in both output positions (-> leg, @ and -> @, x)', () => {
+    const script = `
+      stock 2x4 8'
+      crosscut 32" -> leg, @
+      crosscut 20" -> @, tail
+      trim left 1/4"
+      crosscut 10" -> short_piece, _
+    `;
+    const parsed = parseCutScript(script);
+    expect(parsed.diagnostics).toEqual([]);
+    expect(parsed.statements).toHaveLength(5);
+
+    const res = evaluateCutScript(script, 0.125);
+    expect(res.diagnostics).toEqual([]);
+    expect(Array.from(res.parts.keys())).toEqual(['leg', 'tail', 'short_piece']);
+    expect(res.parts.get('leg')!.dimensions.length).toBeCloseTo(32, 6);
+    expect(res.parts.get('short_piece')!.dimensions.length).toBeCloseTo(10, 6);
+    // Remaining length after 32" + 0.125" = 63.875", minus 20" - 0.125" = 43.75" for tail
+    expect(res.parts.get('tail')!.dimensions.length).toBeCloseTo(96 - 32 - 0.125 - 20 - 0.125, 6);
+  });
+
+  it('flags static error when binding @ to both outputs (-> @, @)', () => {
+    const script = `
+      stock 2x4 8'
+      crosscut 32" -> @, @
+    `;
+    const parsed = parseCutScript(script);
+    expect(parsed.diagnostics).toHaveLength(1);
+    expect(parsed.diagnostics[0].lineNumber).toBe(3);
+    expect(parsed.diagnostics[0].severity).toBe('error');
+    expect(parsed.diagnostics[0].message).toMatch(/@/);
+  });
+
+  it('flags static error when calling trim, crosscut, or rip with no active piece', () => {
+    const noStock = `crosscut 12" -> a, _`;
+    const res1 = parseCutScript(noStock);
+    expect(res1.diagnostics).toHaveLength(1);
+    expect(res1.diagnostics[0].lineNumber).toBe(1);
+    expect(res1.diagnostics[0].message).toMatch(/active piece/i);
+
+    const afterClear = `
+stock 2x4 8'
+crosscut 14" -> brace, _
+trim left 1/4"
+crosscut 12" -> bad1, _
+rip 1 1/2" -> bad2, _
+`;
+    const res2 = parseCutScript(afterClear);
+    expect(res2.diagnostics).toHaveLength(3);
+    expect(res2.diagnostics.map((d) => d.lineNumber)).toEqual([4, 5, 6]);
+    for (const d of res2.diagnostics) {
+      expect(d.message).toMatch(/active piece/i);
+    }
+  });
+
+  it('preserves active piece across in-place trim commands (both anonymous and named)', () => {
+    const script = `
+      stock 2x4 8'
+      trim left 1/4"
+      trim right 1/4"
+      crosscut 30" -> rail, _
+      select rail
+      trim left 1"
+      trim right 1"
+    `;
+    const res = evaluateCutScript(script, 0.125);
+    expect(res.diagnostics).toEqual([]);
+    expect(Array.from(res.parts.keys())).toEqual(['rail']);
+    expect(res.parts.get('rail')!.dimensions.length).toBeCloseTo(28, 6);
+  });
+
+  it('allows reusing _ and _prefix discard names without duplicate-name errors and excludes them from parts', () => {
+    const script = `
+      stock 2x4 8'
+      crosscut 20" -> a, @
+      crosscut 20" -> _offcut, @
+      crosscut 20" -> b, _
+      stock 1x6 4'
+      crosscut 10" -> c, _
+      select c
+      crosscut 4" -> d, _offcut
+    `;
+    const res = evaluateCutScript(script, 0.125);
+    expect(res.diagnostics).toEqual([]);
+    expect(Array.from(res.parts.keys()).sort()).toEqual(['a', 'b', 'd']);
+    // Preview includes discarded pieces
+    expect(res.previewParts.filter((p) => p.discarded).length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('rejects duplicate surviving non-_ part names and unknown select targets', () => {
+    const dupScript = `
+stock 2x4 8'
+crosscut 20" -> leg, @
+crosscut 20" -> leg, _
+`;
+    const dupRes = parseCutScript(dupScript);
+    expect(dupRes.diagnostics).toHaveLength(1);
+    expect(dupRes.diagnostics[0].lineNumber).toBe(4);
+    expect(dupRes.diagnostics[0].message).toMatch(/duplicate/i);
+
+    const sameLineDup = `
+stock 2x4 8'
+crosscut 20" -> leg, leg
+`;
+    expect(parseCutScript(sameLineDup).diagnostics).toHaveLength(1);
+
+    const unknownSelect = `
+stock 2x4 8'
+select ghost
+`;
+    const unkRes = parseCutScript(unknownSelect);
+    expect(unkRes.diagnostics).toHaveLength(1);
+    expect(unkRes.diagnostics[0].lineNumber).toBe(3);
+    expect(unkRes.diagnostics[0].message).toMatch(/unknown/i);
+  });
+
+  it('flags runtime bounds errors with exact line numbers while preserving earlier valid parts', () => {
+    const script = `
+stock 2x4 4'
+crosscut 30" -> first_ok, @
+crosscut 40" -> too_long, _
+`;
+    const res = evaluateCutScript(script, 0.125);
+    expect(res.diagnostics).toHaveLength(1);
+    expect(res.diagnostics[0].lineNumber).toBe(4);
+    expect(res.diagnostics[0].message).toMatch(/exceeds remaining length/i);
+    // Earlier valid part is still emitted!
+    expect(res.parts.has('first_ok')).toBe(true);
+    expect(res.parts.get('first_ok')!.dimensions.length).toBeCloseTo(30, 6);
+  });
+});
+
+describe('Sawhorse worked example (Section 3.4)', () => {
+  it('produces exact 4 kept parts (leg, top_beam, brace, gusset) with exact dimensions & centered origins', () => {
+    const res = evaluateCutScript(SAWHORSE_DSL, 0.125);
+    expect(res.diagnostics).toEqual([]);
+
+    const partNames = Array.from(res.parts.keys()).sort();
+    expect(partNames).toEqual(['brace', 'gusset', 'leg', 'top_beam']);
+
+    const leg = res.parts.get('leg')!;
+    expect(leg.stockProfile.label).toBe('2x4');
+    expect(leg.dimensions.length).toBeCloseTo(32.0, 6);
+    expect(leg.dimensions.thickness).toBeCloseTo(1.5, 6);
+    expect(leg.dimensions.width).toBeCloseTo(3.5, 6);
+    expect(leg.stockIndex).toBe(0);
+    // Leg should have parallel 15 deg miter cuts on both ends
+    const legCutFaces = leg.faces.filter((f) => f.origin === 'cut');
+    expect(legCutFaces).toHaveLength(2);
+    expect(vecDot(legCutFaces[0].normal, legCutFaces[1].normal)).toBeCloseTo(-1, 6);
+
+    const topBeam = res.parts.get('top_beam')!;
+    expect(topBeam.stockProfile.label).toBe('2x4');
+    expect(topBeam.dimensions.length).toBeCloseTo(36.0, 6);
+    expect(topBeam.dimensions.thickness).toBeCloseTo(1.5, 6);
+    expect(topBeam.dimensions.width).toBeCloseTo(3.5, 6);
+    expect(topBeam.stockIndex).toBe(0);
+
+    const brace = res.parts.get('brace')!;
+    expect(brace.stockProfile.label).toBe('2x4');
+    expect(brace.dimensions.length).toBeCloseTo(14.0, 6);
+    expect(brace.dimensions.thickness).toBeCloseTo(1.5, 6);
+    expect(brace.dimensions.width).toBeCloseTo(3.5, 6);
+    expect(brace.stockIndex).toBe(0);
+
+    const gusset = res.parts.get('gusset')!;
+    expect(gusset.stockProfile.label).toBe('1x6');
+    expect(gusset.dimensions.length).toBeCloseTo(10.0, 6);
+    expect(gusset.dimensions.thickness).toBeCloseTo(0.75, 6);
+    // 10" base symmetric 45-45-90 triangle has altitude 5.0" on a 5.5" wide 1x6
+    expect(gusset.dimensions.width).toBeCloseTo(5.0, 6);
+    expect(gusset.stockIndex).toBe(1);
+
+    // Every emitted part must be centered around (0, 0, 0)
+    for (const part of res.parts.values()) {
+      const bbox = computeBoundingBox(part.faces);
+      expect(bbox.center.x).toBeCloseTo(0, 8);
+      expect(bbox.center.y).toBeCloseTo(0, 8);
+      expect(bbox.center.z).toBeCloseTo(0, 8);
+    }
+
+    // Multi-stock layout separates board 0 (2x4) and board 1 (1x6) along +Z
+    const stockZOffsets = computeStockLayoutOffsets(res.previewParts, 10);
+    expect(stockZOffsets.get(0)).toBe(0);
+    expect(stockZOffsets.get(1)).toBeCloseTo(3.5 + 10, 6);
+
+    // Cut planes exist for every trim/crosscut instruction with 1-based line numbers
+    expect(res.cutPlanes.length).toBe(7);
+    for (const cp of res.cutPlanes) {
+      expect(cp.lineNumber).toBeGreaterThanOrEqual(3);
+      expect(vecDot(cp.normal, cp.center)).toBeCloseTo(cp.distance, 6);
+    }
+  });
+
+  it('produces collision-free cumulative explodeOffsets on mixed crosscut + rip split trees', () => {
+    const script = `
+      stock 2x4 8'
+      crosscut 24" -> p1, @
+      crosscut 24" -> p2, @
+      crosscut 24" -> p3, _
+      select p2
+      rip 1 1/2" from front -> p2_front, p2_back
+    `;
+    const res = evaluateCutScript(script, { kerf: 0.125, explodeGap: 2.0 });
+    expect(res.diagnostics).toEqual([]);
+
+    const p1 = res.parts.get('p1')!;
+    const p2f = res.parts.get('p2_front')!;
+    const p2b = res.parts.get('p2_back')!;
+    const p3 = res.parts.get('p3')!;
+
+    // X explode offsets increase monotonically along the board by exact gap 2.0"
+    expect(p2f.previewTransform.explodeOffset.x - p1.previewTransform.explodeOffset.x).toBeCloseTo(2.0, 6);
+    expect(p3.previewTransform.explodeOffset.x - p2f.previewTransform.explodeOffset.x).toBeCloseTo(2.0, 6);
+    expect(p2f.previewTransform.explodeOffset.x).toBeCloseTo(p2b.previewTransform.explodeOffset.x, 6);
+
+    // Rip split separates p2_front (+Z) and p2_back (-Z) by exact gap 2.0"
+    expect(p2f.previewTransform.explodeOffset.z - p2b.previewTransform.explodeOffset.z).toBeCloseTo(2.0, 6);
+
+    // Verify p2_front + p2_back widths match 1.5" and 3.5 - 1.5 - 0.125 = 1.875"
+    expect(p2f.dimensions.width).toBeCloseTo(1.5, 6);
+    expect(p2b.dimensions.width).toBeCloseTo(1.875, 6);
+
+    // Verify exploded stock centers stay ordered
+    const diff = vecSub(
+      {
+        x: p2f.previewTransform.stockCenter.x + p2f.previewTransform.explodeOffset.x,
+        y: p2f.previewTransform.stockCenter.y + p2f.previewTransform.explodeOffset.y,
+        z: p2f.previewTransform.stockCenter.z + p2f.previewTransform.explodeOffset.z,
+      },
+      {
+        x: p2b.previewTransform.stockCenter.x + p2b.previewTransform.explodeOffset.x,
+        y: p2b.previewTransform.stockCenter.y + p2b.previewTransform.explodeOffset.y,
+        z: p2b.previewTransform.stockCenter.z + p2b.previewTransform.explodeOffset.z,
+      },
+    );
+    expect(diff.z).toBeGreaterThan(2.0);
+  });
+
+  it('handles crosscut from right, rip from back, trim right, custom TxW stock, and compound angles', () => {
+    const script = `
+      stock 1.25"x4.5" 8' 4 1/2"
+      trim right 1/2"
+      crosscut 24" from right miter 22.5° bevel 15deg -> compound_leg, @
+      rip 2" from back bevel 30 -> back_strip, _
+    `;
+    const res = evaluateCutScript(script, 0.125);
+    expect(res.diagnostics).toEqual([]);
+    expect(Array.from(res.parts.keys()).sort()).toEqual(['back_strip', 'compound_leg']);
+
+    const leg = res.parts.get('compound_leg')!;
+    expect(leg.stockProfile.isNominal).toBe(false);
+    expect(leg.dimensions.length).toBeCloseTo(24.0, 6);
+    expect(leg.dimensions.thickness).toBeCloseTo(1.25, 6);
+    expect(leg.dimensions.width).toBeCloseTo(4.5, 6);
+
+    const strip = res.parts.get('back_strip')!;
+    expect(strip.dimensions.width).toBeCloseTo(2.0, 6);
+    expect(strip.dimensions.thickness).toBeCloseTo(1.25, 6);
+  });
+
+  it('evaluates the full Sawhorse DSL well under 5 ms', () => {
+    // Warm up JIT
+    evaluateCutScript(SAWHORSE_DSL, 0.125);
+
+    const iterations = 20;
+    const start = performance.now();
+    for (let i = 0; i < iterations; i++) {
+      evaluateCutScript(SAWHORSE_DSL, 0.125);
+    }
+    const avgMs = (performance.now() - start) / iterations;
+    expect(avgMs).toBeLessThan(5);
+  });
+});

@@ -1,0 +1,760 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
+import {
+  HighlightStyle,
+  StreamLanguage,
+  syntaxHighlighting,
+} from '@codemirror/language';
+import {
+  setDiagnostics,
+  type Diagnostic as CmDiagnostic,
+} from '@codemirror/lint';
+import { EditorState } from '@codemirror/state';
+import {
+  EditorView,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  keymap,
+  lineNumbers,
+} from '@codemirror/view';
+import { tags } from '@lezer/highlight';
+import { formatAngle, formatInches } from '../dsl/units';
+import { useProjectStore } from '../store/projectStore';
+import type { ConvexPart, CutMeta, CutPlaneMeta } from '../types';
+import {
+  CutPreviewScene,
+  type SelectedPartInfo,
+} from '../viewport/CutPreviewScene';
+
+const PRIMARY_KEYWORDS = new Set(['stock', 'select', 'trim', 'crosscut', 'rip']);
+const MODIFIER_KEYWORDS = new Set([
+  'from',
+  'left',
+  'right',
+  'front',
+  'back',
+  'miter',
+  'bevel',
+  'as',
+]);
+
+const cutDslLanguage = StreamLanguage.define({
+  token(stream) {
+    if (stream.eatSpace()) return null;
+
+    // Comment
+    if (stream.peek() === '#') {
+      stream.skipToEnd();
+      return 'comment';
+    }
+
+    // Output arrow operator
+    if (stream.match('->')) return 'operator';
+
+    // Active-piece handoff sigil
+    if (stream.eat('@')) return 'atom';
+
+    // Separator punctuation
+    if (stream.eat(',')) return 'punctuation';
+
+    // Lumber stock profiles: 2x4, 1x6, 1.25"x4.5"
+    if (
+      stream.match(
+        /^\d+(?:\.\d+)?(?:"|in)?x\d+(?:\.\d+)?(?:"|in)?(?=\s|$|#)/i,
+      )
+    ) {
+      return 'typeName';
+    }
+
+    // Measurements, fractions, feet/inches, and angles
+    if (
+      stream.match(
+        /^[+-]?\d+(?:-\d+\/\d+|\/\d+|\.\d+)?(?:['"°]|deg|in)?(?=\s|,|$|#)/i,
+      )
+    ) {
+      return 'number';
+    }
+
+    // Keywords, modifiers, discarded names (`_`, `_offcut`), and part identifiers
+    if (stream.match(/^[A-Za-z_][A-Za-z0-9_]*/)) {
+      const word = stream.current();
+      const lower = word.toLowerCase();
+      if (PRIMARY_KEYWORDS.has(lower)) return 'keyword';
+      if (MODIFIER_KEYWORDS.has(lower)) return 'propertyName';
+      if (word === '_' || word.startsWith('_')) return 'meta';
+      return 'variableName';
+    }
+
+    stream.next();
+    return null;
+  },
+});
+
+const cutDslHighlightStyle = HighlightStyle.define([
+  { tag: tags.comment, color: '#6A7485', fontStyle: 'italic' },
+  { tag: tags.keyword, color: '#E08E45', fontWeight: '600' },
+  { tag: tags.propertyName, color: '#D9B07E' },
+  { tag: tags.typeName, color: '#7DD3FC', fontWeight: '500' },
+  { tag: tags.number, color: '#F2C97D' },
+  { tag: tags.operator, color: '#E08E45', fontWeight: '600' },
+  { tag: tags.atom, color: '#38BDF8', fontWeight: '700' },
+  { tag: tags.meta, color: '#7B8494' },
+  { tag: tags.variableName, color: '#E6E8EC' },
+  { tag: tags.punctuation, color: '#9AA2B1' },
+]);
+
+const cutEditorTheme = EditorView.theme(
+  {
+    '&': {
+      height: '100%',
+      backgroundColor: '#181B20',
+      color: '#E6E8EC',
+      fontSize: '13px',
+      fontFamily:
+        'ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, Monaco, Consolas, monospace',
+    },
+    '.cm-scroller': {
+      overflow: 'auto',
+      lineHeight: '1.65',
+      paddingTop: '10px',
+      paddingBottom: '12px',
+    },
+    '.cm-content': {
+      caretColor: '#E08E45',
+      padding: '0 12px 0 4px',
+    },
+    '.cm-cursor, .cm-dropCursor': {
+      borderLeftColor: '#E08E45',
+      borderLeftWidth: '2px',
+    },
+    '.cm-gutters': {
+      backgroundColor: '#181B20',
+      color: '#586274',
+      borderRight: '1px solid #242933',
+      paddingRight: '4px',
+      userSelect: 'none',
+    },
+    '.cm-lineNumbers .cm-gutterElement': {
+      padding: '0 8px 0 12px',
+      minWidth: '36px',
+    },
+    '.cm-activeLine': {
+      backgroundColor: 'rgba(224, 142, 69, 0.10)',
+    },
+    '.cm-activeLineGutter': {
+      backgroundColor: 'rgba(224, 142, 69, 0.14)',
+      color: '#E08E45',
+      boxShadow: 'inset 2px 0 0 #E08E45',
+    },
+    '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection':
+      {
+        backgroundColor: 'rgba(224, 142, 69, 0.25)',
+      },
+    '&.cm-focused': {
+      outline: 'none',
+    },
+    '.cm-lintRange-error': {
+      backgroundImage: 'none',
+      textDecoration: 'underline wavy #F43F5E',
+      textUnderlineOffset: '3px',
+    },
+    '.cm-lintRange-warning': {
+      backgroundImage: 'none',
+      textDecoration: 'underline wavy #EAB308',
+      textUnderlineOffset: '3px',
+    },
+    '.cm-tooltip.cm-tooltip-lint': {
+      backgroundColor: '#20242B',
+      border: '1px solid #2E3440',
+      borderRadius: '6px',
+      color: '#E6E8EC',
+      boxShadow: '0 10px 24px rgba(0, 0, 0, 0.45)',
+    },
+    '.cm-diagnostic-error': {
+      borderLeft: '3px solid #F43F5E',
+      padding: '4px 8px',
+      fontSize: '12px',
+    },
+    '.cm-diagnostic-warning': {
+      borderLeft: '3px solid #EAB308',
+      padding: '4px 8px',
+      fontSize: '12px',
+    },
+  },
+  { dark: true },
+);
+
+function formatSingleAngleCut(meta: CutMeta): string | null {
+  const parts: string[] = [];
+  if (Math.abs(meta.miterDeg) > 1e-6) {
+    parts.push(`${formatAngle(meta.miterDeg)} miter`);
+  }
+  if (Math.abs(meta.bevelDeg) > 1e-6) {
+    parts.push(`${formatAngle(meta.bevelDeg)} bevel`);
+  }
+  return parts.length > 0 ? parts.join(' ') : null;
+}
+
+/**
+ * Concisely summarizes non-square end cuts on a part for Resulting Parts tray chips.
+ * Examples: "15° miter", "45° / -45° miter", "30° bevel", or null if all cuts are square.
+ */
+function summarizePartEndCuts(part: ConvexPart): string | null {
+  let leftCut: CutMeta | null = null;
+  let rightCut: CutMeta | null = null;
+  let bestLeftX = -0.1;
+  let bestRightX = 0.1;
+
+  for (const face of part.faces) {
+    if (face.origin !== 'cut' || !face.cutMeta) continue;
+    if (face.normal.x < bestLeftX) {
+      bestLeftX = face.normal.x;
+      leftCut = face.cutMeta;
+    } else if (face.normal.x > bestRightX) {
+      bestRightX = face.normal.x;
+      rightCut = face.cutMeta;
+    }
+  }
+
+  const endLabels: string[] = [];
+  const leftLabel = leftCut ? formatSingleAngleCut(leftCut) : null;
+  const rightLabel = rightCut ? formatSingleAngleCut(rightCut) : null;
+
+  if (leftLabel) endLabels.push(leftLabel);
+  if (rightLabel && rightLabel !== leftLabel) endLabels.push(rightLabel);
+
+  if (endLabels.length > 0) {
+    // Collapse two pure miters into e.g. "45° / -45° miter" for readability
+    if (
+      endLabels.length === 2 &&
+      leftCut &&
+      rightCut &&
+      Math.abs(leftCut.bevelDeg) <= 1e-6 &&
+      Math.abs(rightCut.bevelDeg) <= 1e-6 &&
+      Math.abs(leftCut.miterDeg) > 1e-6 &&
+      Math.abs(rightCut.miterDeg) > 1e-6
+    ) {
+      return `${formatAngle(leftCut.miterDeg)} / ${formatAngle(rightCut.miterDeg)} miter`;
+    }
+    return endLabels.join(' / ');
+  }
+
+  // Fallback: check any angled rip bevel cut face
+  for (const face of part.faces) {
+    if (face.origin === 'cut' && face.cutMeta) {
+      const label = formatSingleAngleCut(face.cutMeta);
+      if (label) return label;
+    }
+  }
+
+  return null;
+}
+
+function formatOffcutDisplayName(part: ConvexPart): string {
+  if (!part.discarded) return part.id;
+  if (part.id.startsWith('__trim_')) return 'trim offcut';
+  if (part.id.startsWith('__stock_')) return 'stock';
+  if (part.id.startsWith('__')) return 'offcut';
+  const hashIdx = part.id.indexOf('#L');
+  return hashIdx !== -1 ? part.id.slice(0, hashIdx) : part.id;
+}
+
+function formatCutPlaneCallout(plane: CutPlaneMeta): string {
+  const detail =
+    plane.label ??
+    `${formatInches(plane.measuredDistance)}${
+      Math.abs(plane.miterDeg) > 1e-6
+        ? ` · ${formatAngle(plane.miterDeg)} miter`
+        : ''
+    }${
+      Math.abs(plane.bevelDeg) > 1e-6
+        ? ` · ${formatAngle(plane.bevelDeg)} bevel`
+        : ''
+    }`;
+  return `Line ${plane.lineNumber}: ${plane.kind} ${detail}`;
+}
+
+export function CutEditorView() {
+  const cutScript = useProjectStore((s) => s.cutScript);
+  const evaluation = useProjectStore((s) => s.evaluation);
+  const activeCursorLine = useProjectStore((s) => s.activeCursorLine);
+  const cutPreviewExploded = useProjectStore((s) => s.cutPreviewExploded);
+
+  const setActiveCursorLine = useProjectStore((s) => s.setActiveCursorLine);
+  const setCutPreviewExploded = useProjectStore((s) => s.setCutPreviewExploded);
+
+  const [selectedPartId, setSelectedPartId] = useState<string | null>(null);
+
+  const editorHostRef = useRef<HTMLDivElement | null>(null);
+  const editorViewRef = useRef<EditorView | null>(null);
+  const viewportHostRef = useRef<HTMLDivElement | null>(null);
+  const sceneRef = useRef<CutPreviewScene | null>(null);
+  const lastCursorLineRef = useRef<number>(activeCursorLine);
+
+  const jumpToLine = useCallback((lineNumber: number, focusEditor: boolean) => {
+    const view = editorViewRef.current;
+    if (!view) return;
+    const clamped = Math.min(Math.max(1, lineNumber), view.state.doc.lines);
+    const line = view.state.doc.line(clamped);
+    view.dispatch({
+      selection: { anchor: line.from },
+      effects: EditorView.scrollIntoView(line.from, { y: 'nearest' }),
+    });
+    if (focusEditor) {
+      view.focus();
+    }
+  }, []);
+
+  // Mount CodeMirror 6 once
+  useEffect(() => {
+    const host = editorHostRef.current;
+    if (!host) return;
+
+    const initialScript = useProjectStore.getState().cutScript;
+
+    const updateListener = EditorView.updateListener.of((update) => {
+      if (update.docChanged) {
+        const nextText = update.state.doc.toString();
+        if (nextText !== useProjectStore.getState().cutScript) {
+          useProjectStore.getState().setCutScript(nextText);
+        }
+      }
+      if (update.selectionSet || update.docChanged) {
+        const lineNum = update.state.doc.lineAt(
+          update.state.selection.main.head,
+        ).number;
+        if (lineNum !== lastCursorLineRef.current) {
+          lastCursorLineRef.current = lineNum;
+          useProjectStore.getState().setActiveCursorLine(lineNum);
+        }
+      }
+    });
+
+    const state = EditorState.create({
+      doc: initialScript,
+      extensions: [
+        lineNumbers(),
+        highlightActiveLineGutter(),
+        highlightActiveLine(),
+        history(),
+        keymap.of([...defaultKeymap, ...historyKeymap]),
+        cutDslLanguage,
+        syntaxHighlighting(cutDslHighlightStyle),
+        cutEditorTheme,
+        updateListener,
+      ],
+    });
+
+    const view = new EditorView({
+      state,
+      parent: host,
+    });
+    editorViewRef.current = view;
+
+    const initialLine = view.state.doc.lineAt(
+      view.state.selection.main.head,
+    ).number;
+    lastCursorLineRef.current = initialLine;
+    setActiveCursorLine(initialLine);
+
+    return () => {
+      view.destroy();
+      editorViewRef.current = null;
+    };
+  }, [setActiveCursorLine]);
+
+  // Sync external store script changes (e.g. Open / Reset Project) into CodeMirror
+  useEffect(() => {
+    const view = editorViewRef.current;
+    if (!view) return;
+    const currentText = view.state.doc.toString();
+    if (cutScript !== currentText) {
+      view.dispatch({
+        changes: { from: 0, to: currentText.length, insert: cutScript },
+      });
+    }
+  }, [cutScript]);
+
+  // Sync evaluator diagnostics into CodeMirror inline lint markers
+  useEffect(() => {
+    const view = editorViewRef.current;
+    if (!view) return;
+    const doc = view.state.doc;
+    const cmDiagnostics: CmDiagnostic[] = evaluation.diagnostics.map((diag) => {
+      const clampedLine = Math.min(Math.max(1, diag.lineNumber), doc.lines);
+      const line = doc.line(clampedLine);
+      const leadingWs = line.text.length - line.text.trimStart().length;
+      const from = line.from + Math.min(leadingWs, line.length);
+      const to = Math.max(from, line.to);
+      return {
+        from,
+        to,
+        severity: diag.severity,
+        message: diag.message,
+      };
+    });
+    view.dispatch(setDiagnostics(view.state, cmDiagnostics));
+  }, [evaluation.diagnostics]);
+
+  // Mount Three.js CutPreviewScene once
+  useEffect(() => {
+    const host = viewportHostRef.current;
+    if (!host) return;
+
+    const scene = new CutPreviewScene({
+      container: host,
+      onSelectPart: (partId: string | null, info: SelectedPartInfo | null) => {
+        setSelectedPartId(partId);
+        if (info?.cutLine !== undefined) {
+          jumpToLine(info.cutLine, false);
+        }
+      },
+    });
+    sceneRef.current = scene;
+
+    const {
+      evaluation: initialEval,
+      activeCursorLine: initialLine,
+      cutPreviewExploded: initialExploded,
+    } = useProjectStore.getState();
+    scene.update(initialEval, initialLine, initialExploded, null);
+
+    return () => {
+      scene.dispose();
+      sceneRef.current = null;
+    };
+  }, [jumpToLine]);
+
+  // Partition preview parts into kept named parts and discarded/offcut pieces
+  const { keptParts, offcutParts } = useMemo(() => {
+    const kept: ConvexPart[] = [];
+    const offcuts: ConvexPart[] = [];
+    for (const part of evaluation.previewParts) {
+      if (part.discarded) {
+        offcuts.push(part);
+      } else {
+        kept.push(part);
+      }
+    }
+    return { keptParts: kept, offcutParts: offcuts };
+  }, [evaluation.previewParts]);
+
+  // Resolve currently selected part against the latest evaluation
+  const selectedPart = useMemo(() => {
+    if (!selectedPartId) return null;
+    return (
+      evaluation.previewParts.find((part) => part.id === selectedPartId) ?? null
+    );
+  }, [evaluation.previewParts, selectedPartId]);
+
+  const effectiveSelectedId = selectedPart ? selectedPart.id : null;
+
+  // Sync Three.js viewport whenever evaluation, cursor line, exploded toggle, or selection changes
+  useEffect(() => {
+    sceneRef.current?.update(
+      evaluation,
+      activeCursorLine,
+      cutPreviewExploded,
+      effectiveSelectedId,
+    );
+  }, [evaluation, activeCursorLine, cutPreviewExploded, effectiveSelectedId]);
+
+  // Home key resets 3D camera view when focus is outside text inputs / CodeMirror
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Home' || event.ctrlKey || event.metaKey || event.altKey) {
+        return;
+      }
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable ||
+          target.closest('.cm-editor') !== null)
+      ) {
+        return;
+      }
+      event.preventDefault();
+      sceneRef.current?.resetView();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
+
+  const activeCutPlane = useMemo(() => {
+    return (
+      evaluation.cutPlanes.find((cp) => cp.lineNumber === activeCursorLine) ??
+      null
+    );
+  }, [evaluation.cutPlanes, activeCursorLine]);
+
+  const handleSelectChip = (part: ConvexPart) => {
+    setSelectedPartId((prev) => (prev === part.id ? null : part.id));
+    if (part.sourceLine !== undefined) {
+      jumpToLine(part.sourceLine, false);
+    }
+  };
+
+  return (
+    <section
+      aria-label="Cut Editor"
+      className="flex h-full w-full overflow-hidden bg-[#181B20] text-[#E6E8EC]"
+    >
+      {/* Left Pane (~38%): Textual DSL Editor + Diagnostics + Resulting Parts Tray */}
+      <div className="flex h-full w-[38%] min-w-[320px] max-w-[560px] shrink-0 flex-col border-r border-[#2E3440] bg-[#181B20]">
+        {/* CodeMirror 6 DSL Editor */}
+        <div
+          ref={editorHostRef}
+          data-testid="cut-dsl-editor"
+          aria-label="Cut DSL Script Editor"
+          className="min-h-0 flex-1 overflow-hidden"
+        />
+
+        {/* Compact Inline Diagnostics Banner */}
+        {evaluation.diagnostics.length > 0 && (
+          <div
+            role="status"
+            data-testid="cut-diagnostics-banner"
+            className="max-h-32 shrink-0 overflow-y-auto border-t border-rose-500/30 bg-rose-950/35 px-3 py-2"
+          >
+            <div className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-rose-300 uppercase">
+              <span className="inline-block h-1.5 w-1.5 rounded-full bg-rose-400" />
+              <span>
+                {evaluation.diagnostics.length}{' '}
+                {evaluation.diagnostics.length === 1 ? 'Issue' : 'Issues'}
+              </span>
+            </div>
+            <ul className="space-y-1">
+              {evaluation.diagnostics.map((diag, idx) => (
+                <li key={`${diag.lineNumber}-${idx}`}>
+                  <button
+                    type="button"
+                    onClick={() => jumpToLine(diag.lineNumber, true)}
+                    className="flex w-full cursor-pointer items-baseline gap-2 rounded px-1.5 py-0.5 text-left text-xs text-rose-200 transition-colors hover:bg-rose-500/15"
+                  >
+                    <span className="shrink-0 font-mono text-[11px] font-semibold text-rose-400">
+                      Line {diag.lineNumber}
+                    </span>
+                    <span className="min-w-0 truncate">{diag.message}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {/* Resulting Parts Tray (bottom-left) */}
+        <div
+          data-testid="resulting-parts-tray"
+          className="shrink-0 border-t border-[#2E3440] bg-[#1C2026] px-3.5 py-3"
+        >
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-semibold tracking-tight text-[#E6E8EC]">
+              Resulting Parts ({keptParts.length})
+            </h2>
+            {keptParts.length > 0 && (
+              <span className="text-[11px] text-[#7B8494]">
+                Click to inspect
+              </span>
+            )}
+          </div>
+
+          {keptParts.length === 0 ? (
+            <p className="mt-2 text-xs text-[#7B8494]">
+              No named parts yet. Use{' '}
+              <code className="font-mono text-[#D9B07E]">-&gt; name, @</code> to
+              emit parts.
+            </p>
+          ) : (
+            <div className="mt-2.5 flex flex-wrap gap-1.5">
+              {keptParts.map((part) => {
+                const isSelected = effectiveSelectedId === part.id;
+                const endCutSummary = summarizePartEndCuts(part);
+                const lengthLabel = formatInches(part.dimensions.length);
+                return (
+                  <button
+                    key={part.id}
+                    type="button"
+                    data-testid={`part-chip-${part.id}`}
+                    onClick={() => handleSelectChip(part)}
+                    className={`cursor-pointer rounded-md border px-2.5 py-1 font-mono text-xs transition-colors ${
+                      isSelected
+                        ? 'border-[#E08E45] bg-[#E08E45]/18 text-[#F8DFC2] shadow-sm'
+                        : 'border-[#2E3440] bg-[#20242B] text-[#E6E8EC] hover:border-[#454E5E] hover:bg-[#262B34]'
+                    }`}
+                  >
+                    <span className="font-semibold">{part.id}</span>{' '}
+                    <span
+                      className={
+                        isSelected ? 'text-[#E08E45]' : 'text-[#9AA2B1]'
+                      }
+                    >
+                      ({lengthLabel}
+                      {endCutSummary ? ` · ${endCutSummary}` : ''})
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Muted Discarded / Offcut Pieces */}
+          {offcutParts.length > 0 && (
+            <div className="mt-2.5 border-t border-[#2E3440]/60 pt-2">
+              <div className="flex flex-wrap gap-1.5">
+                {offcutParts.map((part) => {
+                  const isSelected = effectiveSelectedId === part.id;
+                  const label = formatOffcutDisplayName(part);
+                  const lengthLabel = formatInches(part.dimensions.length);
+                  return (
+                    <button
+                      key={part.id}
+                      type="button"
+                      onClick={() => handleSelectChip(part)}
+                      title="Discarded offcut (excluded from Assembly Parts Library)"
+                      className={`cursor-pointer rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors ${
+                        isSelected
+                          ? 'border-[#E08E45]/80 bg-[#E08E45]/12 text-[#D9B07E]'
+                          : 'border-[#2E3440]/70 bg-[#181B20]/80 text-[#7B8494] hover:border-[#3E4656] hover:text-[#9AA2B1]'
+                      }`}
+                    >
+                      {label} ({lengthLabel})
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Right Pane (~62%): 3D Stock Viewport + Floating Controls & Readouts */}
+      <div className="relative h-full flex-1 overflow-hidden bg-[#14171C]">
+        <div
+          ref={viewportHostRef}
+          data-testid="cut-preview-viewport"
+          className="h-full w-full"
+        />
+
+        {/* Top-right Viewport Controls */}
+        <div className="pointer-events-none absolute top-3.5 right-4 z-10 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => sceneRef.current?.resetView()}
+            title="Reset View (Home)"
+            aria-label="Reset View"
+            className="pointer-events-auto flex cursor-pointer items-center gap-1.5 rounded-md border border-[#2E3440] bg-[#20242B]/90 px-2.5 py-1.5 text-xs font-medium text-[#E6E8EC] shadow-md backdrop-blur-sm transition-colors hover:border-[#454E5E] hover:bg-[#262B34]"
+          >
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 20 20"
+              className="h-3.5 w-3.5 text-[#9AA2B1]"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+            >
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                d="M10 2.5L16.5 6.25V13.75L10 17.5L3.5 13.75V6.25L10 2.5Z"
+              />
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                d="M10 10L16.5 6.25M10 10L3.5 6.25M10 10V17.5"
+              />
+            </svg>
+            <span>Reset View</span>
+            <kbd className="hidden rounded bg-[#181B20] px-1 py-0.5 font-mono text-[10px] text-[#7B8494] sm:inline">
+              Home
+            </kbd>
+          </button>
+
+          <div
+            role="group"
+            aria-label="Preview layout mode"
+            className="pointer-events-auto flex items-center rounded-md border border-[#2E3440] bg-[#20242B]/90 p-0.5 shadow-md backdrop-blur-sm"
+          >
+            <button
+              type="button"
+              onClick={() => setCutPreviewExploded(true)}
+              aria-pressed={cutPreviewExploded}
+              className={`cursor-pointer rounded px-3 py-1 text-xs font-medium transition-colors ${
+                cutPreviewExploded
+                  ? 'bg-[#E08E45] text-[#181B20] shadow-sm'
+                  : 'text-[#9AA2B1] hover:text-[#E6E8EC]'
+              }`}
+            >
+              Exploded
+            </button>
+            <button
+              type="button"
+              onClick={() => setCutPreviewExploded(false)}
+              aria-pressed={!cutPreviewExploded}
+              className={`cursor-pointer rounded px-3 py-1 text-xs font-medium transition-colors ${
+                !cutPreviewExploded
+                  ? 'bg-[#E08E45] text-[#181B20] shadow-sm'
+                  : 'text-[#9AA2B1] hover:text-[#E6E8EC]'
+              }`}
+            >
+              Assembled
+            </button>
+          </div>
+        </div>
+
+        {/* Bottom-left Overlays: Active Cut Callout + Selected Part Readout Pill */}
+        <div className="pointer-events-none absolute bottom-4 left-4 z-10 flex flex-col items-start gap-2">
+          {activeCutPlane && (
+            <div
+              data-testid="active-cut-callout"
+              className="pointer-events-auto flex items-center gap-2 rounded-md border border-[#E08E45]/50 bg-[#20242B]/92 px-3 py-1.5 font-mono text-xs text-[#F5D0A9] shadow-lg backdrop-blur-sm"
+            >
+              <span className="inline-block h-2 w-2 rounded-full bg-[#E08E45]" />
+              <span>{formatCutPlaneCallout(activeCutPlane)}</span>
+            </div>
+          )}
+
+          {selectedPart && (
+            <div
+              data-testid="selected-part-pill"
+              className="pointer-events-auto flex items-center gap-2 rounded-md border border-[#2E3440] bg-[#20242B]/92 px-3 py-1.5 text-xs text-[#E6E8EC] shadow-lg backdrop-blur-sm"
+            >
+              <span className="text-[#9AA2B1]">Selected:</span>
+              <span className="font-mono font-semibold text-[#E08E45]">
+                {formatOffcutDisplayName(selectedPart)}
+              </span>
+              {selectedPart.discarded && (
+                <span className="rounded bg-[#2E3440] px-1.5 py-0.5 text-[10px] font-medium text-[#9AA2B1]">
+                  offcut
+                </span>
+              )}
+              <span className="text-[#586274]">·</span>
+              <span className="font-mono text-[#E6E8EC]">
+                {formatInches(selectedPart.dimensions.thickness)} ×{' '}
+                {formatInches(selectedPart.dimensions.width)} ×{' '}
+                {formatInches(selectedPart.dimensions.length)}
+              </span>
+              {selectedPart.sourceLine !== undefined && (
+                <>
+                  <span className="text-[#586274]">·</span>
+                  <span className="font-mono text-[11px] text-[#9AA2B1]">
+                    Line {selectedPart.sourceLine}
+                  </span>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedPartId(null)}
+                aria-label="Clear selected part"
+                className="ml-1 cursor-pointer text-[#7B8494] transition-colors hover:text-[#E6E8EC]"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}

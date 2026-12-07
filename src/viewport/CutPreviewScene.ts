@@ -1,0 +1,728 @@
+/**
+ * Direct Three.js 3D viewport controller for the Cut Editor.
+ *
+ * Renders all evaluated leaf pieces (`evaluation.previewParts`) laid out side-by-side
+ * along `+Z` for multiple `stock` declarations, supports Exploded vs. Assembled modes,
+ * displays a cursor-synced translucent amber cut plane when the caret is on a cut line,
+ * and supports raycast clicking to select pieces.
+ */
+
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { computeStockLayoutOffsets } from '../dsl/evaluator';
+import { buildPartGeometry } from '../geometry/meshBuilder';
+import type { ConvexPart, CutPlaneMeta, EvaluationResult } from '../types';
+
+export interface SelectedPartInfo {
+  partId: string;
+  dimensions: ConvexPart['dimensions'];
+  cutLine?: number;
+  discarded: boolean;
+  part: ConvexPart;
+}
+
+export interface CutPreviewSceneOptions {
+  container: HTMLElement;
+  onSelectPart?: (
+    partId: string | null,
+    info: SelectedPartInfo | null,
+  ) => void;
+}
+
+interface PartEntry {
+  part: ConvexPart;
+  group: THREE.Group;
+  mesh: THREE.Mesh;
+  edges: THREE.LineSegments;
+  isDiscarded: boolean;
+}
+
+const STUDIO_BG_HEX = 0x14171c;
+const KEPT_WOOD_HEX = 0xd9b07e;
+const DISCARDED_HEX = 0x6b7280;
+const AMBER_HEX = 0xe08e45;
+const AMBER_EDGE_HEX = 0xf5a962;
+const EDGE_DARK_HEX = 0x1b1f26;
+const EDGE_DISCARDED_HEX = 0x94a3b8;
+
+const CLICK_DRAG_THRESHOLD_PX = 5;
+
+/**
+ * Generates a subtle warm pine wood grain CanvasTexture so boards read clearly
+ * as dimensional lumber without overpowering edge outlines.
+ */
+function createPineWoodTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  // Base pine tone
+  ctx.fillStyle = '#D9B07E';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Subtle horizontal grain bands (deterministic pseudo-random so renders are stable)
+  let seed = 1337;
+  const nextRand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  for (let i = 0; i < 42; i++) {
+    const y = nextRand() * canvas.height;
+    const h = 0.8 + nextRand() * 2.6;
+    const darker = nextRand() > 0.42;
+    const alpha = 0.04 + nextRand() * 0.075;
+    ctx.fillStyle = darker
+      ? `rgba(148, 98, 48, ${alpha.toFixed(3)})`
+      : `rgba(242, 214, 174, ${alpha.toFixed(3)})`;
+    ctx.fillRect(0, y, canvas.width, h);
+  }
+
+  // Soft wavy cathedral grain lines
+  ctx.lineWidth = 1;
+  for (let i = 0; i < 14; i++) {
+    const baseY = (i / 14) * canvas.height;
+    const amp = 1.5 + nextRand() * 3.5;
+    const freq = 0.008 + nextRand() * 0.01;
+    const phase = nextRand() * Math.PI * 2;
+    ctx.strokeStyle = `rgba(138, 90, 44, ${(0.05 + nextRand() * 0.06).toFixed(3)})`;
+    ctx.beginPath();
+    for (let x = 0; x <= canvas.width; x += 16) {
+      const y = baseY + Math.sin(x * freq + phase) * amp;
+      if (x === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(0.06, 0.14);
+  texture.needsUpdate = true;
+  return texture;
+}
+
+export class CutPreviewScene {
+  private readonly container: HTMLElement;
+  private readonly onSelectPart?: (
+    partId: string | null,
+    info: SelectedPartInfo | null,
+  ) => void;
+
+  private readonly scene: THREE.Scene;
+  private readonly camera: THREE.PerspectiveCamera;
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly controls: OrbitControls;
+  private readonly resizeObserver: ResizeObserver;
+
+  private readonly partsGroup: THREE.Group;
+  private readonly cutPlaneGroup: THREE.Group;
+  private readonly gridHelper: THREE.GridHelper;
+
+  // Shared materials & textures (disposed in dispose())
+  private readonly woodTexture: THREE.CanvasTexture | null;
+  private readonly keptMaterial: THREE.MeshStandardMaterial;
+  private readonly keptSelectedMaterial: THREE.MeshStandardMaterial;
+  private readonly discardedMaterial: THREE.MeshStandardMaterial;
+  private readonly discardedSelectedMaterial: THREE.MeshStandardMaterial;
+  private readonly keptEdgeMaterial: THREE.LineBasicMaterial;
+  private readonly discardedEdgeMaterial: THREE.LineBasicMaterial;
+  private readonly selectedEdgeMaterial: THREE.LineBasicMaterial;
+  private readonly cutPlaneFillMaterial: THREE.MeshBasicMaterial;
+  private readonly cutPlaneOutlineMaterial: THREE.LineBasicMaterial;
+
+  // Picking & animation state
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly pointerNdc = new THREE.Vector2();
+  private partEntries: PartEntry[] = [];
+  private stockOffsets: Map<number, number> = new Map();
+
+  private lastEvaluation: EvaluationResult | null = null;
+  private lastActiveCursorLine: number = -1;
+  private lastExploded: boolean = true;
+  private lastSelectedPartId: string | null = null;
+  private hasInitialFramed = false;
+
+  private pointerDownPos: { x: number; y: number } | null = null;
+  private rafId: number | null = null;
+  private disposed = false;
+
+  constructor(options: CutPreviewSceneOptions) {
+    this.container = options.container;
+    this.onSelectPart = options.onSelectPart;
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(STUDIO_BG_HEX);
+
+    const width = Math.max(1, this.container.clientWidth);
+    const height = Math.max(1, this.container.clientHeight);
+    this.camera = new THREE.PerspectiveCamera(38, width / height, 0.25, 3000);
+    this.camera.position.set(55, 45, 78);
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: false,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setSize(width, height, false);
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.domElement.style.display = 'block';
+    this.renderer.domElement.style.width = '100%';
+    this.renderer.domElement.style.height = '100%';
+    this.renderer.domElement.style.cursor = 'grab';
+    this.container.appendChild(this.renderer.domElement);
+
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.08;
+    this.controls.minDistance = 8;
+    this.controls.maxDistance = 800;
+    this.controls.maxPolarAngle = Math.PI * 0.85;
+
+    // Soft warm studio lighting
+    const hemiLight = new THREE.HemisphereLight(0xfff4e6, 0x262c38, 0.9);
+    hemiLight.position.set(0, 120, 0);
+    this.scene.add(hemiLight);
+
+    const keyLight = new THREE.DirectionalLight(0xfff3e0, 1.3);
+    keyLight.position.set(60, 100, 70);
+    this.scene.add(keyLight);
+
+    const rimLight = new THREE.DirectionalLight(0xa6c4e8, 0.45);
+    rimLight.position.set(-70, 55, -60);
+    this.scene.add(rimLight);
+
+    // Subtle non-raycastable floor grid
+    this.gridHelper = new THREE.GridHelper(360, 72, 0x2a313d, 0x1e232c);
+    this.gridHelper.position.set(0, -0.04, 0);
+    this.gridHelper.raycast = () => {};
+    if (Array.isArray(this.gridHelper.material)) {
+      for (const m of this.gridHelper.material) {
+        m.transparent = true;
+        m.opacity = 0.55;
+      }
+    } else {
+      this.gridHelper.material.transparent = true;
+      this.gridHelper.material.opacity = 0.55;
+    }
+    this.scene.add(this.gridHelper);
+
+    // Shared materials
+    this.woodTexture = createPineWoodTexture();
+
+    this.keptMaterial = new THREE.MeshStandardMaterial({
+      color: this.woodTexture ? 0xffffff : KEPT_WOOD_HEX,
+      map: this.woodTexture,
+      roughness: 0.72,
+      metalness: 0.04,
+      polygonOffset: true,
+      polygonOffsetFactor: 1,
+      polygonOffsetUnits: 1,
+    });
+
+    this.keptSelectedMaterial = new THREE.MeshStandardMaterial({
+      color: this.woodTexture ? 0xfff5e8 : KEPT_WOOD_HEX,
+      map: this.woodTexture,
+      emissive: new THREE.Color(AMBER_HEX),
+      emissiveIntensity: 0.28,
+      roughness: 0.65,
+      metalness: 0.06,
+      polygonOffset: true,
+      polygonOffsetFactor: 1,
+      polygonOffsetUnits: 1,
+    });
+
+    this.discardedMaterial = new THREE.MeshStandardMaterial({
+      color: DISCARDED_HEX,
+      roughness: 0.85,
+      metalness: 0.02,
+      transparent: true,
+      opacity: 0.42,
+      polygonOffset: true,
+      polygonOffsetFactor: 1,
+      polygonOffsetUnits: 1,
+    });
+
+    this.discardedSelectedMaterial = new THREE.MeshStandardMaterial({
+      color: 0x8590a0,
+      emissive: new THREE.Color(AMBER_HEX),
+      emissiveIntensity: 0.34,
+      roughness: 0.78,
+      metalness: 0.04,
+      transparent: true,
+      opacity: 0.68,
+      polygonOffset: true,
+      polygonOffsetFactor: 1,
+      polygonOffsetUnits: 1,
+    });
+
+    this.keptEdgeMaterial = new THREE.LineBasicMaterial({
+      color: EDGE_DARK_HEX,
+      transparent: true,
+      opacity: 0.78,
+    });
+
+    this.discardedEdgeMaterial = new THREE.LineBasicMaterial({
+      color: EDGE_DISCARDED_HEX,
+      transparent: true,
+      opacity: 0.55,
+    });
+
+    this.selectedEdgeMaterial = new THREE.LineBasicMaterial({
+      color: AMBER_EDGE_HEX,
+      transparent: true,
+      opacity: 1,
+    });
+
+    this.cutPlaneFillMaterial = new THREE.MeshBasicMaterial({
+      color: AMBER_HEX,
+      transparent: true,
+      opacity: 0.28,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+
+    this.cutPlaneOutlineMaterial = new THREE.LineBasicMaterial({
+      color: AMBER_EDGE_HEX,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+    });
+
+    this.partsGroup = new THREE.Group();
+    this.partsGroup.name = 'CutPreviewParts';
+    this.scene.add(this.partsGroup);
+
+    this.cutPlaneGroup = new THREE.Group();
+    this.cutPlaneGroup.name = 'ActiveCutPlane';
+    this.scene.add(this.cutPlaneGroup);
+
+    // Event bindings
+    const dom = this.renderer.domElement;
+    dom.addEventListener('pointerdown', this.handlePointerDown);
+    dom.addEventListener('pointerup', this.handlePointerUp);
+    dom.addEventListener('pointermove', this.handlePointerMove);
+
+    this.resizeObserver = new ResizeObserver(() => {
+      this.resize();
+    });
+    this.resizeObserver.observe(this.container);
+
+    this.startLoop();
+  }
+
+  /**
+   * Synchronize the 3D viewport with the latest evaluation, active cursor line,
+   * exploded toggle, and selected part ID.
+   */
+  public update(
+    evaluation: EvaluationResult,
+    activeCursorLine: number,
+    exploded: boolean,
+    selectedPartId: string | null,
+  ): void {
+    if (this.disposed) return;
+
+    const evalChanged = evaluation !== this.lastEvaluation;
+    const explodedChanged = exploded !== this.lastExploded;
+    const cursorChanged = activeCursorLine !== this.lastActiveCursorLine;
+    const selectionChanged = selectedPartId !== this.lastSelectedPartId;
+
+    this.lastEvaluation = evaluation;
+    this.lastExploded = exploded;
+    this.lastActiveCursorLine = activeCursorLine;
+    this.lastSelectedPartId = selectedPartId;
+
+    if (evalChanged) {
+      this.rebuildParts(evaluation, exploded, selectedPartId);
+      if (!this.hasInitialFramed && evaluation.previewParts.length > 0) {
+        this.resetView();
+        this.hasInitialFramed = true;
+      }
+    } else {
+      if (explodedChanged) {
+        this.applyPartTransforms(exploded);
+      }
+      if (selectionChanged) {
+        this.applySelectionMaterials(selectedPartId);
+      }
+    }
+
+    if (evalChanged || explodedChanged || cursorChanged) {
+      this.rebuildCutPlane(evaluation, activeCursorLine, exploded);
+    }
+  }
+
+  /**
+   * Frame all rendered stock boards cleanly in an isometric 3/4 view.
+   */
+  public resetView(): void {
+    if (this.disposed) return;
+
+    const box = new THREE.Box3();
+    let hasGeometry = false;
+
+    this.partsGroup.updateMatrixWorld(true);
+    for (const entry of this.partEntries) {
+      const partBox = new THREE.Box3().setFromObject(entry.mesh);
+      if (!partBox.isEmpty()) {
+        box.union(partBox);
+        hasGeometry = true;
+      }
+    }
+
+    if (!hasGeometry) {
+      box.set(new THREE.Vector3(0, 0, 0), new THREE.Vector3(96, 1.5, 3.5));
+    }
+
+    const center = box.getCenter(new THREE.Vector3());
+    this.gridHelper.position.set(center.x, -0.04, center.z);
+
+    // 3/4 isometric camera angle: left end of board sits upper-left, right end lower-right
+    const viewDir = new THREE.Vector3(0.36, 0.56, 0.75).normalize();
+    const forward = viewDir.clone().negate();
+    const worldUp = new THREE.Vector3(0, 1, 0);
+    const camRight = new THREE.Vector3().crossVectors(forward, worldUp).normalize();
+    const camUp = new THREE.Vector3().crossVectors(camRight, forward).normalize();
+
+    // Project all 8 corners of the bounding box into camera view space for exact framing
+    const corners = [
+      new THREE.Vector3(box.min.x, box.min.y, box.min.z),
+      new THREE.Vector3(box.min.x, box.min.y, box.max.z),
+      new THREE.Vector3(box.min.x, box.max.y, box.min.z),
+      new THREE.Vector3(box.min.x, box.max.y, box.max.z),
+      new THREE.Vector3(box.max.x, box.min.y, box.min.z),
+      new THREE.Vector3(box.max.x, box.min.y, box.max.z),
+      new THREE.Vector3(box.max.x, box.max.y, box.min.z),
+      new THREE.Vector3(box.max.x, box.max.y, box.max.z),
+    ];
+
+    const vFovRad = THREE.MathUtils.degToRad(this.camera.fov);
+    const tanHalfV = Math.tan(vFovRad * 0.5);
+    const tanHalfH = tanHalfV * Math.max(0.25, this.camera.aspect);
+    const padding = 1.28;
+
+    let requiredDist = 24;
+    const rel = new THREE.Vector3();
+    for (const c of corners) {
+      rel.subVectors(c, center);
+      const u = Math.abs(rel.dot(camRight));
+      const v = Math.abs(rel.dot(camUp));
+      const w = rel.dot(viewDir); // positive when corner is closer to camera than center
+      const distForH = (u * padding) / tanHalfH + w;
+      const distForV = (v * padding) / tanHalfV + w;
+      requiredDist = Math.max(requiredDist, distForH, distForV);
+    }
+
+    this.camera.position.copy(center).addScaledVector(viewDir, requiredDist);
+    this.controls.target.copy(center);
+    this.controls.update();
+  }
+
+  /**
+   * Resize the camera and WebGLRenderer to match the container's current box.
+   */
+  public resize(): void {
+    if (this.disposed) return;
+    const width = Math.max(1, this.container.clientWidth);
+    const height = Math.max(1, this.container.clientHeight);
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setSize(width, height, false);
+  }
+
+  /**
+   * Release all GPU geometries, materials, textures, listeners, and observers.
+   */
+  public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+
+    this.resizeObserver.disconnect();
+
+    const dom = this.renderer.domElement;
+    dom.removeEventListener('pointerdown', this.handlePointerDown);
+    dom.removeEventListener('pointerup', this.handlePointerUp);
+    dom.removeEventListener('pointermove', this.handlePointerMove);
+
+    this.clearPartsGroup();
+    this.clearCutPlaneGroup();
+
+    this.gridHelper.geometry.dispose();
+    if (Array.isArray(this.gridHelper.material)) {
+      for (const m of this.gridHelper.material) m.dispose();
+    } else {
+      this.gridHelper.material.dispose();
+    }
+
+    this.woodTexture?.dispose();
+    this.keptMaterial.dispose();
+    this.keptSelectedMaterial.dispose();
+    this.discardedMaterial.dispose();
+    this.discardedSelectedMaterial.dispose();
+    this.keptEdgeMaterial.dispose();
+    this.discardedEdgeMaterial.dispose();
+    this.selectedEdgeMaterial.dispose();
+    this.cutPlaneFillMaterial.dispose();
+    this.cutPlaneOutlineMaterial.dispose();
+
+    this.controls.dispose();
+    this.renderer.dispose();
+    if (dom.parentElement === this.container) {
+      this.container.removeChild(dom);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Internal scene builders
+  // -------------------------------------------------------------------------
+
+  private clearPartsGroup(): void {
+    for (const entry of this.partEntries) {
+      entry.mesh.geometry.dispose();
+      entry.edges.geometry.dispose();
+    }
+    this.partEntries = [];
+    this.partsGroup.clear();
+  }
+
+  private clearCutPlaneGroup(): void {
+    this.cutPlaneGroup.traverse((obj) => {
+      if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments) {
+        obj.geometry.dispose();
+      }
+    });
+    this.cutPlaneGroup.clear();
+  }
+
+  private rebuildParts(
+    evaluation: EvaluationResult,
+    exploded: boolean,
+    selectedPartId: string | null,
+  ): void {
+    this.clearPartsGroup();
+    this.stockOffsets = computeStockLayoutOffsets(evaluation.previewParts);
+
+    for (const part of evaluation.previewParts) {
+      const { geometry, triangleToFaceId } = buildPartGeometry(part);
+      const isDiscarded = Boolean(part.discarded);
+      const isSelected = selectedPartId !== null && part.id === selectedPartId;
+
+      const meshMat = this.resolveMeshMaterial(isDiscarded, isSelected);
+      const mesh = new THREE.Mesh(geometry, meshMat);
+      mesh.userData.partId = part.id;
+      mesh.userData.part = part;
+      mesh.userData.triangleToFaceId = triangleToFaceId;
+
+      const edgesGeo = new THREE.EdgesGeometry(geometry, 15);
+      const edgeMat = this.resolveEdgeMaterial(isDiscarded, isSelected);
+      const edges = new THREE.LineSegments(edgesGeo, edgeMat);
+      edges.raycast = () => {};
+
+      const group = new THREE.Group();
+      group.add(mesh);
+      group.add(edges);
+      this.partsGroup.add(group);
+
+      this.partEntries.push({
+        part,
+        group,
+        mesh,
+        edges,
+        isDiscarded,
+      });
+    }
+
+    this.applyPartTransforms(exploded);
+  }
+
+  private applyPartTransforms(exploded: boolean): void {
+    for (const entry of this.partEntries) {
+      const { part, group } = entry;
+      const zOffset = this.stockOffsets.get(part.stockIndex ?? 0) ?? 0;
+      const sc = part.previewTransform.stockCenter;
+      const ex = exploded ? part.previewTransform.explodeOffset.x : 0;
+      const ey = exploded ? part.previewTransform.explodeOffset.y : 0;
+      const ez = exploded ? part.previewTransform.explodeOffset.z : 0;
+      group.position.set(sc.x + ex, sc.y + ey, sc.z + ez + zOffset);
+    }
+  }
+
+  private applySelectionMaterials(selectedPartId: string | null): void {
+    for (const entry of this.partEntries) {
+      const isSelected = selectedPartId !== null && entry.part.id === selectedPartId;
+      entry.mesh.material = this.resolveMeshMaterial(entry.isDiscarded, isSelected);
+      entry.edges.material = this.resolveEdgeMaterial(entry.isDiscarded, isSelected);
+    }
+  }
+
+  private resolveMeshMaterial(
+    isDiscarded: boolean,
+    isSelected: boolean,
+  ): THREE.MeshStandardMaterial {
+    if (isDiscarded) {
+      return isSelected ? this.discardedSelectedMaterial : this.discardedMaterial;
+    }
+    return isSelected ? this.keptSelectedMaterial : this.keptMaterial;
+  }
+
+  private resolveEdgeMaterial(
+    isDiscarded: boolean,
+    isSelected: boolean,
+  ): THREE.LineBasicMaterial {
+    if (isSelected) return this.selectedEdgeMaterial;
+    return isDiscarded ? this.discardedEdgeMaterial : this.keptEdgeMaterial;
+  }
+
+  private rebuildCutPlane(
+    evaluation: EvaluationResult,
+    activeCursorLine: number,
+    exploded: boolean,
+  ): void {
+    this.clearCutPlaneGroup();
+
+    const matchingPlanes = evaluation.cutPlanes.filter(
+      (cp) => cp.lineNumber === activeCursorLine,
+    );
+    if (matchingPlanes.length === 0) return;
+
+    for (const cutPlane of matchingPlanes) {
+      this.addCutPlaneVisual(cutPlane, exploded);
+    }
+  }
+
+  private addCutPlaneVisual(cutPlane: CutPlaneMeta, exploded: boolean): void {
+    const n = new THREE.Vector3(
+      cutPlane.normal.x,
+      cutPlane.normal.y,
+      cutPlane.normal.z,
+    );
+    if (n.lengthSq() < 1e-8) return;
+    n.normalize();
+
+    // Right-handed orthonormal plane basis (uAxis -> local X/width, vAxis -> local Y/height, n -> local Z)
+    const refUp =
+      Math.abs(n.y) < 0.99
+        ? new THREE.Vector3(0, 1, 0)
+        : new THREE.Vector3(1, 0, 0);
+    const uAxis = new THREE.Vector3().crossVectors(refUp, n).normalize();
+    const vAxis = new THREE.Vector3().crossVectors(n, uAxis).normalize();
+
+    const basis = new THREE.Matrix4().makeBasis(uAxis, vAxis, n);
+
+    // Give the slicing plane generous visual overhang around the board cross-section
+    const quadWidth = Math.max(cutPlane.size.width + 2.5, 6);
+    const quadHeight = Math.max(cutPlane.size.height + 3.0, 5.5);
+
+    const planeGeo = new THREE.PlaneGeometry(quadWidth, quadHeight);
+    const planeMesh = new THREE.Mesh(planeGeo, this.cutPlaneFillMaterial);
+    planeMesh.renderOrder = 5;
+    planeMesh.raycast = () => {};
+
+    const outlineGeo = new THREE.EdgesGeometry(planeGeo);
+    const outline = new THREE.LineSegments(outlineGeo, this.cutPlaneOutlineMaterial);
+    outline.renderOrder = 6;
+    outline.raycast = () => {};
+
+    const holder = new THREE.Group();
+    holder.quaternion.setFromRotationMatrix(basis);
+
+    const zOffset = this.stockOffsets.get(cutPlane.stockIndex) ?? 0;
+    const ex = exploded ? cutPlane.explodeOffset.x : 0;
+    const ey = exploded ? cutPlane.explodeOffset.y : 0;
+    const ez = exploded ? cutPlane.explodeOffset.z : 0;
+
+    holder.position.set(
+      cutPlane.center.x + ex,
+      cutPlane.center.y + ey,
+      cutPlane.center.z + ez + zOffset,
+    );
+
+    holder.add(planeMesh);
+    holder.add(outline);
+    this.cutPlaneGroup.add(holder);
+  }
+
+  // -------------------------------------------------------------------------
+  // Pointer raycasting & render loop
+  // -------------------------------------------------------------------------
+
+  private pickPartAtClientPoint(clientX: number, clientY: number): ConvexPart | null {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+
+    this.pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+
+    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+    const meshes = this.partEntries.map((e) => e.mesh);
+    const hits = this.raycaster.intersectObjects(meshes, false);
+    if (hits.length === 0) return null;
+
+    const hitPart = hits[0].object.userData.part as ConvexPart | undefined;
+    return hitPart ?? null;
+  }
+
+  private readonly handlePointerDown = (event: PointerEvent): void => {
+    if (event.button !== 0) return;
+    this.pointerDownPos = { x: event.clientX, y: event.clientY };
+    this.renderer.domElement.style.cursor = 'grabbing';
+  };
+
+  private readonly handlePointerUp = (event: PointerEvent): void => {
+    const down = this.pointerDownPos;
+    this.pointerDownPos = null;
+    this.renderer.domElement.style.cursor = 'grab';
+
+    if (!down || event.button !== 0) return;
+    const dx = event.clientX - down.x;
+    const dy = event.clientY - down.y;
+    if (Math.hypot(dx, dy) >= CLICK_DRAG_THRESHOLD_PX) return;
+
+    const hitPart = this.pickPartAtClientPoint(event.clientX, event.clientY);
+    if (!this.onSelectPart) return;
+
+    if (hitPart) {
+      this.onSelectPart(hitPart.id, {
+        partId: hitPart.id,
+        dimensions: hitPart.dimensions,
+        cutLine: hitPart.sourceLine,
+        discarded: Boolean(hitPart.discarded),
+        part: hitPart,
+      });
+    } else {
+      this.onSelectPart(null, null);
+    }
+  };
+
+  private readonly handlePointerMove = (event: PointerEvent): void => {
+    if (this.pointerDownPos) return;
+    const hovered = this.pickPartAtClientPoint(event.clientX, event.clientY);
+    this.renderer.domElement.style.cursor = hovered ? 'pointer' : 'grab';
+  };
+
+  private startLoop(): void {
+    const tick = () => {
+      if (this.disposed) return;
+      this.rafId = requestAnimationFrame(tick);
+      this.controls.update();
+      this.renderer.render(this.scene, this.camera);
+    };
+    this.rafId = requestAnimationFrame(tick);
+  }
+}

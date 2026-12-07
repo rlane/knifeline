@@ -1,0 +1,10 @@
+services:
+  knifeline:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: knifeline-cad:latest
+    container_name: knifeline-cad
+    restart: unless-stopped
+    ports:
+      - "${KNIFELINE_PORT:-8080}:8000"

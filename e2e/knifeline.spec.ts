@@ -190,6 +190,22 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     // Optionally capture clean 1280x800 screenshot of Cut Editor
     await maybeCaptureScreenshot(page, 'knifeline-cut-editor.png');
 
+    // Open DSL Syntax Reference modal via Cut Editor Help button, verify contents, and close with Escape
+    await page.getByTestId('dsl-help-button').click();
+    const helpDialog = page.getByRole('dialog', { name: 'Cut DSL Syntax Reference' });
+    await expect(helpDialog).toBeVisible();
+    await expect(helpDialog).toHaveAttribute('aria-modal', 'true');
+    await expect(helpDialog).toContainText('stock');
+    await expect(helpDialog).toContainText('select');
+    await expect(helpDialog).toContainText('trim');
+    await expect(helpDialog).toContainText('crosscut');
+    await expect(helpDialog).toContainText('rip');
+    await expect(helpDialog).toContainText('@');
+    await expect(helpDialog).toContainText('_');
+    await maybeCaptureScreenshot(page, 'cut-editor-help.png');
+    await page.keyboard.press('Escape');
+    await expect(helpDialog).toHaveCount(0);
+
     // Edit CodeMirror to remove `@` before a subsequent cut (`-> leg, _` instead of `-> leg, @`)
     const brokenDsl = SAWHORSE_DSL.replace(
       'crosscut 32" miter 15 -> leg, @',

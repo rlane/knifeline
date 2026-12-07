@@ -68,6 +68,8 @@ export function TopBar() {
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
         setKerfOpen(false);
       }
     };
@@ -84,6 +86,7 @@ export function TopBar() {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
+        event.stopPropagation();
         setConfirmNewOpen(false);
       }
     };

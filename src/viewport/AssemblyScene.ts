@@ -62,6 +62,7 @@ export interface AssemblyTestHelper {
   listFaces: (
     instanceId: string,
   ) => { id: string; normal: Vec3; centroid: Vec3 }[];
+  getMeasurementHelperCount: () => number;
 }
 
 declare global {
@@ -394,6 +395,7 @@ export class AssemblyScene {
       projectFaceToScreen: this.projectFaceToScreen.bind(this),
       projectInstanceToScreen: this.projectInstanceToScreen.bind(this),
       listFaces: this.listFaces.bind(this),
+      getMeasurementHelperCount: () => this.measurementGroup.children.length,
     };
     window.__knifelineAssemblyTest = this.testHelper;
 
@@ -750,7 +752,6 @@ export class AssemblyScene {
 
   private rebuildFaceOverlays(): void {
     this.clearOverlayGroup();
-    this.clearMeasurementGroup();
     if (!this.state) return;
 
     const { facePickA, facePickB, activeTool } = this.state;

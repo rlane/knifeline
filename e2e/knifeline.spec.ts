@@ -793,6 +793,24 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
       'Touching',
     );
 
+    // Verify 3D dashed measurement line + 2 witness dots persist across mouse hover changes
+    const helperCountBeforeHover = await page.evaluate(() =>
+      window.__knifelineAssemblyTest!.getMeasurementHelperCount(),
+    );
+    expect(helperCountBeforeHover).toBe(3);
+
+    await page.mouse.move(leg2Front.x, leg2Front.y);
+    const helperCountHoverFace = await page.evaluate(() =>
+      window.__knifelineAssemblyTest!.getMeasurementHelperCount(),
+    );
+    expect(helperCountHoverFace).toBe(3);
+
+    await page.mouse.move(260, 100);
+    const helperCountHoverEmpty = await page.evaluate(() =>
+      window.__knifelineAssemblyTest!.getMeasurementHelperCount(),
+    );
+    expect(helperCountHoverEmpty).toBe(3);
+
     // Wait two frames for Three.js dashed measurement line + endpoint dots to render cleanly
     await page.evaluate(
       () =>
@@ -813,12 +831,14 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
       'Unsaved changes will be lost. Create a new blank project?',
     );
 
-    // Escape dismisses dialog without resetting
+    // Escape dismisses dialog without resetting or clearing active Measure tool/picks behind modal
     await page.keyboard.press('Escape');
     await expect(confirmDialog).toHaveCount(0);
     await expect(page.getByTitle('Click to rename project')).toContainText(
       'Sawhorse',
     );
+    await expect(measureBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(popover).toBeVisible();
 
     // Re-open and confirm New Project -> resets to clean blank Untitled project in Cut Editor
     await page.getByTestId('new-project-button').click();

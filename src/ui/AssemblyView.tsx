@@ -510,7 +510,7 @@ export function AssemblyView() {
   // Keyboard shortcuts (ignored when an input/textarea/select has focus)
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (isEditableTarget(event.target)) return;
+      if (event.defaultPrevented || isEditableTarget(event.target)) return;
 
       const key = event.key.toLowerCase();
       const hasMod = event.ctrlKey || event.metaKey;
@@ -695,8 +695,14 @@ export function AssemblyView() {
   const measurement = useMemo<FaceMeasurement | null>(() => {
     if (!isMeasureMode || !facePickA || !facePickB) return null;
     if (!faceAInstance || !faceBInstance) return null;
-    const partA = getResolvedPart(faceAInstance.partId);
-    const partB = getResolvedPart(faceBInstance.partId);
+    const partA =
+      evaluation.parts.get(faceAInstance.partId) ??
+      partCache.get(faceAInstance.partId) ??
+      getResolvedPart(faceAInstance.partId);
+    const partB =
+      evaluation.parts.get(faceBInstance.partId) ??
+      partCache.get(faceBInstance.partId) ??
+      getResolvedPart(faceBInstance.partId);
     if (!partA || !partB) return null;
     const faceA = partA.faces.find((f) => f.id === facePickA.faceId);
     const faceB = partB.faces.find((f) => f.id === facePickB.faceId);
@@ -708,6 +714,8 @@ export function AssemblyView() {
     facePickB,
     faceAInstance,
     faceBInstance,
+    evaluation,
+    partCache,
     getResolvedPart,
   ]);
 

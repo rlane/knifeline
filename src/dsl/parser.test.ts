@@ -463,3 +463,198 @@ describe('Negative trim distances (corner chamfers & partial end bevels)', () =>
     expect(resNonPos.diagnostics.map((d) => d.lineNumber)).toEqual([2, 4, 5]);
   });
 });
+
+describe('Named active-piece shortcut (@name)', () => {
+  it('crosscut -> @gusset, _ + trim yields identical gusset geometry to -> gusset, _ + select gusset + trim', () => {
+    const shortcutScript = `
+      stock 1x6 4'
+      crosscut 10" miter 45 -> @gusset, _
+      trim left 0" miter -45
+    `;
+    const explicitScript = `
+      stock 1x6 4'
+      crosscut 10" miter 45 -> gusset, _
+      select gusset
+      trim left 0" miter -45
+    `;
+
+    const shortcutRes = evaluateCutScript(shortcutScript, 0.125);
+    const explicitRes = evaluateCutScript(explicitScript, 0.125);
+
+    expect(shortcutRes.diagnostics).toEqual([]);
+    expect(explicitRes.diagnostics).toEqual([]);
+    expect(Array.from(shortcutRes.parts.keys())).toEqual(['gusset']);
+    expect(Array.from(explicitRes.parts.keys())).toEqual(['gusset']);
+
+    const gShort = shortcutRes.parts.get('gusset')!;
+    const gExp = explicitRes.parts.get('gusset')!;
+
+    expect(gShort.dimensions.length).toBeCloseTo(gExp.dimensions.length, 8);
+    expect(gShort.dimensions.width).toBeCloseTo(gExp.dimensions.width, 8);
+    expect(gShort.dimensions.thickness).toBeCloseTo(gExp.dimensions.thickness, 8);
+    expect(computePartVolume(gShort)).toBeCloseTo(computePartVolume(gExp), 8);
+    expect(gShort.faces).toHaveLength(gExp.faces.length);
+
+    for (let i = 0; i < gShort.faces.length; i++) {
+      const fA = gShort.faces[i];
+      const fB = gExp.faces[i];
+      expect(fA.origin).toBe(fB.origin);
+      expect(fA.normal.x).toBeCloseTo(fB.normal.x, 8);
+      expect(fA.normal.y).toBeCloseTo(fB.normal.y, 8);
+      expect(fA.normal.z).toBeCloseTo(fB.normal.z, 8);
+      expect(fA.centroid.x).toBeCloseTo(fB.centroid.x, 8);
+      expect(fA.centroid.y).toBeCloseTo(fB.centroid.y, 8);
+      expect(fA.centroid.z).toBeCloseTo(fB.centroid.z, 8);
+      expect(fA.vertices).toHaveLength(fB.vertices.length);
+      for (let v = 0; v < fA.vertices.length; v++) {
+        expect(fA.vertices[v].x).toBeCloseTo(fB.vertices[v].x, 8);
+        expect(fA.vertices[v].y).toBeCloseTo(fB.vertices[v].y, 8);
+        expect(fA.vertices[v].z).toBeCloseTo(fB.vertices[v].z, 8);
+      }
+    }
+
+    expect(gShort.previewTransform.stockCenter.x).toBeCloseTo(gExp.previewTransform.stockCenter.x, 8);
+    expect(gShort.previewTransform.stockCenter.y).toBeCloseTo(gExp.previewTransform.stockCenter.y, 8);
+    expect(gShort.previewTransform.stockCenter.z).toBeCloseTo(gExp.previewTransform.stockCenter.z, 8);
+    expect(gShort.previewTransform.explodeOffset.x).toBeCloseTo(gExp.previewTransform.explodeOffset.x, 8);
+    expect(gShort.previewTransform.explodeOffset.y).toBeCloseTo(gExp.previewTransform.explodeOffset.y, 8);
+    expect(gShort.previewTransform.explodeOffset.z).toBeCloseTo(gExp.previewTransform.explodeOffset.z, 8);
+  });
+
+  it('supports @name in <outB> and consumes it cleanly on a subsequent split', () => {
+    const script = `
+      stock 2x4 8'
+      crosscut 32" -> leg, @rest
+      crosscut 14" -> brace, _
+    `;
+    const res = evaluateCutScript(script, 0.125);
+    expect(res.diagnostics).toEqual([]);
+    expect(Array.from(res.parts.keys())).toEqual(['leg', 'brace']);
+    expect(res.parts.has('rest')).toBe(false);
+    expect(res.parts.get('leg')!.dimensions.length).toBeCloseTo(32, 6);
+    expect(res.parts.get('brace')!.dimensions.length).toBeCloseTo(14, 6);
+
+    // Trying to select the consumed `rest` piece afterward is flagged statically
+    const afterConsumed = parseCutScript(`
+      stock 2x4 8'
+      crosscut 32" -> leg, @rest
+      crosscut 14" -> brace, _
+      select rest
+    `);
+    expect(afterConsumed.diagnostics).toHaveLength(1);
+    expect(afterConsumed.diagnostics[0].lineNumber).toBe(5);
+    expect(afterConsumed.diagnostics[0].message).toMatch(/already consumed/i);
+  });
+
+  it('supports rip -> @strip, _ + in-place trim and subsequent select', () => {
+    const script = `
+      stock 2x4 4'
+      rip 1.5" -> @strip, _
+      trim left 1/4"
+      stock 1x4 2'
+      crosscut 10" -> cleat, _
+      select strip
+      trim right 3/4"
+    `;
+    const res = evaluateCutScript(script, 0.125);
+    expect(res.diagnostics).toEqual([]);
+    expect(Array.from(res.parts.keys()).sort()).toEqual(['cleat', 'strip']);
+
+    const strip = res.parts.get('strip')!;
+    expect(strip.dimensions.width).toBeCloseTo(1.5, 6);
+    expect(strip.dimensions.thickness).toBeCloseTo(1.5, 6);
+    // 48" - 0.25" - 0.75" = 47"
+    expect(strip.dimensions.length).toBeCloseTo(47.0, 6);
+  });
+
+  it('supports @_temp as a discarded named active piece excluded from kept parts', () => {
+    const survivingScript = `
+      stock 2x4 4'
+      crosscut 20" -> @_temp, keeper
+      trim left 1"
+    `;
+    const res = evaluateCutScript(survivingScript, 0.125);
+    expect(res.diagnostics).toEqual([]);
+    expect(Array.from(res.parts.keys())).toEqual(['keeper']);
+    expect(res.parts.has('_temp')).toBe(false);
+
+    // Still present in previewParts as a discarded piece with trimmed 19" length
+    const tempPreview = res.previewParts.find((p) => p.id.startsWith('_temp#L'));
+    expect(tempPreview).toBeDefined();
+    expect(tempPreview!.discarded).toBe(true);
+    expect(tempPreview!.dimensions.length).toBeCloseTo(19, 6);
+
+    // Also works when consumed by a subsequent split
+    const consumedScript = `
+      stock 2x4 4'
+      crosscut 24" -> @_temp, _
+      crosscut 10" -> piece_a, _
+    `;
+    const res2 = evaluateCutScript(consumedScript, 0.125);
+    expect(res2.diagnostics).toEqual([]);
+    expect(Array.from(res2.parts.keys())).toEqual(['piece_a']);
+    expect(res2.parts.get('piece_a')!.dimensions.length).toBeCloseTo(10, 6);
+  });
+
+  it('rejects double active outputs, duplicate names with @name, @_, and invalid @ identifiers', () => {
+    const doubleActiveCases = [
+      `stock 2x4 8'\ncrosscut 20" -> @a, @b`,
+      `stock 2x4 8'\ncrosscut 20" -> @a, @`,
+      `stock 2x4 8'\ncrosscut 20" -> @, @b`,
+      `stock 2x4 8'\ncrosscut 20" -> @, @`,
+      `stock 2x4 8'\nrip 1.5" -> @a, @b`,
+    ];
+    for (const script of doubleActiveCases) {
+      const parsed = parseCutScript(script);
+      expect(parsed.diagnostics).toHaveLength(1);
+      expect(parsed.diagnostics[0].lineNumber).toBe(2);
+      expect(parsed.diagnostics[0].severity).toBe('error');
+      expect(parsed.diagnostics[0].message).toMatch(/both outputs/i);
+    }
+
+    // Same-line duplicates: -> @a, a and -> a, @a
+    for (const rhs of ['@a, a', 'a, @a']) {
+      const parsed = parseCutScript(`stock 2x4 8'\ncrosscut 20" -> ${rhs}`);
+      expect(parsed.diagnostics).toHaveLength(1);
+      expect(parsed.diagnostics[0].lineNumber).toBe(2);
+      expect(parsed.diagnostics[0].message).toMatch(/duplicate/i);
+    }
+
+    // Cross-line duplicate involving @name
+    const crossLineDup1 = parseCutScript(`
+      stock 2x4 8'
+      crosscut 20" -> @leg, _
+      stock 2x4 8'
+      crosscut 20" -> leg, _
+    `);
+    expect(crossLineDup1.diagnostics).toHaveLength(1);
+    expect(crossLineDup1.diagnostics[0].lineNumber).toBe(5);
+    expect(crossLineDup1.diagnostics[0].message).toMatch(/duplicate/i);
+
+    const crossLineDup2 = parseCutScript(`
+      stock 2x4 8'
+      crosscut 20" -> leg, @
+      crosscut 20" -> @leg, _
+    `);
+    expect(crossLineDup2.diagnostics).toHaveLength(1);
+    expect(crossLineDup2.diagnostics[0].lineNumber).toBe(4);
+    expect(crossLineDup2.diagnostics[0].message).toMatch(/duplicate/i);
+
+    // Reject bare @_
+    const bareAtUnderscore = parseCutScript(`
+      stock 2x4 8'
+      crosscut 20" -> @_, _
+    `);
+    expect(bareAtUnderscore.diagnostics).toHaveLength(1);
+    expect(bareAtUnderscore.diagnostics[0].lineNumber).toBe(3);
+    expect(bareAtUnderscore.diagnostics[0].message).toMatch(/@_name/);
+
+    // Reject invalid @123, whitespace after @, and reserved keyword @trim
+    for (const bad of ['@123', '@ foo', '@trim']) {
+      const parsed = parseCutScript(`stock 2x4 8'\ncrosscut 20" -> ${bad}, _`);
+      expect(parsed.diagnostics).toHaveLength(1);
+      expect(parsed.diagnostics[0].lineNumber).toBe(2);
+      expect(parsed.diagnostics[0].severity).toBe('error');
+    }
+  });
+});

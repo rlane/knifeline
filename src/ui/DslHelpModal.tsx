@@ -196,6 +196,11 @@ export function DslHelpModal({ open, onClose }: DslHelpModalProps) {
                   <code className="font-mono text-[#E6E8EC]">outB</code>.{' '}
                   <code className="font-mono text-[#D9B07E]">miter</code> tilts across width;{' '}
                   <code className="font-mono text-[#D9B07E]">bevel</code> tilts through thickness.
+                  Each output accepts <code className="font-mono text-[#E6E8EC]">&lt;name&gt;</code>
+                  , <code className="font-mono text-[#38BDF8]">@</code> (anonymous active),{' '}
+                  <code className="font-mono text-[#38BDF8]">@&lt;name&gt;</code> (named active), or{' '}
+                  <code className="font-mono text-[#9AA2B1]">_</code> /{' '}
+                  <code className="font-mono text-[#9AA2B1]">_&lt;name&gt;</code> (discard).
                 </p>
               </div>
 
@@ -220,43 +225,63 @@ export function DslHelpModal({ open, onClose }: DslHelpModalProps) {
                   <code className="font-mono text-[#E6E8EC]">outB</code> = front).{' '}
                   <code className="font-mono text-[#E6E8EC]">outA</code> gets exact long-point
                   width <code className="font-mono text-[#F2C97D]">&lt;width&gt;</code>; full kerf
-                  is deducted from <code className="font-mono text-[#E6E8EC]">outB</code>.
+                  is deducted from <code className="font-mono text-[#E6E8EC]">outB</code>. Supports
+                  the same <code className="font-mono text-[#E6E8EC]">&lt;name&gt;</code>,{' '}
+                  <code className="font-mono text-[#38BDF8]">@</code>,{' '}
+                  <code className="font-mono text-[#38BDF8]">@&lt;name&gt;</code>, and{' '}
+                  <code className="font-mono text-[#9AA2B1]">_</code> output targets as{' '}
+                  <code className="font-mono text-[#E08E45]">crosscut</code>.
                 </p>
               </div>
             </div>
           </section>
 
-          {/* 2. Active Piece (@), Discard (_), & Comments (#) */}
+          {/* 2. Active Piece (@ / @name), Discard (_), & Comments (#) */}
           <section>
             <h3 className="mb-2 flex items-center gap-2 text-[11px] font-semibold tracking-wider text-[#E08E45] uppercase">
-              <span>Active Piece (@), Discard (_) &amp; Comments</span>
+              <span>Active Piece (@ / @name), Discard (_) &amp; Comments</span>
               <span className="h-px flex-1 bg-[#2E3440]" />
             </h3>
             <div className="space-y-2 rounded-lg border border-[#2E3440] bg-[#20242B]/75 px-3.5 py-3 text-[#B0B7C5]">
               <p>
                 <strong className="font-semibold text-[#E6E8EC]">
-                  Explicit handoff (<code className="font-mono text-[#38BDF8]">@</code>):
+                  Explicit handoff (<code className="font-mono text-[#38BDF8]">@</code> &amp;{' '}
+                  <code className="font-mono text-[#38BDF8]">@name</code>):
                 </strong>{' '}
                 <code className="rounded bg-[#181B20] px-1.5 py-0.5 font-mono text-[#E6E8EC]">
                   -&gt; leg, <span className="font-bold text-[#38BDF8]">@</span>
                 </code>{' '}
                 names <code className="font-mono text-[#E6E8EC]">outA</code> as{' '}
                 <code className="font-mono text-[#E6E8EC]">leg</code> and makes{' '}
-                <code className="font-mono text-[#E6E8EC]">outB</code> the active piece;{' '}
+                <code className="font-mono text-[#E6E8EC]">outB</code> the anonymous active piece;{' '}
                 <code className="rounded bg-[#181B20] px-1.5 py-0.5 font-mono text-[#E6E8EC]">
                   -&gt; <span className="font-bold text-[#38BDF8]">@</span>, x
                 </code>{' '}
                 keeps <code className="font-mono text-[#E6E8EC]">outA</code> active and names{' '}
                 <code className="font-mono text-[#E6E8EC]">outB</code> as{' '}
-                <code className="font-mono text-[#E6E8EC]">x</code>. Binding{' '}
-                <code className="font-mono text-[#38BDF8]">@</code> to both outputs (
-                <code className="font-mono text-[#E6E8EC]">-&gt; @, @</code>) is a static error.
+                <code className="font-mono text-[#E6E8EC]">x</code>. Prefixing a name with{' '}
+                <code className="font-mono text-[#38BDF8]">@</code> (e.g.,{' '}
+                <code className="rounded bg-[#181B20] px-1.5 py-0.5 font-mono text-[#E6E8EC]">
+                  -&gt; <span className="font-bold text-[#38BDF8]">@gusset</span>,{' '}
+                  <span className="text-[#7B8494]">_</span>
+                </code>{' '}
+                or{' '}
+                <code className="rounded bg-[#181B20] px-1.5 py-0.5 font-mono text-[#E6E8EC]">
+                  -&gt; leg, <span className="font-bold text-[#38BDF8]">@rest</span>
+                </code>
+                ) <strong className="font-medium text-[#E6E8EC]">both</strong> binds the piece to
+                that name and selects it as the active piece — shorthand for naming +{' '}
+                <code className="font-mono text-[#E08E45]">select &lt;name&gt;</code>. At most one
+                output per split may be active (<code className="font-mono text-[#E6E8EC]">-&gt; @, @</code>
+                , <code className="font-mono text-[#E6E8EC]">-&gt; @a, @b</code>, or{' '}
+                <code className="font-mono text-[#E6E8EC]">-&gt; @a, @</code> is a static error).
               </p>
               <p>
                 <strong className="font-semibold text-[#E6E8EC]">
                   Missing active piece:
                 </strong>{' '}
-                Omitting <code className="font-mono text-[#38BDF8]">@</code> (e.g.,{' '}
+                Omitting <code className="font-mono text-[#38BDF8]">@</code> /{' '}
+                <code className="font-mono text-[#38BDF8]">@name</code> (e.g.,{' '}
                 <code className="font-mono text-[#E6E8EC]">-&gt; brace, _</code>) clears the active
                 piece. Calling <code className="font-mono text-[#E08E45]">trim</code>,{' '}
                 <code className="font-mono text-[#E08E45]">crosscut</code>, or{' '}
@@ -271,19 +296,25 @@ export function DslHelpModal({ open, onClose }: DslHelpModalProps) {
                 </strong>{' '}
                 <code className="font-mono text-[#E08E45]">trim</code> modifies the active piece
                 in place and leaves it active (whether anonymous{' '}
-                <code className="font-mono text-[#38BDF8]">@</code> or a selected named part).
+                <code className="font-mono text-[#38BDF8]">@</code>, bound via{' '}
+                <code className="font-mono text-[#38BDF8]">@name</code>, or selected via{' '}
+                <code className="font-mono text-[#E08E45]">select</code>).
               </p>
               <p>
                 <strong className="font-semibold text-[#E6E8EC]">
                   Discards (<code className="font-mono text-[#9AA2B1]">_</code> /{' '}
-                  <code className="font-mono text-[#9AA2B1]">_prefix</code>):
+                  <code className="font-mono text-[#9AA2B1]">_prefix</code> /{' '}
+                  <code className="font-mono text-[#38BDF8]">@_prefix</code>):
                 </strong>{' '}
                 Bare <code className="font-mono text-[#9AA2B1]">_</code> (reusable without
                 duplicate-name errors),{' '}
-                <code className="font-mono text-[#9AA2B1]">_offcut</code>-style names, and unnamed{' '}
+                <code className="font-mono text-[#9AA2B1]">_offcut</code> /{' '}
+                <code className="font-mono text-[#38BDF8]">@_temp</code> names, and unnamed{' '}
                 <code className="font-mono text-[#38BDF8]">@</code>/stock remainders stay muted in
-                the Cut Editor preview and are excluded from the Assembly Parts Library. Surviving
-                non-<code className="font-mono text-[#9AA2B1]">_</code> part names must be unique.
+                the Cut Editor preview and are excluded from the Assembly Parts Library (bare{' '}
+                <code className="font-mono text-[#E6E8EC]">@_</code> is rejected — use{' '}
+                <code className="font-mono text-[#38BDF8]">@</code> instead). Surviving non-
+                <code className="font-mono text-[#9AA2B1]">_</code> part names must be unique.
               </p>
               <p>
                 <strong className="font-semibold text-[#E6E8EC]">
@@ -442,6 +473,28 @@ export function DslHelpModal({ open, onClose }: DslHelpModalProps) {
                 <span className="text-[#F2C97D]">0&quot;</span>{' '}
                 <span className="text-[#D9B07E]">miter</span>{' '}
                 <span className="text-[#F2C97D]">15</span>
+                {'\n\n'}
+                <span className="italic text-[#6A7485]">
+                  # Name and keep a gusset active in one step with @name
+                </span>
+                {'\n'}
+                <span className="font-semibold text-[#E08E45]">stock</span>{' '}
+                <span className="text-[#7DD3FC]">1x6</span>{' '}
+                <span className="text-[#F2C97D]">4&apos;</span>
+                {'\n'}
+                <span className="font-semibold text-[#E08E45]">crosscut</span>{' '}
+                <span className="text-[#F2C97D]">10&quot;</span>{' '}
+                <span className="text-[#D9B07E]">miter</span>{' '}
+                <span className="text-[#F2C97D]">45</span>{' '}
+                <span className="font-semibold text-[#E08E45]">-&gt;</span>{' '}
+                <span className="font-bold text-[#38BDF8]">@gusset</span>,{' '}
+                <span className="text-[#7B8494]">_</span>
+                {'\n'}
+                <span className="font-semibold text-[#E08E45]">trim</span>{' '}
+                <span className="text-[#D9B07E]">left</span>{' '}
+                <span className="text-[#F2C97D]">0&quot;</span>{' '}
+                <span className="text-[#D9B07E]">miter</span>{' '}
+                <span className="text-[#F2C97D]">-45</span>
               </code>
             </pre>
           </section>

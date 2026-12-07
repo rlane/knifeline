@@ -52,8 +52,8 @@ const cutDslLanguage = StreamLanguage.define({
     // Output arrow operator
     if (stream.match('->')) return 'operator';
 
-    // Active-piece handoff sigil
-    if (stream.eat('@')) return 'atom';
+    // Active-piece handoff sigil (`@`) or named active-piece binding (`@name`, `@_temp`)
+    if (stream.match(/^@(?:[A-Za-z][A-Za-z0-9_]*|_[A-Za-z0-9_]+)?/)) return 'atom';
 
     // Separator punctuation
     if (stream.eat(',')) return 'punctuation';

@@ -138,27 +138,34 @@ During Cut Editor evaluation, every newly declared board starts axis-aligned wit
 
 *(Note: Once emitted as a reusable `ConvexPart` for the Assembly View, its vertices are re-zeroed around its bounding-box center — see Section 4.1.)*
 
-### 3.3 DSL Commands, Explicit Active Piece (`@`) & Discard (`_`)
+### 3.3 DSL Commands, Explicit Active Piece (`@` / `@<name>`) & Discard (`_`)
 
 Comments start with `#`. Blank lines are ignored. One command per line.
 
-**Piece Lifecycle, Active Piece (`@`), and Discard (`_`) Rules:**
-- **Explicit active-piece handoff (`@`):** `crosscut` and `rip` consume the active piece and produce two outputs (`-> <outA>, <outB>`), where each output is either a part `<name>`, `_` / `_name` (discarded), or `@` (the new **anonymous active piece**):
-  - `crosscut 32" miter 15 -> leg, @` names the first piece `leg` and makes the second piece the new active piece.
-  - `crosscut 32" miter 15 -> @, x` makes the first piece the new active piece and names the second piece `x`.
-  - Using `@` for **both** outputs on the same line is a **static error**.
-  - If **neither** output is `@` (e.g., `crosscut 14" -> brace, _`), the active piece is cleared (`none`). Calling any command that requires an active piece (`trim`, `crosscut`, `rip`) while no active piece is set is a **static error**.
-- **`trim` preserves the active piece:** Whether the active piece is anonymous (`@` or unnamed `stock`) or named (`select leg` / `stock ... as rail`), `trim` mutates it in place and leaves it active.
-- **Surviving parts vs. discarded pieces:** Only final surviving leaf pieces with a non-`_` name at the end of the script are emitted to the Assembly Parts Library. Any piece named bare `_` (reusable without duplicate-name errors), prefixed with `_` (e.g., `_offcut`), or left anonymous (`@` / unnamed `stock`) is excluded from the Assembly Parts Library (while still visible in the Cut Editor 3D preview).
-- Duplicate non-`_` surviving part names are rejected with an inline diagnostic error.
+**Piece Lifecycle, Active Piece (`@` / `@<name>`), and Discard (`_`) Rules:**
+- **Explicit active-piece handoff (`@` and `@<name>`):** `crosscut` and `rip` consume the active piece and produce two outputs (`-> <outA>, <outB>`), where each output is one of:
+  - `<name>` — a named part (not active)
+  - `_` / `_<name>` — a discarded piece (not active)
+  - `@` — the new **anonymous active piece**
+  - `@<name>` — a **named active piece** that both assigns the resulting piece to `<name>` and immediately selects it as the active piece (shorthand for naming + `select <name>`). Using `@_<name>` (e.g., `@_temp`) creates a discarded named active piece; bare `@_` is a static error (use `@` for an anonymous active piece).
+  - Examples:
+    - `crosscut 32" miter 15 -> leg, @` names the first piece `leg` and makes the second piece the new anonymous active piece.
+    - `crosscut 32" miter 15 -> @, x` makes the first piece the new anonymous active piece and names the second piece `x`.
+    - `crosscut 10" miter 45 -> @gusset, _` names the first piece `gusset` **and** keeps it active so a following `trim left 0" miter -45` operates directly on `gusset` without a separate `select gusset`.
+    - `crosscut 32" -> leg, @rest` names `rest` and makes it active; if a subsequent `crosscut` or `rip` splits it, `rest` is consumed just like any other active piece.
+  - At most **one** output per split may be active (`@` or `@<name>`): `-> @, @`, `-> @a, @b`, `-> @a, @`, and `-> @, @b` are all **static errors**.
+  - If **neither** output is active (e.g., `crosscut 14" -> brace, _`), the active piece is cleared (`none`). Calling any command that requires an active piece (`trim`, `crosscut`, `rip`) while no active piece is set is a **static error**.
+- **`trim` preserves the active piece:** Whether the active piece is anonymous (`@` or unnamed `stock`) or named (`@gusset` / `select leg` / `stock ... as rail`), `trim` mutates it in place and leaves it active.
+- **Surviving parts vs. discarded pieces:** Only final surviving leaf pieces with a non-`_` name at the end of the script are emitted to the Assembly Parts Library. Any piece named bare `_` (reusable without duplicate-name errors), prefixed with `_` (e.g., `_offcut`, `@_temp`), or left anonymous (`@` / unnamed `stock`) is excluded from the Assembly Parts Library (while still visible in the Cut Editor 3D preview).
+- Duplicate non-`_` surviving part names (including `@foo` paired with `foo` on the same line or across lines) are rejected with an inline diagnostic error.
 
 | Command | Syntax | Behavior |
 | --- | --- | --- |
 | **Stock** | `stock <nominal \| TxW> <length> [as <name>]` | Creates a new rectangular board and sets it as the **active piece** (anonymous if `as <name>` is omitted). |
 | **Select** | `select <name>` | Sets an existing named piece as the **active piece** for subsequent cuts. |
 | **Trim** | `trim <left\|right> <dist> [miter <deg>] [bevel <deg>]` | Requires an active piece. Cuts `dist` inward (measured by **long-point overall extent**) from the `left` (`minX`) or `right` (`maxX`) end in place, discarding the trimmed sliver and **maintaining the same active piece**. Also accepts a **negative `dist`** when combined with a non-zero `miter` or `bevel` so the plane starts outside the board to cut corner chamfers, dog-ears, or partial end bevels (e.g., `trim left -2.5" miter 45` on a `2x4` clips a `1"` dog-ear; emits a warning if the cut misses the piece entirely). |
-| **Crosscut** | `crosscut <dist> [from left\|right] [miter <deg>] [bevel <deg>] -> <outA>, <outB>` | Requires an active piece. Consumes it and splits across the grain so `<outA>` has exact **long-point length `dist`** from the `left` (default) or `right` end, deducting full `kerf` strictly from `<outB>`. Sets the active piece to whichever output is `@`, or clears it (`none`) if `@` is omitted. |
-| **Rip** | `rip <width> [from front\|back] [bevel <deg>] -> <outA>, <outB>` | Requires an active piece. Consumes it and splits lengthwise along the grain so `<outA>` has exact width `width` from the `front` (`maxZ`, default) or `back` (`minZ`) edge, deducting full `kerf` strictly from `<outB>`. Sets the active piece to whichever output is `@`, or clears it (`none`) if `@` is omitted. |
+| **Crosscut** | `crosscut <dist> [from left\|right] [miter <deg>] [bevel <deg>] -> <outA>, <outB>` | Requires an active piece. Consumes it and splits across the grain so `<outA>` has exact **long-point length `dist`** from the `left` (default) or `right` end, deducting full `kerf` strictly from `<outB>`. Sets the active piece to whichever output is `@` or `@<name>`, or clears it (`none`) if neither output is active. |
+| **Rip** | `rip <width> [from front\|back] [bevel <deg>] -> <outA>, <outB>` | Requires an active piece. Consumes it and splits lengthwise along the grain so `<outA>` has exact width `width` from the `front` (`maxZ`, default) or `back` (`minZ`) edge, deducting full `kerf` strictly from `<outB>`. Sets the active piece to whichever output is `@` or `@<name>`, or clears it (`none`) if neither output is active. |
 
 **Explicit Half-Space Ownership (`<outA>` vs `<outB>`):**
 - `crosscut ... from left` (default): `<outA>` = left piece (`minX` side), `<outB>` = right remainder (`maxX` side).
@@ -189,6 +196,14 @@ trim left 0" miter -45
 
 No throwaway remainder variables (`rem1`, `rem2`) are needed: `@` explicitly hands the remainder forward to the next cut, `crosscut 14" -> brace, _` clears the active piece and discards the tail offcut, and `select leg` / `select gusset` re-select those named parts for in-place `trim` operations — leaving **only** the 4 intended parts (`leg`, `top_beam`, `brace`, `gusset`) in the Assembly Parts Library.
 
+Using the `@<name>` active-binding shortcut, the gusset block can also be written without an explicit `select`:
+
+```text
+stock 1x6 4'
+crosscut 10" miter 45 -> @gusset, _
+trim left 0" miter -45
+```
+
 ### 3.5 Parser, Static Checks, Evaluator & Mid-Edit Resilience
 
 ```
@@ -202,7 +217,7 @@ DSL Text ──▶ Line Tokenizer ──▶ AST Statements + Static Active-Piece
            { parts: Map<name, PartDef>, cutPlanes: CutPlaneMeta[], diagnostics: Diagnostic[] }
 ```
 
-- **Static & Runtime Diagnostics:** Static checks immediately flag missing active piece (e.g., `Line 7: crosscut requires an active piece; previous split did not bind '@'`), double `@` outputs (`-> @, @`), unknown `select` targets, and duplicate non-`_` part names. Runtime checks flag bounds errors (e.g., `Line 5: crosscut 40" exceeds remaining length 28 3/4"`). All diagnostics report exact line numbers while preserving geometry produced by prior valid lines.
+- **Static & Runtime Diagnostics:** Static checks immediately flag missing active piece (e.g., `Line 7: crosscut requires an active piece; previous split did not bind '@' or '@name'`), double active outputs (`-> @, @`, `-> @a, @b`, `-> @a, @`), invalid `@_` / `@<name>` targets, unknown `select` targets, and duplicate non-`_` part names. Runtime checks flag bounds errors (e.g., `Line 5: crosscut 40" exceeds remaining length 28 3/4"`). All diagnostics report exact line numbers while preserving geometry produced by prior valid lines.
 - **Orphan Protection During Editing:** Assembly instances reference `partId`. If a transient typo or length increase temporarily invalidates or omits a part in the DSL, existing Assembly instances are **never deleted** — they retain their last valid cached `ConvexPart` geometry and display a subtle amber warning badge (`Part missing in Cut Editor`) until the script is fixed.
 
 ---

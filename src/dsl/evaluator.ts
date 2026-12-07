@@ -570,9 +570,9 @@ export function evaluateCutScript(
 
         replaceLeafWithSplit(active.key, nCut, wpA.key, wpB.key, cutPlane);
 
-        if (stmt.outA.kind === 'active') {
+        if (stmt.outA.active) {
           activeKey = wpA.key;
-        } else if (stmt.outB.kind === 'active') {
+        } else if (stmt.outB.active) {
           activeKey = wpB.key;
         } else {
           activeKey = null;
@@ -639,9 +639,9 @@ export function evaluateCutScript(
 
         replaceLeafWithSplit(active.key, nRip, wpA.key, wpB.key, cutPlane);
 
-        if (stmt.outA.kind === 'active') {
+        if (stmt.outA.active) {
           activeKey = wpA.key;
-        } else if (stmt.outB.kind === 'active') {
+        } else if (stmt.outB.active) {
           activeKey = wpB.key;
         } else {
           activeKey = null;

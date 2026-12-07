@@ -14,9 +14,9 @@ import { parseStockProfile } from './lumber.ts';
 import { parseAngle, parseLength } from './units.ts';
 
 export type OutputBinding =
-  | { kind: 'active' }
-  | { kind: 'discard'; name: string }
-  | { kind: 'part'; name: string };
+  | { kind: 'active'; active: true }
+  | { kind: 'discard'; name: string; active: boolean }
+  | { kind: 'part'; name: string; active: boolean };
 
 export interface StockStatement {
   kind: 'stock';
@@ -113,13 +113,31 @@ function parseOutputBinding(raw: string): OutputBinding {
     throw new Error('Missing output target after "->"');
   }
   if (trimmed === '@') {
-    return { kind: 'active' };
+    return { kind: 'active', active: true };
+  }
+  if (trimmed.startsWith('@')) {
+    const rest = trimmed.slice(1);
+    if (rest === '_') {
+      throw new Error(
+        `Invalid output target "@_": use '@' for an anonymous active piece, or '@_name' for a discarded named active piece`,
+      );
+    }
+    if (!IDENT_RE.test(rest)) {
+      throw new Error(
+        `Invalid active output target "${trimmed}": expected '@' or '@<name>' where <name> starts with a letter or '_' and contains only letters, digits, or '_'`,
+      );
+    }
+    const name = validateIdentifier(rest, 'active output name');
+    if (isDiscardedName(name)) {
+      return { kind: 'discard', name, active: true };
+    }
+    return { kind: 'part', name, active: true };
   }
   const name = validateIdentifier(trimmed, 'output name');
   if (isDiscardedName(name)) {
-    return { kind: 'discard', name };
+    return { kind: 'discard', name, active: false };
   }
-  return { kind: 'part', name };
+  return { kind: 'part', name, active: false };
 }
 
 function parseOutputPair(rhs: string): [OutputBinding, OutputBinding] {
@@ -402,10 +420,10 @@ function parseRipLine(rawLine: string, lineNumber: number): RipStatement {
 
 /**
  * Parse a Cut DSL script into AST statements and run static checks:
- * - Double `@` output (`-> @, @`)
+ * - Double active output (`-> @, @`, `-> @a, @b`, `-> @a, @`, `-> @, @b`)
  * - Calling `trim`/`crosscut`/`rip` with no active piece
  * - Selecting an unknown or already-consumed piece
- * - Duplicate surviving non-`_` part names
+ * - Duplicate surviving non-`_` part names (including `@name` bindings)
  */
 export function parseCutScript(script: string): ParseScriptResult {
   const lines = script.split(/\r?\n/);
@@ -519,7 +537,7 @@ export function parseCutScript(script: string): ParseScriptResult {
             lineNumber: stmt.lineNumber,
             severity: 'error',
             message: clearedBySplit
-              ? `trim requires an active piece; previous split did not bind '@'`
+              ? `trim requires an active piece; previous split did not bind '@' or '@name'`
               : `trim requires an active piece; declare 'stock' or 'select' a piece first`,
           });
           continue;
@@ -536,18 +554,18 @@ export function parseCutScript(script: string): ParseScriptResult {
             lineNumber: stmt.lineNumber,
             severity: 'error',
             message: clearedBySplit
-              ? `${stmt.kind} requires an active piece; previous split did not bind '@'`
+              ? `${stmt.kind} requires an active piece; previous split did not bind '@' or '@name'`
               : `${stmt.kind} requires an active piece; declare 'stock' or 'select' a piece first`,
           });
           continue;
         }
 
-        // Reject double `@`
-        if (stmt.outA.kind === 'active' && stmt.outB.kind === 'active') {
+        // Reject binding active piece (`@` or `@name`) to both outputs
+        if (stmt.outA.active && stmt.outB.active) {
           diagnostics.push({
             lineNumber: stmt.lineNumber,
             severity: 'error',
-            message: `Cannot bind '@' to both outputs on the same ${stmt.kind}`,
+            message: `Cannot bind active piece ('@' / '@name') to both outputs on the same ${stmt.kind}`,
           });
           continue;
         }
@@ -607,9 +625,14 @@ export function parseCutScript(script: string): ParseScriptResult {
         }
 
         // Update active piece binding
-        if (stmt.outA.kind === 'active' || stmt.outB.kind === 'active') {
+        const activeOut = stmt.outA.active
+          ? stmt.outA
+          : stmt.outB.active
+            ? stmt.outB
+            : null;
+        if (activeOut) {
           hasActive = true;
-          activeName = null;
+          activeName = activeOut.kind === 'active' ? null : activeOut.name;
           clearedBySplit = false;
         } else {
           hasActive = false;

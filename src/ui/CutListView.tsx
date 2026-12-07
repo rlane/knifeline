@@ -1,0 +1,746 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { optimizeCutList } from '../cutlist/optimizer.ts';
+import { formatFeetInches, formatInches } from '../dsl/units.ts';
+import { downloadPlanPdf, generatePlanPdfBlobUrl } from '../pdf/exportPdf.ts';
+import { useProjectStore } from '../store/projectStore.ts';
+import type { BoardCutPlan, BoardCutSegment, ConvexPart, EndCutSpec } from '../types.ts';
+import {
+  captureAssemblyViews,
+  type CapturedAssemblyViews,
+  type PdfViewName,
+} from '../viewport/PdfRenderer.ts';
+
+const FALLBACK_WHITE_PNG =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==';
+
+function buildFallbackCapturedViews(): CapturedAssemblyViews {
+  const makeView = (view: PdfViewName) => ({
+    view,
+    dataUrl: FALLBACK_WHITE_PNG,
+    widthPx: 900,
+    heightPx: 675,
+    projectedBounds: { minU: 0.5, maxU: 0.5, minV: 0.5, maxV: 0.5 },
+  });
+  return {
+    views: {
+      isometric: makeView('isometric'),
+      front: makeView('front'),
+      side: makeView('side'),
+      top: makeView('top'),
+    },
+    overallSize: { length: 0, width: 0, height: 0 },
+  };
+}
+
+function compactEndAngle(end: EndCutSpec): string {
+  if (end.isSquare) return 'Sq';
+  const parts: string[] = [];
+  if (Math.abs(end.miterDeg) >= 0.05) {
+    const v = Number.isInteger(end.miterDeg) ? `${end.miterDeg}` : end.miterDeg.toFixed(1);
+    parts.push(`${v}°`);
+  }
+  if (Math.abs(end.bevelDeg) >= 0.05) {
+    const v = Number.isInteger(end.bevelDeg) ? `${end.bevelDeg}` : end.bevelDeg.toFixed(1);
+    parts.push(`${v}°B`);
+  }
+  return parts.join('/');
+}
+
+function formatSegmentAngleBadge(seg: BoardCutSegment): string | null {
+  if (seg.leftEnd.isSquare && seg.rightEnd.isSquare) return null;
+  if (
+    !seg.leftEnd.isSquare &&
+    !seg.rightEnd.isSquare &&
+    Math.abs(seg.leftEnd.miterDeg - seg.rightEnd.miterDeg) < 0.05 &&
+    Math.abs(seg.leftEnd.bevelDeg - seg.rightEnd.bevelDeg) < 0.05
+  ) {
+    return compactEndAngle(seg.leftEnd);
+  }
+  return `${compactEndAngle(seg.leftEnd)}/${compactEndAngle(seg.rightEnd)}`;
+}
+
+function BoardDiagramCard({ board }: { board: BoardCutPlan }) {
+  const svgW = 800;
+  const barX = 2;
+  const barW = svgW - barX * 2;
+  const rulerY = 21;
+  const barY = 26;
+  const barH = 44;
+  const svgH = 76;
+
+  const safeLen = Math.max(board.boardLength, 1);
+  const pxPerInch = barW / safeLen;
+  const majorStep = safeLen > 144 ? 24 : 12;
+  const minorStep = majorStep / 2;
+
+  const ticks: Array<{ inch: number; x: number; major: boolean }> = [];
+  for (let inch = 0; inch <= safeLen + 1e-6; inch += minorStep) {
+    const clamped = Math.min(inch, safeLen);
+    const major =
+      Math.abs(clamped % majorStep) < 1e-4 || Math.abs(clamped - safeLen) < 1e-4;
+    ticks.push({ inch: clamped, x: barX + clamped * pxPerInch, major });
+  }
+  if (Math.abs(safeLen % minorStep) >= 1e-4) {
+    ticks.push({ inch: safeLen, x: barX + barW, major: true });
+  }
+
+  const offcutStart = Math.min(safeLen, Math.max(0, board.usedLength));
+  const offcutX = barX + offcutStart * pxPerInch;
+  const offcutW = Math.max(0, (safeLen - offcutStart) * pxPerInch);
+  const gradId = `wood-grad-${board.boardIndex}`;
+  const hatchId = `offcut-hatch-${board.boardIndex}`;
+
+  return (
+    <div
+      data-testid={`board-diagram-${board.boardIndex}`}
+      className="rounded-lg border border-[#2E3440] bg-[#20242B] p-3"
+    >
+      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-xs font-medium text-[#E6E8EC]">
+          <span className="font-semibold">Board #{board.boardIndex}</span>
+          <span className="text-[#9AA2B1]">—</span>
+          <span>
+            {board.headerLabel} × {formatFeetInches(board.boardLength)} ({Math.round(board.boardLength)}&quot;)
+          </span>
+          {board.isCustomLength && (
+            <span className="rounded bg-[#E08E45]/20 px-1.5 py-0.5 text-[10px] font-semibold text-[#E08E45] ring-1 ring-[#E08E45]/40">
+              Custom
+            </span>
+          )}
+        </div>
+        <div className="font-mono text-[11px] text-[#9AA2B1]">
+          Used {formatInches(board.usedLength)} · Offcut {formatInches(board.offcutLength)} ·{' '}
+          <span className="text-[#E6E8EC]">{board.yieldPercent.toFixed(1)}%</span>
+        </div>
+      </div>
+
+      <svg
+        viewBox={`0 0 ${svgW} ${svgH}`}
+        className="block h-auto w-full select-none"
+        role="img"
+        aria-label={`Board #${board.boardIndex} ${board.headerLabel} cutting diagram`}
+      >
+        <defs>
+          <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#E6B274" />
+            <stop offset="100%" stopColor="#D6944D" />
+          </linearGradient>
+          <pattern
+            id={hatchId}
+            width="8"
+            height="8"
+            patternUnits="userSpaceOnUse"
+            patternTransform="rotate(45)"
+          >
+            <rect width="8" height="8" fill="#B6BDC9" />
+            <line x1="0" y1="0" x2="0" y2="8" stroke="#8C95A6" strokeWidth="2" />
+          </pattern>
+        </defs>
+
+        {/* Flush 0" to boardLength tick ruler */}
+        <line x1={barX} y1={rulerY} x2={barX + barW} y2={rulerY} stroke="#454E5E" strokeWidth="1" />
+        {ticks.map((t, idx) => {
+          const isStart = t.inch === 0;
+          const isEnd = Math.abs(t.inch - safeLen) < 1e-4;
+          const anchor = isStart ? 'start' : isEnd ? 'end' : 'middle';
+          return (
+            <g key={`${t.inch}-${idx}`}>
+              <line
+                x1={t.x}
+                y1={t.major ? rulerY - 6 : rulerY - 3}
+                x2={t.x}
+                y2={rulerY}
+                stroke={t.major ? '#6B7588' : '#454E5E'}
+                strokeWidth="1"
+              />
+              {t.major && (
+                <text
+                  x={t.x}
+                  y={rulerY - 9}
+                  textAnchor={anchor}
+                  fill="#9AA2B1"
+                  fontSize="10"
+                  fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                >
+                  {Math.round(t.inch)}&quot;
+                </text>
+              )}
+            </g>
+          );
+        })}
+
+        {/* Outer board backdrop */}
+        <rect
+          x={barX}
+          y={barY}
+          width={barW}
+          height={barH}
+          rx={3}
+          fill="#181B20"
+          stroke="#454E5E"
+          strokeWidth="1"
+        />
+
+        {/* Cut segments & kerf bars */}
+        {board.segments.map((seg, idx) => {
+          const segX = barX + seg.start * pxPerInch;
+          const segW = Math.max(2, seg.cutLength * pxPerInch);
+          const angleBadge = formatSegmentAngleBadge(seg);
+          const lenStr = formatInches(seg.cutLength);
+          const fullLabel = angleBadge
+            ? `${seg.partId} · ${lenStr} · ${angleBadge}`
+            : `${seg.partId} · ${lenStr}`;
+          const shortLabel = `${seg.partId} · ${lenStr}`;
+          const centerX = segX + segW / 2;
+
+          const kerfX = barX + seg.end * pxPerInch;
+          const kerfW =
+            seg.kerfAfter > 0 && seg.end < safeLen - 1e-4
+              ? Math.min(Math.max(2.5, seg.kerfAfter * pxPerInch), barX + barW - kerfX)
+              : 0;
+
+          const slashDx = Math.min(8, segW * 0.22);
+
+          return (
+            <g key={`${seg.partId}-${idx}`}>
+              <title>
+                {`${seg.partId}: ${lenStr} (${formatInches(seg.start)}–${formatInches(seg.end)}) | Ends: ${seg.leftEnd.label} / ${seg.rightEnd.label}`}
+              </title>
+              <rect
+                x={segX}
+                y={barY}
+                width={segW}
+                height={barH}
+                rx={2}
+                fill={`url(#${gradId})`}
+                stroke="#2B1D10"
+                strokeWidth="1.2"
+              />
+              {!seg.leftEnd.isSquare && segW > 18 && (
+                <line
+                  x1={segX + 2}
+                  y1={barY + barH - 2}
+                  x2={segX + 2 + slashDx}
+                  y2={barY + 2}
+                  stroke="#78350F"
+                  strokeWidth="1.4"
+                />
+              )}
+              {!seg.rightEnd.isSquare && segW > 18 && (
+                <line
+                  x1={segX + segW - 2 - slashDx}
+                  y1={barY + barH - 2}
+                  x2={segX + segW - 2}
+                  y2={barY + 2}
+                  stroke="#78350F"
+                  strokeWidth="1.4"
+                />
+              )}
+
+              {segW >= 120 ? (
+                <text
+                  x={centerX}
+                  y={barY + barH / 2 + 4.5}
+                  textAnchor="middle"
+                  fill="#181B20"
+                  fontSize="12"
+                  fontWeight="600"
+                >
+                  {fullLabel.length * 6.8 <= segW - 10 ? fullLabel : shortLabel}
+                </text>
+              ) : segW >= 58 ? (
+                <>
+                  <text
+                    x={centerX}
+                    y={barY + 19}
+                    textAnchor="middle"
+                    fill="#181B20"
+                    fontSize="10.5"
+                    fontWeight="600"
+                  >
+                    {seg.partId.length > 9 ? `${seg.partId.slice(0, 8)}…` : seg.partId}
+                  </text>
+                  <text
+                    x={centerX}
+                    y={barY + 34}
+                    textAnchor="middle"
+                    fill="#3F240D"
+                    fontSize="10"
+                    fontWeight="500"
+                  >
+                    {lenStr}
+                  </text>
+                </>
+              ) : segW >= 24 ? (
+                <text
+                  x={centerX}
+                  y={barY + barH / 2 + 4}
+                  textAnchor="middle"
+                  fill="#181B20"
+                  fontSize="10"
+                  fontWeight="700"
+                >
+                  {idx + 1}
+                </text>
+              ) : null}
+
+              {kerfW > 0 && (
+                <rect x={kerfX} y={barY} width={kerfW} height={barH} fill="#0F1115" />
+              )}
+            </g>
+          );
+        })}
+
+        {/* Diagonal-hatched offcut remainder */}
+        {board.offcutLength > 0.01 && offcutW > 2 && (
+          <g>
+            <title>{`Offcut remainder: ${formatInches(board.offcutLength)}`}</title>
+            <rect
+              x={offcutX}
+              y={barY}
+              width={offcutW}
+              height={barH}
+              rx={2}
+              fill={`url(#${hatchId})`}
+              stroke="#4B5563"
+              strokeWidth="1"
+            />
+            {offcutW >= 82 ? (
+              <g>
+                <rect
+                  x={offcutX + offcutW / 2 - Math.min(offcutW / 2 - 4, 52)}
+                  y={barY + 12}
+                  width={Math.min(offcutW - 8, 104)}
+                  height={20}
+                  rx={3}
+                  fill="#E5E7EB"
+                  fillOpacity="0.9"
+                />
+                <text
+                  x={offcutX + offcutW / 2}
+                  y={barY + 26}
+                  textAnchor="middle"
+                  fill="#181B20"
+                  fontSize="11"
+                  fontWeight="600"
+                >
+                  Offcut {formatInches(board.offcutLength)}
+                </text>
+              </g>
+            ) : offcutW >= 34 ? (
+              <g>
+                <rect
+                  x={offcutX + 2}
+                  y={barY + 6}
+                  width={offcutW - 4}
+                  height={barH - 12}
+                  rx={2}
+                  fill="#E5E7EB"
+                  fillOpacity="0.92"
+                />
+                <text
+                  x={offcutX + offcutW / 2}
+                  y={barY + 20}
+                  textAnchor="middle"
+                  fill="#181B20"
+                  fontSize="9"
+                  fontWeight="600"
+                >
+                  Offcut
+                </text>
+                <text
+                  x={offcutX + offcutW / 2}
+                  y={barY + 32}
+                  textAnchor="middle"
+                  fill="#181B20"
+                  fontSize="9"
+                  fontWeight="600"
+                >
+                  {formatInches(board.offcutLength)}
+                </text>
+              </g>
+            ) : null}
+          </g>
+        )}
+      </svg>
+    </div>
+  );
+}
+
+export function CutListView() {
+  const projectName = useProjectStore((s) => s.name);
+  const kerf = useProjectStore((s) => s.settings.kerf);
+  const evaluation = useProjectStore((s) => s.evaluation);
+  const partCache = useProjectStore((s) => s.partCache);
+  const instances = useProjectStore((s) => s.instances);
+
+  const resolvedPartsMap = useMemo(() => {
+    const merged = new Map<string, ConvexPart>(partCache);
+    for (const [id, part] of evaluation.parts.entries()) {
+      merged.set(id, part);
+    }
+    return merged;
+  }, [partCache, evaluation.parts]);
+
+  const cutList = useMemo(
+    () => optimizeCutList(resolvedPartsMap, instances, kerf),
+    [resolvedPartsMap, instances, kerf],
+  );
+
+  const totalPartsCount = useMemo(
+    () => cutList.schedule.reduce((sum, row) => sum + row.quantity, 0),
+    [cutList.schedule],
+  );
+
+  const [pdfBlobUrl, setPdfBlobUrl] = useState<string | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [isGenerating, setIsGenerating] = useState<boolean>(false);
+
+  const blobUrlRef = useRef<string | null>(null);
+  const capturedCacheRef = useRef<{
+    parts: Map<string, ConvexPart>;
+    instances: typeof instances;
+    views: CapturedAssemblyViews;
+  } | null>(null);
+  const hasGeneratedOnceRef = useRef<boolean>(false);
+
+  const buildPdfPreview = useCallback(() => {
+    setIsGenerating(true);
+    setPreviewError(null);
+    try {
+      const captured = captureAssemblyViews(resolvedPartsMap, instances);
+      capturedCacheRef.current = {
+        parts: resolvedPartsMap,
+        instances,
+        views: captured,
+      };
+      const nextUrl = generatePlanPdfBlobUrl({
+        projectName,
+        kerf,
+        cutList,
+        capturedViews: captured,
+      });
+
+      if (blobUrlRef.current) {
+        URL.revokeObjectURL(blobUrlRef.current);
+      }
+      blobUrlRef.current = nextUrl;
+      setPdfBlobUrl(nextUrl);
+      hasGeneratedOnceRef.current = true;
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Unable to render WebGL PDF preview.';
+      setPreviewError(message);
+      capturedCacheRef.current = null;
+    } finally {
+      setIsGenerating(false);
+    }
+  }, [resolvedPartsMap, instances, projectName, kerf, cutList]);
+
+  // Generate on mount immediately, then debounce 250ms on subsequent state changes
+  useEffect(() => {
+    let cancelled = false;
+    const delayMs = hasGeneratedOnceRef.current ? 250 : 0;
+    const timer = window.setTimeout(() => {
+      if (!cancelled) {
+        buildPdfPreview();
+      }
+    }, delayMs);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [buildPdfPreview]);
+
+  // Always revoke active Blob URL on unmount to prevent memory leaks
+  useEffect(() => {
+    return () => {
+      if (blobUrlRef.current) {
+        URL.revokeObjectURL(blobUrlRef.current);
+        blobUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleExportPdf = () => {
+    const cache = capturedCacheRef.current;
+    let captured =
+      cache && cache.parts === resolvedPartsMap && cache.instances === instances
+        ? cache.views
+        : null;
+    if (!captured) {
+      try {
+        captured = captureAssemblyViews(resolvedPartsMap, instances);
+        capturedCacheRef.current = {
+          parts: resolvedPartsMap,
+          instances,
+          views: captured,
+        };
+      } catch {
+        captured = buildFallbackCapturedViews();
+      }
+    }
+    downloadPlanPdf({
+      projectName,
+      kerf,
+      cutList,
+      capturedViews: captured,
+    });
+  };
+
+  const clampedYield = Math.max(0, Math.min(100, cutList.overallYieldPercent));
+  const offcutPct = cutList.boards.length > 0 ? Math.max(0, 100 - clampedYield) : 0;
+
+  return (
+    <div className="flex h-full w-full min-h-0 overflow-hidden bg-[#181B20] text-[#E6E8EC]">
+      {/* Left Column (~60%): Optimized Cut List, Shopping List, 1D SVG Diagrams & Parts Schedule */}
+      <section className="flex min-w-0 flex-[3] flex-col overflow-y-auto border-r border-[#2E3440] p-5">
+        {/* Header Row */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-lg font-semibold tracking-tight text-[#E6E8EC]">
+              Optimized Cut List &amp; Shopping List
+            </h1>
+            <p className="text-xs text-[#9AA2B1]">
+              1D kerf-aware board packing computed from placed Assembly instances
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleExportPdf}
+            className="inline-flex cursor-pointer items-center gap-2 rounded-md bg-[#E08E45] px-4 py-2 text-xs font-semibold text-[#181B20] shadow-sm transition-colors hover:bg-[#EA9E59]"
+          >
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 20 20"
+              fill="currentColor"
+              className="h-4 w-4"
+            >
+              <path
+                fillRule="evenodd"
+                d="M4.5 2A1.5 1.5 0 0 0 3 3.5v13A1.5 1.5 0 0 0 4.5 18h11a1.5 1.5 0 0 0 1.5-1.5V7.621a1.5 1.5 0 0 0-.44-1.06l-4.12-4.122A1.5 1.5 0 0 0 11.378 2H4.5Zm5.5 5a.75.75 0 0 1 .75.75v3.69l1.22-1.22a.75.75 0 1 1 1.06 1.06l-2.5 2.5a.75.75 0 0 1-1.06 0l-2.5-2.5a.75.75 0 1 1 1.06-1.06l1.22 1.22V7.75A.75.75 0 0 1 10 7Z"
+                clipRule="evenodd"
+              />
+            </svg>
+            Export PDF Plan
+          </button>
+        </div>
+
+        {/* 3 Summary KPI Cards */}
+        <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-3">
+          {/* Card 1: Raw Lumber Needed */}
+          <div className="rounded-lg border border-[#2E3440] bg-[#20242B] p-3.5">
+            <div className="text-xs font-medium text-[#9AA2B1]">Raw Lumber Needed</div>
+            <div className="mt-1.5 space-y-1">
+              {cutList.bom.length === 0 ? (
+                <div className="text-sm font-medium text-[#9AA2B1]">No boards required</div>
+              ) : (
+                cutList.bom.map((entry, idx) => (
+                  <div
+                    key={`${entry.stockLabel}-${entry.boardLength}-${entry.rippedNote ?? ''}-${idx}`}
+                    className="flex flex-wrap items-baseline gap-1.5 text-base font-semibold leading-tight text-[#E6E8EC]"
+                  >
+                    <span>
+                      {entry.quantity} × {entry.stockLabel} @ {entry.boardLengthLabel}
+                    </span>
+                    {entry.rippedNote && (
+                      <span className="text-[11px] font-normal text-[#9AA2B1]">
+                        ({entry.rippedNote})
+                      </span>
+                    )}
+                    {entry.isCustomLength && (
+                      <span className="rounded bg-[#E08E45]/20 px-1 py-0.5 text-[10px] font-semibold text-[#E08E45]">
+                        Custom
+                      </span>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+            <div className="mt-2 font-mono text-[11px] text-[#9AA2B1]">
+              Total: {formatFeetInches(cutList.totalBoardLength)} (
+              {(cutList.totalBoardLength / 12).toFixed(1)} lin. ft)
+            </div>
+          </div>
+
+          {/* Card 2: Material Yield */}
+          <div className="rounded-lg border border-[#2E3440] bg-[#20242B] p-3.5">
+            <div className="text-xs font-medium text-[#9AA2B1]">Material Yield</div>
+            <div className="mt-1.5 text-2xl font-bold tracking-tight text-[#E6E8EC]">
+              {clampedYield.toFixed(1)}%
+            </div>
+            <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[#2E3440]">
+              <div
+                className={`h-full rounded-full transition-all ${
+                  clampedYield >= 70 ? 'bg-emerald-400' : 'bg-[#E08E45]'
+                }`}
+                style={{ width: `${clampedYield}%` }}
+              />
+            </div>
+            <div className="mt-1.5 text-[11px] text-[#9AA2B1]">
+              {offcutPct.toFixed(1)}% offcut &amp; kerf
+            </div>
+          </div>
+
+          {/* Card 3: Saw Kerf */}
+          <div className="rounded-lg border border-[#2E3440] bg-[#20242B] p-3.5">
+            <div className="text-xs font-medium text-[#9AA2B1]">Saw Kerf</div>
+            <div className="mt-1.5 font-mono text-xl font-bold tracking-tight text-[#E6E8EC]">
+              {formatInches(kerf, 32)}{' '}
+              <span className="text-sm font-medium text-[#9AA2B1]">
+                ({kerf.toFixed(3)}&quot;)
+              </span>
+            </div>
+            <div className="mt-2 text-[11px] text-[#9AA2B1]">
+              {totalPartsCount} cut {totalPartsCount === 1 ? 'part' : 'parts'} across{' '}
+              {cutList.boards.length} {cutList.boards.length === 1 ? 'board' : 'boards'}
+            </div>
+          </div>
+        </div>
+
+        {/* Custom-Length / Optimizer Warning Banner */}
+        {cutList.warnings.length > 0 && (
+          <div
+            role="alert"
+            className="mt-4 rounded-lg border border-[#E08E45]/50 bg-[#E08E45]/10 px-3.5 py-2.5 text-xs text-[#F3C08C]"
+          >
+            <div className="font-semibold text-[#E08E45]">Cut List Notices</div>
+            <ul className="mt-1 list-disc space-y-0.5 pl-4">
+              {cutList.warnings.map((warning, idx) => (
+                <li key={idx}>{warning}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {/* 1D Board Cutting Diagrams */}
+        <div className="mt-5">
+          <div className="mb-2.5 flex items-baseline justify-between">
+            <h2 className="text-sm font-semibold text-[#E6E8EC]">
+              1D Board Cutting Diagrams{' '}
+              <span className="font-normal text-[#9AA2B1]">(8&apos; Standard Stock)</span>
+            </h2>
+            <span className="text-[11px] text-[#9AA2B1]">
+              Hover any segment for exact tape-measure stops
+            </span>
+          </div>
+
+          {cutList.boards.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-[#2E3440] bg-[#20242B]/60 p-6 text-center text-xs text-[#9AA2B1]">
+              No parts placed in the Assembly yet. Add parts in the Assembly tab to generate
+              optimized 1D cutting diagrams.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {cutList.boards.map((board) => (
+                <BoardDiagramCard key={board.boardIndex} board={board} />
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Parts Schedule Table */}
+        <div className="mt-5 pb-4">
+          <h2 className="mb-2.5 text-sm font-semibold text-[#E6E8EC]">Parts Schedule</h2>
+          <div className="overflow-hidden rounded-lg border border-[#2E3440] bg-[#20242B]">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-[#2E3440] bg-[#262B34] text-[11px] font-semibold uppercase tracking-wide text-[#9AA2B1]">
+                  <th className="px-3.5 py-2">Part</th>
+                  <th className="px-3.5 py-2 text-right">Qty</th>
+                  <th className="px-3.5 py-2">Stock</th>
+                  <th className="px-3.5 py-2 text-right">Length</th>
+                  <th className="px-3.5 py-2">End Cuts</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#2E3440]">
+                {cutList.schedule.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="px-3.5 py-4 text-center text-[#9AA2B1]">
+                      No parts in assembly schedule.
+                    </td>
+                  </tr>
+                ) : (
+                  cutList.schedule.map((row) => (
+                    <tr
+                      key={row.partId}
+                      className="transition-colors hover:bg-[#262B34]/70"
+                    >
+                      <td className="px-3.5 py-2 font-medium text-[#E6E8EC]">{row.partId}</td>
+                      <td className="px-3.5 py-2 text-right font-mono text-[#E6E8EC]">
+                        {row.quantity}
+                      </td>
+                      <td className="px-3.5 py-2 text-[#E6E8EC]">
+                        {row.stockLabel}
+                        {row.rippedWidth !== undefined && (
+                          <span className="ml-1 text-[#9AA2B1]">
+                            (rip {formatInches(row.rippedWidth)})
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3.5 py-2 text-right font-mono text-[#E6E8EC]">
+                        {formatInches(row.cutLength)}
+                      </td>
+                      <td className="px-3.5 py-2 text-[#9AA2B1]">{row.endCutsLabel}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      {/* Right Column (~40%): Native Browser PDF Print Preview */}
+      <aside className="flex min-w-[340px] flex-[2] flex-col bg-[#16191E]">
+        <div className="flex shrink-0 items-center justify-between border-b border-[#2E3440] bg-[#20242B] px-4 py-2.5">
+          <div className="flex items-center gap-2">
+            <h2 className="text-sm font-semibold text-[#E6E8EC]">PDF Print Preview</h2>
+            {isGenerating && (
+              <span className="rounded bg-[#E08E45]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#E08E45]">
+                Updating…
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={buildPdfPreview}
+            disabled={isGenerating}
+            className="cursor-pointer rounded bg-[#262B34] px-2.5 py-1 text-xs font-medium text-[#E6E8EC] ring-1 ring-[#2E3440] transition-colors hover:bg-[#2F3642] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Refresh Preview
+          </button>
+        </div>
+
+        <div className="relative flex min-h-0 flex-1 flex-col p-3">
+          {previewError ? (
+            <div className="flex flex-1 flex-col items-center justify-center rounded-lg border border-[#2E3440] bg-[#20242B] p-6 text-center">
+              <p className="text-sm font-medium text-[#E6E8EC]">
+                PDF Preview Unavailable
+              </p>
+              <p className="mt-1 max-w-xs text-xs text-[#9AA2B1]">{previewError}</p>
+              <button
+                type="button"
+                onClick={buildPdfPreview}
+                className="mt-3 cursor-pointer rounded bg-[#E08E45] px-3 py-1.5 text-xs font-semibold text-[#181B20] hover:bg-[#EA9E59]"
+              >
+                Retry Preview
+              </button>
+            </div>
+          ) : pdfBlobUrl ? (
+            <iframe
+              src={pdfBlobUrl}
+              title="Knifeline PDF Plan Preview"
+              className="h-full w-full flex-1 rounded-md border border-[#2E3440] bg-white shadow-lg"
+            />
+          ) : (
+            <div className="flex flex-1 items-center justify-center rounded-lg border border-[#2E3440] bg-[#20242B] text-xs text-[#9AA2B1]">
+              Rendering 4-view assembly snapshots and composing PDF plan…
+            </div>
+          )}
+        </div>
+      </aside>
+    </div>
+  );
+}

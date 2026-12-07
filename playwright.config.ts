@@ -3,6 +3,7 @@ import { defineConfig, devices } from '@playwright/test';
 
 const SYSTEM_CHROMIUM_PATH = '/usr/bin/chromium';
 const hasSystemChromium = fs.existsSync(SYSTEM_CHROMIUM_PATH);
+const externalBaseUrl = process.env.BASE_URL || process.env.PLAYWRIGHT_BASE_URL;
 
 export default defineConfig({
   testDir: './e2e',
@@ -11,7 +12,7 @@ export default defineConfig({
   retries: process.env.CI ? 1 : 0,
   reporter: 'list',
   use: {
-    baseURL: process.env.PLAYWRIGHT_BASE_URL ?? 'http://127.0.0.1:4173',
+    baseURL: externalBaseUrl ?? 'http://127.0.0.1:4173',
     trace: 'on-first-retry',
     launchOptions: {
       ...(hasSystemChromium ? { executablePath: SYSTEM_CHROMIUM_PATH } : {}),
@@ -29,7 +30,7 @@ export default defineConfig({
       use: { ...devices['Desktop Chrome'] },
     },
   ],
-  ...(process.env.PLAYWRIGHT_BASE_URL
+  ...(externalBaseUrl
     ? {}
     : {
         webServer: {

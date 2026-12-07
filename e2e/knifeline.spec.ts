@@ -1,0 +1,647 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { expect, test, type Locator, type Page } from '@playwright/test';
+
+const SCREENSHOT_DIR = process.env.KNIFELINE_SCREENSHOT_DIR;
+
+const SAWHORSE_DSL = `# Sawhorse top beam, legs, and braces from 2x4 stock
+stock 2x4 8'
+trim left 1/4"
+crosscut 32" miter 15 -> leg, @
+crosscut 36" -> top_beam, @
+crosscut 14" -> brace, _
+
+# Angle the opposite end of the leg parallel to the first cut (0" long-point trim)
+select leg
+trim left 0" miter 15
+
+# Gussets from 1x6 stock
+stock 1x6 4'
+crosscut 10" miter 45 -> gusset, _
+select gusset
+trim left 0" miter -45
+`;
+
+test.use({ viewport: { width: 1280, height: 800 } });
+
+interface ErrorTracker {
+  pageErrors: string[];
+  webglWarnings: string[];
+  assertClean: (page: Page) => Promise<void>;
+}
+
+async function attachErrorTrackers(page: Page): Promise<ErrorTracker> {
+  const pageErrors: string[] = [];
+  const webglWarnings: string[] = [];
+
+  await page.addInitScript(() => {
+    const lostEvents: string[] = [];
+    (window as unknown as { __knifelineWebglLost?: string[] }).__knifelineWebglLost =
+      lostEvents;
+
+    const origAddEventListener = EventTarget.prototype.addEventListener;
+    // Capture webglcontextlost on any canvas added to the DOM
+    window.addEventListener(
+      'webglcontextlost',
+      (e) => {
+        lostEvents.push(`window:${e.type}`);
+      },
+      true,
+    );
+    // Also observe dynamically created canvases
+    const origCreateElement = document.createElement.bind(document);
+    document.createElement = function (
+      tagName: string,
+      options?: ElementCreationOptions,
+    ) {
+      const el = origCreateElement(tagName, options);
+      if (tagName.toLowerCase() === 'canvas') {
+        origAddEventListener.call(el, 'webglcontextlost', () => {
+          lostEvents.push('canvas:webglcontextlost');
+        });
+      }
+      return el;
+    } as typeof document.createElement;
+  });
+
+  page.on('pageerror', (err) => {
+    pageErrors.push(err.message || String(err));
+  });
+
+  page.on('console', (msg) => {
+    const text = msg.text();
+    const lower = text.toLowerCase();
+    if (
+      lower.includes('webglcontextlost') ||
+      lower.includes('context lost') ||
+      (msg.type() === 'error' && lower.includes('webgl'))
+    ) {
+      webglWarnings.push(`[${msg.type()}] ${text}`);
+    }
+  });
+
+  return {
+    pageErrors,
+    webglWarnings,
+    async assertClean(p: Page) {
+      const lost = await p.evaluate(
+        () =>
+          (window as unknown as { __knifelineWebglLost?: string[] })
+            .__knifelineWebglLost ?? [],
+      );
+      expect(pageErrors, `Uncaught pageerrors: ${pageErrors.join('; ')}`).toEqual([]);
+      expect(
+        webglWarnings,
+        `WebGL console errors/warnings: ${webglWarnings.join('; ')}`,
+      ).toEqual([]);
+      expect(lost, `webglcontextlost events: ${lost.join('; ')}`).toEqual([]);
+    },
+  };
+}
+
+/**
+ * Verifies a WebGL canvas actually rendered non-blank geometry by taking a
+ * compositor screenshot of the canvas element and counting pixels whose RGB
+ * differs significantly from the studio background (#14171C).
+ */
+async function assertCanvasHasRenderedPixels(
+  page: Page,
+  canvasLocator: Locator,
+): Promise<void> {
+  await expect(canvasLocator).toBeVisible();
+  // Wait a couple animation frames so Three.js finishes its initial render pass
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+
+  const pngBuffer = await canvasLocator.screenshot();
+  const base64 = pngBuffer.toString('base64');
+
+  const stats = await page.evaluate(async (b64: string) => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${b64}`;
+    await img.decode();
+    const c = document.createElement('canvas');
+    c.width = img.width;
+    c.height = img.height;
+    const ctx = c.getContext('2d')!;
+    ctx.drawImage(img, 0, 0);
+    const data = ctx.getImageData(0, 0, c.width, c.height).data;
+    let nonBgPixels = 0;
+    let totalSampled = 0;
+    // Studio background is #14171C = (20, 23, 28); sample every 4th pixel for speed
+    for (let i = 0; i < data.length; i += 16) {
+      totalSampled += 1;
+      const dr = Math.abs(data[i] - 20);
+      const dg = Math.abs(data[i + 1] - 23);
+      const db = Math.abs(data[i + 2] - 28);
+      if (dr + dg + db > 35) {
+        nonBgPixels += 1;
+      }
+    }
+    return { width: c.width, height: c.height, nonBgPixels, totalSampled };
+  }, base64);
+
+  expect(stats.width).toBeGreaterThan(100);
+  expect(stats.height).toBeGreaterThan(100);
+  expect(stats.nonBgPixels).toBeGreaterThan(100);
+}
+
+async function replaceCodeMirrorContent(page: Page, nextText: string): Promise<void> {
+  const cmContent = page.locator('[data-testid="cut-dsl-editor"] .cm-content');
+  await cmContent.click();
+  await page.keyboard.press('Control+a');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.insertText(nextText);
+}
+
+async function maybeCaptureScreenshot(
+  page: Page,
+  filename: string,
+): Promise<void> {
+  if (!SCREENSHOT_DIR) return;
+  fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
+  await page.screenshot({ path: path.join(SCREENSHOT_DIR, filename) });
+}
+
+test.describe('Knifeline CAD End-to-End Journeys', () => {
+  test('Journey 1: Cut Editor & Static Diagnostics', async ({ page }) => {
+    const tracker = await attachErrorTrackers(page);
+    await page.goto('/');
+
+    // Resulting Parts tray shows the 4 kept Sawhorse parts and hides `_`
+    const tray = page.getByTestId('resulting-parts-tray');
+    await expect(tray).toBeVisible();
+    await expect(tray).toContainText('Resulting Parts (4)');
+    await expect(page.getByTestId('part-chip-leg')).toBeVisible();
+    await expect(page.getByTestId('part-chip-top_beam')).toBeVisible();
+    await expect(page.getByTestId('part-chip-brace')).toBeVisible();
+    await expect(page.getByTestId('part-chip-gusset')).toBeVisible();
+    await expect(page.getByTestId('part-chip-_')).toHaveCount(0);
+    await expect(page.getByTestId('cut-diagnostics-banner')).toHaveCount(0);
+
+    // WebGL Cut Preview canvas renders non-blank lumber geometry
+    const cutCanvas = page.locator('[data-testid="cut-preview-viewport"] canvas');
+    await assertCanvasHasRenderedPixels(page, cutCanvas);
+
+    // Optionally capture clean 1280x800 screenshot of Cut Editor
+    await maybeCaptureScreenshot(page, 'knifeline-cut-editor.png');
+
+    // Edit CodeMirror to remove `@` before a subsequent cut (`-> leg, _` instead of `-> leg, @`)
+    const brokenDsl = SAWHORSE_DSL.replace(
+      'crosscut 32" miter 15 -> leg, @',
+      'crosscut 32" miter 15 -> leg, _',
+    );
+    await replaceCodeMirrorContent(page, brokenDsl);
+
+    // Verify static active-piece diagnostic banner appears
+    const diagBanner = page.getByTestId('cut-diagnostics-banner');
+    await expect(diagBanner).toBeVisible();
+    await expect(diagBanner).toContainText(/active piece/i);
+
+    // Restore valid Sawhorse DSL and verify diagnostics clear
+    await replaceCodeMirrorContent(page, SAWHORSE_DSL);
+    await expect(diagBanner).toHaveCount(0);
+    await expect(page.getByTestId('part-chip-top_beam')).toBeVisible();
+    await expect(page.getByTestId('part-chip-brace')).toBeVisible();
+
+    await tracker.assertClean(page);
+  });
+
+  test('Journey 2: 3D Assembly, Dragging & Face Alignment', async ({ page }) => {
+    const tracker = await attachErrorTrackers(page);
+    await page.goto('/');
+
+    // Switch to Assembly tab
+    await page.getByRole('button', { name: 'Assembly', exact: true }).click();
+    await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+
+    // Wait for deterministic Playwright projection helper and initial WebGL render
+    await page.waitForFunction(() => Boolean(window.__knifelineAssemblyTest));
+    const assemblyCanvas = page.locator('[data-testid="assembly-viewport"] canvas');
+    await assertCanvasHasRenderedPixels(page, assemblyCanvas);
+
+    // Optionally capture clean 1280x800 screenshot of the pre-assembled Sawhorse
+    await maybeCaptureScreenshot(page, 'knifeline-assembly.png');
+
+    // 1. Spawn a new `brace` part via Parts Library `+ Add`, verify count increases and floor-resting Y
+    const braceCard = page.getByTestId('library-part-brace');
+    await expect(braceCard).toContainText('×2');
+    await page.getByTestId('add-part-brace').click();
+    await expect(braceCard).toContainText('×3');
+
+    const posXInput = page.getByLabel('Position X');
+    const posYInput = page.getByLabel('Position Y');
+    const posZInput = page.getByLabel('Position Z');
+    // Flat 2x4 brace is 1.5" thick centered at local origin -> resting on Y=0 puts center at Y = 3/4"
+    await expect(posYInput).toHaveValue('3/4"');
+
+    // Helper to pick the most camera-facing unoccluded face of a known instance
+    const pickVisibleFace = async (
+      instanceId: string,
+      prefer: 'top' | 'front' | 'right',
+    ) => {
+      const result = await page.evaluate(
+        ({ id, pref }) => {
+          const helper = window.__knifelineAssemblyTest;
+          if (!helper) return null;
+          const faces = helper.listFaces(id);
+          let best = faces[0];
+          let bestScore = -Infinity;
+          for (const f of faces) {
+            const score =
+              pref === 'top'
+                ? f.normal.y * 2 + f.normal.z * 0.2
+                : pref === 'front'
+                  ? f.normal.z * 2 + f.normal.y * 0.2
+                  : f.normal.x * 2 + f.normal.z * 0.3;
+            if (score > bestScore) {
+              bestScore = score;
+              best = f;
+            }
+          }
+          if (!best) return null;
+          const pt = helper.projectFaceToScreen(id, best.id);
+          return pt ? { faceId: best.id, ...pt } : null;
+        },
+        { id: instanceId, pref: prefer },
+      );
+      expect(result).not.toBeNull();
+      return result!;
+    };
+
+    // 2. Test XZ drag on `sawhorse-top-beam-1` (top face is large & completely unoccluded)
+    const beamTopBefore = await pickVisibleFace('sawhorse-top-beam-1', 'top');
+    await page.mouse.click(beamTopBefore.x, beamTopBefore.y);
+    await expect(page.getByLabel('Instance label')).toHaveValue('top_beam #1');
+
+    const initialX = await posXInput.inputValue();
+    const initialY = await posYInput.inputValue();
+    const initialZ = await posZInput.inputValue();
+
+    await page.mouse.move(beamTopBefore.x, beamTopBefore.y);
+    await page.mouse.down();
+    await page.mouse.move(beamTopBefore.x + 65, beamTopBefore.y + 22, { steps: 6 });
+    await page.mouse.up();
+
+    await expect
+      .poll(async () => [await posXInput.inputValue(), await posZInput.inputValue()])
+      .not.toEqual([initialX, initialZ]);
+    const afterXzX = await posXInput.inputValue();
+    const afterXzY = await posYInput.inputValue();
+    const afterXzZ = await posZInput.inputValue();
+    expect(afterXzY).toBe(initialY);
+
+    // 3. Test Shift+drag vertical Y lift on `sawhorse-top-beam-1`
+    const beamTopAfterXz = await pickVisibleFace('sawhorse-top-beam-1', 'top');
+    await page.keyboard.down('Shift');
+    await page.mouse.move(beamTopAfterXz.x, beamTopAfterXz.y);
+    await page.mouse.down();
+    await page.mouse.move(beamTopAfterXz.x, beamTopAfterXz.y - 75, { steps: 6 });
+    await expect(page.getByTestId('delta-y-badge')).toBeVisible();
+    await page.mouse.up();
+    await page.keyboard.up('Shift');
+
+    await expect.poll(() => posYInput.inputValue()).not.toBe(afterXzY);
+    const afterLiftY = await posYInput.inputValue();
+    expect(await posXInput.inputValue()).toBe(afterXzX);
+    expect(await posZInput.inputValue()).toBe(afterXzZ);
+
+    // 4. Test Drop to Floor (Y=0) and scoped Ctrl+Z / Ctrl+Shift+Z undo/redo
+    await page.getByRole('button', { name: 'Drop to Floor (Y=0)' }).click();
+    // top_beam stands on edge (3.5" tall) -> resting on floor puts center at Y = 1 3/4"
+    await expect(posYInput).toHaveValue('1 3/4"');
+    const afterDropY = await posYInput.inputValue();
+
+    // Blur button so keyboard shortcut goes cleanly to AssemblyView window handler
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+
+    await page.keyboard.press('Control+z');
+    await expect(posYInput).toHaveValue(afterLiftY);
+
+    await page.keyboard.press('Control+Shift+z');
+    await expect(posYInput).toHaveValue(afterDropY);
+
+    // Undo drop so top_beam returns up above the legs for clear face-alignment picking
+    await page.keyboard.press('Control+z');
+    await expect(posYInput).toHaveValue(afterLiftY);
+
+    // 5. Face Alignment: Pick Face A (top_beam front face) & Face B (leg-4 front face), run Mate & Flush
+    await page.getByTestId('tool-mate').click();
+    await expect(page.getByTestId('tool-mate')).toHaveAttribute('aria-pressed', 'true');
+
+    const faceA = await pickVisibleFace('sawhorse-top-beam-1', 'front');
+    await page.mouse.click(faceA.x, faceA.y);
+
+    const faceB = await pickVisibleFace('sawhorse-leg-4', 'front');
+    await page.mouse.click(faceB.x, faceB.y);
+
+    const alignPopover = page.getByTestId('alignment-popover');
+    await expect(alignPopover).toBeVisible();
+
+    const readTransform = async () => [
+      await posXInput.inputValue(),
+      await posYInput.inputValue(),
+      await posZInput.inputValue(),
+      await page.getByLabel('Rotation X').inputValue(),
+      await page.getByLabel('Rotation Y').inputValue(),
+      await page.getByLabel('Rotation Z').inputValue(),
+    ];
+
+    const preMateTransform = await readTransform();
+
+    // Execute Mate (Face-to-Face) and verify Inspector transform updates
+    await alignPopover.getByRole('button', { name: 'Mate (Face-to-Face)' }).click();
+    await expect.poll(readTransform).not.toEqual(preMateTransform);
+    const postMateTransform = await readTransform();
+    const postMatePos = postMateTransform.slice(0, 3);
+
+    // Execute Flush (Same-Side) on the same picked pair and verify Inspector transform updates
+    await alignPopover.getByRole('button', { name: 'Flush (Same-Side)' }).click();
+    await expect.poll(readTransform).not.toEqual(postMateTransform);
+
+    // Verify scoped Ctrl+Z undoes Flush back to Mate state
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('Control+z');
+    await expect(posXInput).toHaveValue(postMatePos[0]);
+    await expect(posYInput).toHaveValue(postMatePos[1]);
+    await expect(posZInput).toHaveValue(postMatePos[2]);
+
+    await tracker.assertClean(page);
+  });
+
+  test('Journey 3: Cut List, Native PDF Preview, Export & Repeated Tab Switching', async ({
+    page,
+  }) => {
+    const tracker = await attachErrorTrackers(page);
+    await page.goto('/');
+
+    // Switch to Cut List & PDF tab
+    await page.getByRole('button', { name: 'Cut List & PDF', exact: true }).click();
+
+    // Verify Shopping List KPIs match default Sawhorse assembly
+    await expect(page.getByText("2x4 @ 8'-0\"")).toBeVisible();
+    await expect(page.getByText("1x6 @ 8'-0\"")).toBeVisible();
+    await expect(page.getByText(/9 cut parts/i)).toBeVisible();
+
+    // Verify 1D SVG board diagrams render and match assembly counts
+    const boardCards = page.locator('[data-testid^="board-diagram-"]');
+    const boardCount = await boardCards.count();
+    expect(boardCount).toBeGreaterThanOrEqual(3);
+    await expect(page.getByTestId('board-diagram-1').locator('svg')).toBeVisible();
+
+    // Verify Parts Schedule table contains all 4 Sawhorse parts
+    const table = page.locator('table');
+    await expect(table).toContainText('top_beam');
+    await expect(table).toContainText('leg');
+    await expect(table).toContainText('brace');
+    await expect(table).toContainText('gusset');
+
+    // Verify native browser PDF preview <iframe src="blob:..."> loads
+    const pdfIframe = page.locator('iframe[title="Knifeline PDF Plan Preview"]');
+    await expect(pdfIframe).toBeVisible({ timeout: 15_000 });
+    const iframeSrc = await pdfIframe.getAttribute('src');
+    expect(iframeSrc).toBeTruthy();
+    expect(iframeSrc!.startsWith('blob:')).toBe(true);
+
+    // Optionally capture clean 1280x800 screenshot of Cut List & PDF view
+    await maybeCaptureScreenshot(page, 'knifeline-cut-list.png');
+
+    // Click Export PDF Plan and verify downloaded file is a non-empty valid %PDF-
+    const downloadPromise = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Export PDF Plan' }).click();
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toBe('sawhorse-plan.pdf');
+
+    const downloadedPath = await download.path();
+    expect(downloadedPath).toBeTruthy();
+    const pdfBytes = fs.readFileSync(downloadedPath!);
+    expect(pdfBytes.byteLength).toBeGreaterThan(2000);
+    expect(pdfBytes.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+    expect(pdfBytes.toString('latin1')).toContain('%%EOF');
+
+    // Switch tabs Cut Editor -> Assembly -> Cut List twice and assert zero webglcontextlost warnings
+    for (let cycle = 0; cycle < 2; cycle++) {
+      await page.getByRole('button', { name: 'Cut Editor', exact: true }).click();
+      await expect(page.getByTestId('cut-preview-viewport')).toBeVisible();
+
+      await page.getByRole('button', { name: 'Assembly', exact: true }).click();
+      await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+      await page.waitForFunction(() => Boolean(window.__knifelineAssemblyTest));
+
+      await page.getByRole('button', { name: 'Cut List & PDF', exact: true }).click();
+      await expect(pdfIframe).toBeVisible({ timeout: 15_000 });
+    }
+
+    await tracker.assertClean(page);
+  });
+
+  test('Journey 4A: Chrome File System Access API Save -> Edit -> Open', async ({
+    page,
+  }) => {
+    const tracker = await attachErrorTrackers(page);
+
+    await page.addInitScript(() => {
+      interface PickerOpt {
+        suggestedName?: string;
+        types?: Array<{ description?: string; accept: Record<string, string[]> }>;
+      }
+      const mockState = {
+        saveCalls: [] as PickerOpt[],
+        openCalls: [] as PickerOpt[],
+        savedText: '',
+        savedName: 'shop-sawhorse.knifeline.json',
+      };
+      (window as unknown as { __mockFs: typeof mockState }).__mockFs = mockState;
+
+      const makeHandle = (name: string) => ({
+        kind: 'file',
+        name,
+        async getFile() {
+          return {
+            name,
+            async text() {
+              return mockState.savedText;
+            },
+          };
+        },
+        async createWritable() {
+          let buf = '';
+          return {
+            async write(chunk: string) {
+              buf += chunk;
+            },
+            async close() {
+              mockState.savedText = buf;
+            },
+            async abort() {},
+          };
+        },
+      });
+
+      Object.defineProperty(window, 'showSaveFilePicker', {
+        configurable: true,
+        writable: true,
+        value: async (options: PickerOpt) => {
+          mockState.saveCalls.push(options);
+          const fileName = options?.suggestedName || 'project.knifeline.json';
+          mockState.savedName = fileName;
+          return makeHandle(fileName);
+        },
+      });
+
+      Object.defineProperty(window, 'showOpenFilePicker', {
+        configurable: true,
+        writable: true,
+        value: async (options: PickerOpt) => {
+          mockState.openCalls.push(options);
+          return [makeHandle(mockState.savedName)];
+        },
+      });
+    });
+
+    await page.goto('/');
+
+    // Rename project so saved file has distinct identity
+    await page.getByTitle('Click to rename project').click();
+    const titleInput = page.getByLabel('Project title');
+    await titleInput.fill('Shop Sawhorse');
+    await titleInput.press('Enter');
+    await expect(page.getByTestId('dirty-indicator')).toBeVisible();
+
+    // Save via mocked Chrome FS Access API
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.getByTestId('dirty-indicator')).toHaveCount(0);
+
+    // Assert showSaveFilePicker accept passes ONLY ['.json'] (never '.knifeline.json')
+    const afterSave = await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __mockFs: {
+              saveCalls: Array<{
+                suggestedName?: string;
+                types?: Array<{ accept: Record<string, string[]> }>;
+              }>;
+              savedText: string;
+            };
+          }
+        ).__mockFs,
+    );
+    expect(afterSave.saveCalls).toHaveLength(1);
+    const saveAccept = afterSave.saveCalls[0].types?.[0]?.accept['application/json'];
+    expect(saveAccept).toEqual(['.json']);
+    expect(JSON.stringify(afterSave.saveCalls[0].types)).not.toContain('.knifeline.json');
+    expect(JSON.parse(afterSave.savedText).name).toBe('Shop Sawhorse');
+
+    // Edit project title + DSL to diverge from saved state
+    await page.getByTitle('Click to rename project').click();
+    await page.getByLabel('Project title').fill('Unsaved Diverged');
+    await page.getByLabel('Project title').press('Enter');
+    await replaceCodeMirrorContent(
+      page,
+      SAWHORSE_DSL.replace('crosscut 36" -> top_beam, @', 'crosscut 42" -> top_beam, @'),
+    );
+    await expect(page.getByTestId('part-chip-top_beam')).toContainText('42"');
+    await expect(page.getByTestId('dirty-indicator')).toBeVisible();
+
+    // Open saved file via mocked showOpenFilePicker and verify restoration
+    await page.getByRole('button', { name: 'Open', exact: true }).click();
+    await expect(page.getByTitle('Click to rename project')).toContainText(
+      'Shop Sawhorse',
+    );
+    await expect(page.getByTestId('part-chip-top_beam')).toContainText('36"');
+    await expect(page.getByTestId('dirty-indicator')).toHaveCount(0);
+
+    const openCalls = await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __mockFs: {
+              openCalls: Array<{
+                types?: Array<{ accept: Record<string, string[]> }>;
+              }>;
+            };
+          }
+        ).__mockFs.openCalls,
+    );
+    expect(openCalls).toHaveLength(1);
+    const openAccept = openCalls[0].types?.[0]?.accept['application/json'];
+    expect(openAccept).toEqual(['.json']);
+    expect(JSON.stringify(openCalls[0].types)).not.toContain('.knifeline.json');
+
+    await tracker.assertClean(page);
+  });
+
+  test('Journey 4B: Fallback Blob Download & <input type="file"> Open without FS Access API', async ({
+    page,
+  }) => {
+    const tracker = await attachErrorTrackers(page);
+
+    await page.addInitScript(() => {
+      Object.defineProperty(window, 'showSaveFilePicker', {
+        configurable: true,
+        writable: true,
+        value: undefined,
+      });
+      Object.defineProperty(window, 'showOpenFilePicker', {
+        configurable: true,
+        writable: true,
+        value: undefined,
+      });
+    });
+
+    await page.goto('/');
+
+    // Rename project so saved JSON blob is distinguishable
+    await page.getByTitle('Click to rename project').click();
+    await page.getByLabel('Project title').fill('Fallback Bench');
+    await page.getByLabel('Project title').press('Enter');
+    await expect(page.getByTestId('dirty-indicator')).toBeVisible();
+
+    // Click Save and capture Blob JSON download
+    const downloadPromise = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toBe('fallback-bench.knifeline.json');
+
+    const savedFilePath = await download.path();
+    expect(savedFilePath).toBeTruthy();
+    const savedJson = JSON.parse(fs.readFileSync(savedFilePath!, 'utf8'));
+    expect(savedJson.schemaVersion).toBe(1);
+    expect(savedJson.name).toBe('Fallback Bench');
+    await expect(page.getByTestId('dirty-indicator')).toHaveCount(0);
+
+    // Mutate title to verify Open actually restores the uploaded JSON file
+    await page.getByTitle('Click to rename project').click();
+    await page.getByLabel('Project title').fill('Temporary Title');
+    await page.getByLabel('Project title').press('Enter');
+    await expect(page.getByTitle('Click to rename project')).toContainText(
+      'Temporary Title',
+    );
+
+    // Click Open -> fallback <input type="file"> triggers filechooser -> upload saved JSON
+    const fileChooserPromise = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: 'Open', exact: true }).click();
+    const fileChooser = await fileChooserPromise;
+    await fileChooser.setFiles({
+      name: 'fallback-bench.knifeline.json',
+      mimeType: 'application/json',
+      buffer: fs.readFileSync(savedFilePath!),
+    });
+
+    await expect(page.getByTitle('Click to rename project')).toContainText(
+      'Fallback Bench',
+    );
+    await expect(page.getByTestId('dirty-indicator')).toHaveCount(0);
+
+    await tracker.assertClean(page);
+  });
+});

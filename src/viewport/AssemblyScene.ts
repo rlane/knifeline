@@ -27,6 +27,12 @@ import type {
   Vec3,
 } from '../types';
 import { computeCameraPresetFrame } from './cameraPresets';
+import {
+  computeScreenDragPlaneNormal,
+  computeScreenPlaneTargetPosition,
+  getScreenDragPlaneLabel,
+  type ScreenDragPlaneLabel,
+} from './dragMath';
 
 export interface AssemblySceneState {
   instances: PartInstance[];
@@ -48,6 +54,11 @@ export interface VerticalDragReadout {
   worldY: number;
 }
 
+export interface ScreenDragReadout {
+  active: boolean;
+  planeLabel: ScreenDragPlaneLabel;
+}
+
 export interface FaceBadgePositions {
   faceA: { x: number; y: number } | null;
   faceB: { x: number; y: number } | null;
@@ -67,6 +78,7 @@ export interface AssemblySceneCallbacks {
     quaternion: [number, number, number, number],
   ) => void;
   onVerticalDragChange?: (readout: VerticalDragReadout) => void;
+  onScreenDragChange?: (readout: ScreenDragReadout) => void;
   onFaceBadgesChange?: (badges: FaceBadgePositions) => void;
 }
 
@@ -122,9 +134,11 @@ interface InstanceRenderEntry {
   edgeMaterial: THREE.LineBasicMaterial;
 }
 
+type DragMode = 'horizontal' | 'vertical' | 'screen';
+
 interface DragState {
   instanceId: string;
-  mode: 'horizontal' | 'vertical';
+  mode: DragMode;
   /** Grab anchor point on the active drag plane */
   p0: THREE.Vector3;
   /** Instance center position corresponding to p0 */
@@ -135,11 +149,19 @@ interface DragState {
   initialDragY: number;
   /** Active drag plane */
   plane: THREE.Plane;
-  /** Latest pointer client coordinates for seamless Shift re-anchoring */
+  /** Unit screen-plane normal when mode === 'screen' */
+  screenPlaneNormal: Vec3 | null;
+  /** Latest pointer client coordinates for seamless Shift/Ctrl re-anchoring */
   lastClientX: number;
   lastClientY: number;
   /** Ensures at most one undo snapshot is pushed per drag gesture */
   snapshotPushed: boolean;
+}
+
+function resolveDragMode(shiftKey: boolean, ctrlKey: boolean): DragMode {
+  if (shiftKey) return 'vertical';
+  if (ctrlKey) return 'screen';
+  return 'horizontal';
 }
 
 interface HoverFaceState {
@@ -507,6 +529,7 @@ export class AssemblyScene {
     // Bind our pointerdown BEFORE OrbitControls so left-drag on a part intercepts cleanly
     const dom = this.renderer.domElement;
     dom.addEventListener('pointerdown', this.handlePointerDown, { capture: true });
+    dom.addEventListener('contextmenu', this.handleContextMenu, { capture: true });
     window.addEventListener('pointermove', this.handlePointerMove);
     window.addEventListener('pointerup', this.handlePointerUp);
     window.addEventListener('pointercancel', this.handlePointerUp);
@@ -581,6 +604,10 @@ export class AssemblyScene {
     this.isSyncingFromStore = true;
     const prevExploded = this.state?.exploded ?? false;
     this.state = nextState;
+
+    if (this.dragState && nextState.activeTool !== 'move') {
+      this.endActiveDrag(false);
+    }
 
     const explodedToggled = prevExploded !== nextState.exploded;
     if (
@@ -954,6 +981,9 @@ export class AssemblyScene {
 
     const dom = this.renderer.domElement;
     dom.removeEventListener('pointerdown', this.handlePointerDown, {
+      capture: true,
+    });
+    dom.removeEventListener('contextmenu', this.handleContextMenu, {
       capture: true,
     });
     window.removeEventListener('pointermove', this.handlePointerMove);
@@ -2079,21 +2109,73 @@ export class AssemblyScene {
     return pt;
   }
 
-  private reanchorDragMode(nextMode: 'horizontal' | 'vertical'): void {
+  private buildScreenDragPlane(anchor: THREE.Vector3): {
+    plane: THREE.Plane;
+    normal: Vec3;
+  } {
+    this.activeCamera.updateMatrixWorld();
+    const camFwd = new THREE.Vector3();
+    this.activeCamera.getWorldDirection(camFwd);
+    const normal = computeScreenDragPlaneNormal({
+      x: camFwd.x,
+      y: camFwd.y,
+      z: camFwd.z,
+    });
+    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(
+      new THREE.Vector3(normal.x, normal.y, normal.z),
+      anchor,
+    );
+    return { plane, normal };
+  }
+
+  private intersectScreenPlane(
+    ray: THREE.Ray,
+    plane: THREE.Plane,
+  ): THREE.Vector3 | null {
+    const denom = plane.normal.dot(ray.direction);
+    if (Math.abs(denom) < 1e-4) {
+      return null;
+    }
+    const t = -(plane.normal.dot(ray.origin) + plane.constant) / denom;
+    if (!Number.isFinite(t) || t <= 0 || t > MAX_RAY_T) {
+      return null;
+    }
+    const pt = ray.origin.clone().addScaledVector(ray.direction, t);
+    if (
+      !Number.isFinite(pt.x) ||
+      !Number.isFinite(pt.y) ||
+      !Number.isFinite(pt.z)
+    ) {
+      return null;
+    }
+    return pt;
+  }
+
+  private reanchorDragMode(nextMode: DragMode): void {
     const drag = this.dragState;
     if (!drag || drag.mode === nextMode) return;
+
+    const prevMode = drag.mode;
 
     // Move grab point along with the part so the plane passes cleanly through the current part grab point
     const grabPoint = drag.p0.clone().add(drag.currentPos).sub(drag.P0);
     const ray = this.buildRayFromClient(drag.lastClientX, drag.lastClientY);
 
     let nextPlane: THREE.Plane;
+    let nextScreenNormal: Vec3 | null = null;
     let nextP0: THREE.Vector3 | null = null;
 
     if (nextMode === 'vertical') {
       nextPlane = this.buildVerticalDragPlane(grabPoint);
       if (ray) {
         nextP0 = this.intersectVerticalPlane(ray, nextPlane);
+      }
+    } else if (nextMode === 'screen') {
+      const built = this.buildScreenDragPlane(grabPoint);
+      nextPlane = built.plane;
+      nextScreenNormal = built.normal;
+      if (ray) {
+        nextP0 = this.intersectScreenPlane(ray, nextPlane);
       }
     } else {
       nextPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -grabPoint.y);
@@ -2104,6 +2186,7 @@ export class AssemblyScene {
 
     drag.mode = nextMode;
     drag.plane = nextPlane;
+    drag.screenPlaneNormal = nextScreenNormal;
     drag.p0.copy(nextP0 ?? grabPoint);
     drag.P0.copy(drag.currentPos);
 
@@ -2121,7 +2204,7 @@ export class AssemblyScene {
         deltaY: cleanZero(drag.currentPos.y - drag.initialDragY),
         worldY: cleanZero(drag.currentPos.y),
       });
-    } else {
+    } else if (prevMode === 'vertical') {
       this.hideDropLine();
       this.callbacks.onVerticalDragChange?.({
         active: false,
@@ -2129,7 +2212,55 @@ export class AssemblyScene {
         worldY: cleanZero(drag.currentPos.y),
       });
     }
+
+    if (nextMode === 'screen' && nextScreenNormal) {
+      this.callbacks.onScreenDragChange?.({
+        active: true,
+        planeLabel: getScreenDragPlaneLabel(nextScreenNormal),
+      });
+    } else if (prevMode === 'screen') {
+      this.callbacks.onScreenDragChange?.({
+        active: false,
+        planeLabel: '3D',
+      });
+    }
   }
+
+  private endActiveDrag(reapplyExplode: boolean): void {
+    if (!this.dragState) return;
+    const wasVertical = this.dragState.mode === 'vertical';
+    const wasScreen = this.dragState.mode === 'screen';
+    this.dragState = null;
+    this.orbitControls.enabled = true;
+    this.hideDropLine();
+    if (wasVertical) {
+      this.callbacks.onVerticalDragChange?.({
+        active: false,
+        deltaY: 0,
+        worldY: 0,
+      });
+    }
+    if (wasScreen) {
+      this.callbacks.onScreenDragChange?.({
+        active: false,
+        planeLabel: '3D',
+      });
+    }
+    if (reapplyExplode && this.state?.exploded) {
+      this.recomputeExplodeOffsets(this.state);
+      this.applyDisplayedMeshTransforms();
+    }
+  }
+
+  private handleContextMenu = (event: MouseEvent): void => {
+    if (this.disposed) return;
+    if (
+      this.dragState ||
+      (this.state?.activeTool === 'move' && event.ctrlKey)
+    ) {
+      event.preventDefault();
+    }
+  };
 
   private updateDropLine(pos: THREE.Vector3): void {
     const attr = this.dropLine.geometry.getAttribute(
@@ -2230,28 +2361,37 @@ export class AssemblyScene {
       return;
     }
 
-    // Move tool (`activeTool === 'move'`): direct XZ drag + Shift-drag vertical Y
+    // Move tool (`activeTool === 'move'`): direct XZ drag + Shift-drag vertical Y + Ctrl-drag screen plane
     if (hit) {
       const inst = this.state.instances.find((i) => i.id === hit.instanceId);
       if (!inst) return;
 
-      // Prevent OrbitControls from orbiting while dragging a part
+      // Prevent OrbitControls from orbiting/panning while dragging a part
       event.stopImmediatePropagation();
+      if (event.ctrlKey) {
+        event.preventDefault();
+      }
       this.orbitControls.enabled = false;
       this.callbacks.onSelectInstance(hit.instanceId);
 
-      const mode: 'horizontal' | 'vertical' = event.shiftKey
-        ? 'vertical'
-        : 'horizontal';
+      const mode = resolveDragMode(event.shiftKey, event.ctrlKey);
       const P0 = new THREE.Vector3(
         inst.position[0],
         inst.position[1],
         inst.position[2],
       );
-      const plane =
-        mode === 'vertical'
-          ? this.buildVerticalDragPlane(hit.point)
-          : new THREE.Plane(new THREE.Vector3(0, 1, 0), -hit.point.y);
+
+      let plane: THREE.Plane;
+      let screenPlaneNormal: Vec3 | null = null;
+      if (mode === 'vertical') {
+        plane = this.buildVerticalDragPlane(hit.point);
+      } else if (mode === 'screen') {
+        const built = this.buildScreenDragPlane(hit.point);
+        plane = built.plane;
+        screenPlaneNormal = built.normal;
+      } else {
+        plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -hit.point.y);
+      }
 
       this.dragState = {
         instanceId: hit.instanceId,
@@ -2261,6 +2401,7 @@ export class AssemblyScene {
         currentPos: P0.clone(),
         initialDragY: P0.y,
         plane,
+        screenPlaneNormal,
         lastClientX: event.clientX,
         lastClientY: event.clientY,
         snapshotPushed: false,
@@ -2275,6 +2416,11 @@ export class AssemblyScene {
           active: true,
           deltaY: 0,
           worldY: cleanZero(P0.y),
+        });
+      } else if (mode === 'screen' && screenPlaneNormal) {
+        this.callbacks.onScreenDragChange?.({
+          active: true,
+          planeLabel: getScreenDragPlaneLabel(screenPlaneNormal),
         });
       }
       return;
@@ -2292,10 +2438,8 @@ export class AssemblyScene {
       this.dragState.lastClientX = event.clientX;
       this.dragState.lastClientY = event.clientY;
 
-      // Sync Shift state in case Shift changed outside window focus
-      const wantMode: 'horizontal' | 'vertical' = event.shiftKey
-        ? 'vertical'
-        : 'horizontal';
+      // Sync Shift/Ctrl modifier state in case keys changed outside window focus
+      const wantMode = resolveDragMode(event.shiftKey, event.ctrlKey);
       if (wantMode !== this.dragState.mode) {
         this.reanchorDragMode(wantMode);
       }
@@ -2320,7 +2464,7 @@ export class AssemblyScene {
         nextX = snapValue(drag.P0.x + dx, snap);
         nextY = cleanZero(drag.P0.y);
         nextZ = snapValue(drag.P0.z + dz, snap);
-      } else {
+      } else if (drag.mode === 'vertical') {
         const pt = this.intersectVerticalPlane(ray, drag.plane);
         if (!pt) return;
 
@@ -2330,6 +2474,21 @@ export class AssemblyScene {
         nextX = cleanZero(drag.P0.x);
         nextY = snapValue(drag.P0.y + dy, snap);
         nextZ = cleanZero(drag.P0.z);
+      } else {
+        const pt = this.intersectScreenPlane(ray, drag.plane);
+        if (!pt || !drag.screenPlaneNormal) return;
+
+        const target = computeScreenPlaneTargetPosition(
+          { x: drag.P0.x, y: drag.P0.y, z: drag.P0.z },
+          { x: drag.p0.x, y: drag.p0.y, z: drag.p0.z },
+          { x: pt.x, y: pt.y, z: pt.z },
+          drag.screenPlaneNormal,
+          snap,
+          MAX_DRAG_DELTA,
+        );
+        nextX = target.x;
+        nextY = target.y;
+        nextZ = target.z;
       }
 
       if (
@@ -2459,21 +2618,7 @@ export class AssemblyScene {
     if (this.disposed) return;
 
     if (this.dragState) {
-      const wasVertical = this.dragState.mode === 'vertical';
-      this.dragState = null;
-      this.orbitControls.enabled = true;
-      this.hideDropLine();
-      if (wasVertical) {
-        this.callbacks.onVerticalDragChange?.({
-          active: false,
-          deltaY: 0,
-          worldY: 0,
-        });
-      }
-      if (this.state?.exploded) {
-        this.recomputeExplodeOffsets(this.state);
-        this.applyDisplayedMeshTransforms();
-      }
+      this.endActiveDrag(true);
     }
 
     if (this.idlePartPointerDown) {
@@ -2498,15 +2643,22 @@ export class AssemblyScene {
 
   private handleKeyDown = (event: KeyboardEvent): void => {
     if (this.disposed || !this.dragState) return;
-    if (event.key === 'Shift') {
-      this.reanchorDragMode('vertical');
+    if (event.key === 'Shift' || event.key === 'Control') {
+      const wantMode = resolveDragMode(
+        event.shiftKey || event.key === 'Shift',
+        event.ctrlKey || event.key === 'Control',
+      );
+      this.reanchorDragMode(wantMode);
     }
   };
 
   private handleKeyUp = (event: KeyboardEvent): void => {
     if (this.disposed || !this.dragState) return;
-    if (event.key === 'Shift') {
-      this.reanchorDragMode('horizontal');
+    if (event.key === 'Shift' || event.key === 'Control') {
+      const shiftHeld = event.key === 'Shift' ? false : event.shiftKey;
+      const ctrlHeld = event.key === 'Control' ? false : event.ctrlKey;
+      const wantMode = resolveDragMode(shiftHeld, ctrlHeld);
+      this.reanchorDragMode(wantMode);
     }
   };
 

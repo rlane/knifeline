@@ -13,6 +13,7 @@ import type {
 import {
   AssemblyScene,
   type FaceBadgePositions,
+  type ScreenDragReadout,
   type VerticalDragReadout,
 } from '../viewport/AssemblyScene';
 
@@ -425,6 +426,10 @@ export function AssemblyView() {
     deltaY: 0,
     worldY: 0,
   });
+  const [screenDrag, setScreenDrag] = useState<ScreenDragReadout>({
+    active: false,
+    planeLabel: '3D',
+  });
   const [faceBadges, setFaceBadges] = useState<FaceBadgePositions>({
     faceA: null,
     faceB: null,
@@ -515,6 +520,9 @@ export function AssemblyView() {
       },
       onVerticalDragChange: (readout) => {
         setVerticalDrag(readout);
+      },
+      onScreenDragChange: (readout) => {
+        setScreenDrag(readout);
       },
       onFaceBadgesChange: (badges) => {
         setFaceBadges(badges);
@@ -1020,8 +1028,8 @@ export function AssemblyView() {
           </div>
         )}
 
-        {/* Top-Left Contextual Active-Tool Hint + Live ΔY Badge (hidden when idle) */}
-        {(activeTool !== null || verticalDrag.active) && (
+        {/* Top-Left Contextual Active-Tool Hint + Live Drag Badges (hidden when idle) */}
+        {(activeTool !== null || verticalDrag.active || screenDrag.active) && (
           <div className="pointer-events-none absolute top-3 left-3 z-10 flex flex-col items-start gap-1.5">
             {activeTool !== null && (
               <div
@@ -1029,7 +1037,7 @@ export function AssemblyView() {
                 className="rounded-md border border-[#2E3440]/70 bg-[#14171C]/80 px-2.5 py-1 text-[11px] text-[#9AA2B1] backdrop-blur-sm"
               >
                 {activeTool === 'move'
-                  ? 'Move: Drag XZ · Shift+Drag Vertical (Y) · Esc/Space to cancel'
+                  ? 'Move: Drag XZ · Shift+Drag Vertical (Y) · Ctrl+Drag Screen Plane · Esc/Space to cancel'
                   : activeTool === 'rotate'
                     ? 'Rotate: Drag gizmo rings · Esc/Space to cancel'
                     : activeTool === 'measure'
@@ -1049,6 +1057,17 @@ export function AssemblyView() {
                 </span>
                 <span className="text-[#9AA2B1]">
                   (Y = {formatInches(verticalDrag.worldY, 16)})
+                </span>
+              </div>
+            )}
+            {screenDrag.active && (
+              <div
+                data-testid="screen-plane-badge"
+                className="flex items-center gap-2 rounded-md border border-[#38BDF8]/60 bg-[#20242B]/95 px-2.5 py-1 font-mono text-xs text-[#E6E8EC] shadow-lg backdrop-blur-sm"
+              >
+                <span className="inline-block h-2 w-2 rounded-full bg-[#38BDF8]" />
+                <span className="font-semibold text-[#38BDF8]">
+                  Screen Plane ({screenDrag.planeLabel})
                 </span>
               </div>
             )}

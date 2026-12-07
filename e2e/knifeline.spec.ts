@@ -1802,4 +1802,212 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
 
     await tracker.assertClean(page);
   });
+
+  test('Journey 9: Move (G) Ctrl+Drag Camera Screen-Plane Movement (Front, Right, Top & Oblique)', async ({
+    page,
+  }) => {
+    const tracker = await attachErrorTrackers(page);
+    await page.goto('/');
+
+    // Switch to Assembly tab and wait for WebGL helper
+    await page.getByRole('button', { name: 'Assembly', exact: true }).click();
+    await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineAssemblyTest));
+    const assemblyCanvas = page.locator('[data-testid="assembly-viewport"] canvas');
+    await assertCanvasHasRenderedPixels(page, assemblyCanvas);
+
+    // Activate Move (G) and verify updated contextual hint pill
+    await page.getByTestId('tool-move').click();
+    await expect(page.getByTestId('tool-move')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('assembly-tool-hint')).toHaveText(
+      'Move: Drag XZ · Shift+Drag Vertical (Y) · Ctrl+Drag Screen Plane · Esc/Space to cancel',
+    );
+
+    const pickFaceScreenPoint = async (
+      instanceId: string,
+      prefer: 'top' | 'front' | 'right',
+    ) => {
+      const pt = await page.evaluate(
+        ({ id, pref }) => {
+          const helper = window.__knifelineAssemblyTest!;
+          const faces = helper.listFaces(id);
+          let best = faces[0];
+          let bestScore = -Infinity;
+          for (const f of faces) {
+            const score =
+              pref === 'top'
+                ? f.normal.y
+                : pref === 'front'
+                  ? f.normal.z
+                  : f.normal.x;
+            if (score > bestScore) {
+              bestScore = score;
+              best = f;
+            }
+          }
+          return best ? helper.projectFaceToScreen(id, best.id) : null;
+        },
+        { id: instanceId, pref: prefer },
+      );
+      expect(pt).not.toBeNull();
+      return pt!;
+    };
+
+    const getPos = async (instanceId: string) => {
+      const pos = await page.evaluate(
+        (id) => window.__knifelineAssemblyTest!.getDisplayedPosition(id),
+        instanceId,
+      );
+      expect(pos).not.toBeNull();
+      return pos!;
+    };
+
+    const expectOnGrid = (val: number, step = 0.125) => {
+      const snapped = Math.round(val / step) * step;
+      expect(Math.abs(val - snapped)).toBeLessThan(1e-5);
+    };
+
+    const screenBadge = page.getByTestId('screen-plane-badge');
+    const targetId = 'sawhorse-top-beam-1';
+
+    // 1. Front view (Perspective): Ctrl+Drag moves X & Y only (ΔZ === 0)
+    await page.getByTestId('camera-view-front').click();
+    const frontBefore = await getPos(targetId);
+    const frontCamBefore = await page.evaluate(() =>
+      window.__knifelineAssemblyTest!.getCameraDirection(),
+    );
+    const frontStart = await pickFaceScreenPoint(targetId, 'front');
+
+    await page.keyboard.down('Control');
+    await page.mouse.move(frontStart.x, frontStart.y);
+    await page.mouse.down();
+    await expect(screenBadge).toBeVisible();
+    await expect(screenBadge).toHaveText('Screen Plane (XY)');
+    await page.mouse.move(frontStart.x + 85, frontStart.y - 70, { steps: 6 });
+    await page.mouse.up();
+    await page.keyboard.up('Control');
+    await expect(screenBadge).toHaveCount(0);
+
+    const frontAfter = await getPos(targetId);
+    const frontCamAfter = await page.evaluate(() =>
+      window.__knifelineAssemblyTest!.getCameraDirection(),
+    );
+    expect(Math.abs(frontAfter.x - frontBefore.x)).toBeGreaterThan(1);
+    expect(Math.abs(frontAfter.y - frontBefore.y)).toBeGreaterThan(1);
+    expect(frontAfter.z).toBe(frontBefore.z);
+    expectOnGrid(frontAfter.x);
+    expectOnGrid(frontAfter.y);
+    // OrbitControls did not hijack Ctrl+LeftDrag
+    expect(frontCamAfter.z).toBeCloseTo(frontCamBefore.z, 4);
+
+    // 2. Right view (Orthographic): Ctrl+Drag moves Y & Z only (ΔX === 0)
+    await page.getByTestId('projection-ortho').click();
+    await page.getByTestId('camera-view-right').click();
+    const rightBefore = await getPos(targetId);
+    const rightStart = await pickFaceScreenPoint(targetId, 'right');
+
+    await page.keyboard.down('Control');
+    await page.mouse.move(rightStart.x, rightStart.y);
+    await page.mouse.down();
+    await expect(screenBadge).toBeVisible();
+    await expect(screenBadge).toHaveText('Screen Plane (YZ)');
+    await page.mouse.move(rightStart.x + 75, rightStart.y - 65, { steps: 6 });
+    await page.mouse.up();
+    await page.keyboard.up('Control');
+    await expect(screenBadge).toHaveCount(0);
+
+    const rightAfter = await getPos(targetId);
+    expect(rightAfter.x).toBe(rightBefore.x);
+    expect(Math.abs(rightAfter.y - rightBefore.y)).toBeGreaterThan(1);
+    expect(Math.abs(rightAfter.z - rightBefore.z)).toBeGreaterThan(1);
+    expectOnGrid(rightAfter.y);
+    expectOnGrid(rightAfter.z);
+
+    // 3. Top view (includes +1e-3 Z gimbal offset): Ctrl+Drag moves X & Z only (ΔY === 0)
+    await page.getByTestId('camera-view-top').click();
+    const topBefore = await getPos(targetId);
+    const topStart = await pickFaceScreenPoint(targetId, 'top');
+
+    await page.keyboard.down('Control');
+    await page.mouse.move(topStart.x, topStart.y);
+    await page.mouse.down();
+    await expect(screenBadge).toBeVisible();
+    await expect(screenBadge).toHaveText('Screen Plane (XZ)');
+    await page.mouse.move(topStart.x - 80, topStart.y + 65, { steps: 6 });
+    await page.mouse.up();
+    await page.keyboard.up('Control');
+    await expect(screenBadge).toHaveCount(0);
+
+    const topAfter = await getPos(targetId);
+    expect(Math.abs(topAfter.x - topBefore.x)).toBeGreaterThan(1);
+    expect(topAfter.y).toBe(topBefore.y);
+    expect(Math.abs(topAfter.z - topBefore.z)).toBeGreaterThan(1);
+    expectOnGrid(topAfter.x);
+    expectOnGrid(topAfter.z);
+
+    // 4. Oblique isometric view (Perspective + Grid Snap): Ctrl+Drag updates all 3 axes parallel to screen
+    await page.getByTestId('projection-persp').click();
+    await page.getByRole('button', { name: 'Reset View (Home)' }).click();
+    const isoBefore = await getPos(targetId);
+    const isoCamDir = await page.evaluate(() =>
+      window.__knifelineAssemblyTest!.getCameraDirection(),
+    );
+    const isoStart = await pickFaceScreenPoint(targetId, 'top');
+
+    await page.keyboard.down('Control');
+    await page.mouse.move(isoStart.x, isoStart.y);
+    await page.mouse.down();
+    await expect(screenBadge).toBeVisible();
+    await expect(screenBadge).toHaveText('Screen Plane (3D)');
+    await page.mouse.move(isoStart.x + 80, isoStart.y - 85, { steps: 6 });
+    await page.mouse.up();
+    await page.keyboard.up('Control');
+    await expect(screenBadge).toHaveCount(0);
+
+    const isoAfter = await getPos(targetId);
+    const dx = isoAfter.x - isoBefore.x;
+    const dy = isoAfter.y - isoBefore.y;
+    const dz = isoAfter.z - isoBefore.z;
+    expect(Math.abs(dx)).toBeGreaterThan(0.5);
+    expect(Math.abs(dy)).toBeGreaterThan(0.5);
+    expect(Math.abs(dz)).toBeGreaterThan(0.5);
+    expectOnGrid(isoAfter.x);
+    expectOnGrid(isoAfter.y);
+    expectOnGrid(isoAfter.z);
+
+    // Displacement lies parallel to the oblique screen plane (perpendicular to camera direction within grid quantization)
+    const alongCam = Math.abs(
+      dx * isoCamDir.x + dy * isoCamDir.y + dz * isoCamDir.z,
+    );
+    expect(alongCam).toBeLessThan(0.25);
+
+    // 5. Mid-drag modifier toggling: XZ -> Ctrl (Screen Plane) -> Shift (Vertical ΔY) -> XZ
+    const midStart = await pickFaceScreenPoint(targetId, 'top');
+    await page.mouse.move(midStart.x, midStart.y);
+    await page.mouse.down();
+    await page.mouse.move(midStart.x + 25, midStart.y, { steps: 3 });
+    await expect(screenBadge).toHaveCount(0);
+    await expect(page.getByTestId('delta-y-badge')).toHaveCount(0);
+
+    await page.keyboard.down('Control');
+    await expect(screenBadge).toBeVisible();
+    await page.mouse.move(midStart.x + 45, midStart.y - 25, { steps: 3 });
+
+    // Shift takes precedence over Ctrl
+    await page.keyboard.down('Shift');
+    await expect(screenBadge).toHaveCount(0);
+    await expect(page.getByTestId('delta-y-badge')).toBeVisible();
+    await page.mouse.move(midStart.x + 45, midStart.y - 55, { steps: 3 });
+
+    // Releasing Shift while Ctrl is still held returns smoothly to Screen Plane
+    await page.keyboard.up('Shift');
+    await expect(page.getByTestId('delta-y-badge')).toHaveCount(0);
+    await expect(screenBadge).toBeVisible();
+
+    await page.keyboard.up('Control');
+    await expect(screenBadge).toHaveCount(0);
+    await page.mouse.up();
+
+    await tracker.assertClean(page);
+  });
 });

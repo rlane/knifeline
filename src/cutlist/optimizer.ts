@@ -1,13 +1,16 @@
 /**
  * Strictly 1D Kerf-Aware Cut-List Optimizer for Knifeline CAD.
  *
- * Implements Section 6 of docs/design-doc.md:
+ * Implements Section 6 of docs/design-doc.md with Stock-Unit Grouping:
  * - Demand aggregation from instantiated Assembly parts only
+ * - All pieces produced by a single `stock` command stay together as one indivisible
+ *   Stock Unit in exact stock-local X order, preserving shared cuts & relative spacing
+ *   while compacting omitted intermediate pieces down to projected kerf
  * - End-cut extraction with shop-readable formatting
  * - Strictly 1D grouping by (stockProfile.label, rippedWidthBucket)
  * - Conservative projected X-kerf: k_x(alpha, beta) = k / (cos alpha * cos beta)
- * - 8' (96") default board policy with [10', 12', 14', 16'] stepping for > 96" parts
- *   and Math.ceil(cutLength) custom-length fallback for > 192" parts
+ * - 8' (96") default board policy with [10', 12', 14', 16'] stepping for > 96" units
+ *   and Math.ceil(unitLength) custom-length fallback for > 192" units
  * - Pruned Branch-and-Bound (n <= 14, 50,000-node / 10 ms budget) + BFD + 2-opt fallback
  */
 
@@ -544,6 +547,13 @@ function formatEndCutsSummary(
   return `${base} (${extras.join(', ')})`;
 }
 
+function sameEndCutSpec(a: EndCutSpec, b: EndCutSpec): boolean {
+  return (
+    Math.abs(a.miterDeg - b.miterDeg) < ANGLE_ZERO_EPS &&
+    Math.abs(a.bevelDeg - b.bevelDeg) < ANGLE_ZERO_EPS
+  );
+}
+
 interface DemandItem {
   partId: string;
   instanceId: string;
@@ -558,17 +568,57 @@ interface DemandItem {
   bevelLines?: BevelLine2D[];
 }
 
+interface PartDemand {
+  part: ConvexPart;
+  cutLength: number;
+  stockMinX: number;
+  stockMaxX: number;
+  stockMinZ: number;
+  stockMaxZ: number;
+  leftEnd: EndCutSpec;
+  rightEnd: EndCutSpec;
+  secondaryTrims: SecondaryTrimSpec[];
+  ripBevelDeg?: number;
+  leftKx: number;
+  rightKx: number;
+  outline?: OutlinePoint2D[];
+  bevelLines?: BevelLine2D[];
+  instanceIds: string[];
+}
+
+interface StockUnitPiece {
+  demand: DemandItem;
+  offsetInUnit: number;
+  endInUnit: number;
+  preservesStockOffsetFromPrev: boolean;
+}
+
+interface StockUnit {
+  pieces: StockUnitPiece[];
+  length: number;
+  leftEnd: EndCutSpec;
+  rightEnd: EndCutSpec;
+  leftKx: number;
+  rightKx: number;
+  sortKey: string;
+}
+
+interface PlacedSegmentMeta {
+  item: DemandItem;
+  preservesStockOffsetFromPrev: boolean;
+}
+
 interface DemandGroup {
   groupKey: string;
   stockProfile: StockProfile;
   rippedWidth?: number;
   rippedNote?: string;
   headerLabel: string;
-  items: DemandItem[];
+  partDemands: Map<string, PartDemand>;
 }
 
 interface SolverItem {
-  demand: DemandItem;
+  unit: StockUnit;
   length: number;
   leftKx: number;
   rightKx: number;
@@ -1294,15 +1344,15 @@ function solveBranchAndBound(items: SolverItem[], baseKerf: number): PackSolutio
 function buildBoardCutSteps(
   group: DemandGroup,
   segments: BoardCutSegment[],
-  items: DemandItem[],
+  placedPieces: PlacedSegmentMeta[],
   boardLength: number,
 ): BoardCutStep[] {
   const steps: BoardCutStep[] = [];
 
   if (group.rippedWidth !== undefined) {
     let ripBevelDeg: number | undefined;
-    for (let i = 0; i < items.length; i++) {
-      const b = items[i].ripBevelDeg;
+    for (let i = 0; i < placedPieces.length; i++) {
+      const b = placedPieces[i].item.ripBevelDeg;
       if (b !== undefined && Math.abs(b) >= ANGLE_ZERO_EPS) {
         ripBevelDeg = b;
         break;
@@ -1318,7 +1368,8 @@ function buildBoardCutSteps(
 
   for (let i = 0; i < segments.length; i++) {
     const seg = segments[i];
-    const item = items[i];
+    const meta = placedPieces[i];
+    const item = meta.item;
     const prevSeg = i > 0 ? segments[i - 1] : null;
     const segSteps: BoardCutStep[] = [];
 
@@ -1347,19 +1398,28 @@ function buildBoardCutSteps(
         }
       }
 
+      // When adjacent segments inside the same contiguous stock unit share a cut plane,
+      // the previous segment's right crosscut already created this segment's primary left face.
+      const sharesPrimaryLeftCut =
+        meta.preservesStockOffsetFromPrev &&
+        prevSeg !== null &&
+        sameEndCutSpec(prevSeg.rightEnd, seg.leftEnd);
+
       // Step A: Left end (primary angled cut, square-off after prior angled piece, and non-negative left trims)
-      if (!seg.leftEnd.isSquare) {
-        segSteps.push({
-          kind: 'trim',
-          description: `Trim left end at ${formatInchesFraction(seg.start)} (${seg.leftEnd.label})`,
-          partId: seg.partId,
-        });
-      } else if (seg.start > 1e-4 && prevSeg !== null && !prevSeg.rightEnd.isSquare) {
-        segSteps.push({
-          kind: 'square',
-          description: `Square left end at ${formatInchesFraction(seg.start)}`,
-          partId: seg.partId,
-        });
+      if (!sharesPrimaryLeftCut) {
+        if (!seg.leftEnd.isSquare) {
+          segSteps.push({
+            kind: 'trim',
+            description: `Trim left end at ${formatInchesFraction(seg.start)} (${seg.leftEnd.label})`,
+            partId: seg.partId,
+          });
+        } else if (seg.start > 1e-4 && prevSeg !== null && !prevSeg.rightEnd.isSquare) {
+          segSteps.push({
+            kind: 'square',
+            description: `Square left end at ${formatInchesFraction(seg.start)}`,
+            partId: seg.partId,
+          });
+        }
       }
 
       for (let t = 0; t < preLeftTrims.length; t++) {
@@ -1403,51 +1463,65 @@ function buildBoardCutSteps(
 function buildBoardCutPlan(
   boardIndex: number,
   group: DemandGroup,
-  items: DemandItem[],
+  units: StockUnit[],
   boardLength: number,
   isCustomLength: boolean,
 ): BoardCutPlan {
   const segments: BoardCutSegment[] = [];
-  let cursor = 0;
+  const placedPieces: PlacedSegmentMeta[] = [];
+  let unitCursor = 0;
   let partLengthSum = 0;
 
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i];
-    const start = round5(cursor);
-    const end = round5(cursor + item.cutLength);
-    partLengthSum += item.cutLength;
+  for (let u = 0; u < units.length; u++) {
+    const unit = units[u];
+    const unitStart = unitCursor;
+    const isLastUnit = u === units.length - 1;
+    const interUnitKerf = !isLastUnit ? Math.max(unit.rightKx, units[u + 1].leftKx) : 0;
+    const rawRemaining = isLastUnit ? boardLength - (unitStart + unit.length) : 0;
+    const trailingKerf =
+      isLastUnit && rawRemaining > FIT_EPSILON ? Math.min(unit.rightKx, rawRemaining) : 0;
 
-    let kerfAfter = 0;
-    if (i < items.length - 1) {
-      kerfAfter = Math.max(item.rightKx, items[i + 1].leftKx);
-    } else {
-      const rawRemaining = boardLength - (cursor + item.cutLength);
-      if (rawRemaining > FIT_EPSILON) {
-        kerfAfter = Math.min(item.rightKx, rawRemaining);
+    for (let p = 0; p < unit.pieces.length; p++) {
+      const piece = unit.pieces[p];
+      const item = piece.demand;
+      const start = round5(unitStart + piece.offsetInUnit);
+      const end = round5(start + item.cutLength);
+      partLengthSum += item.cutLength;
+
+      let kerfAfter = 0;
+      if (p < unit.pieces.length - 1) {
+        const nextStart = round5(unitStart + unit.pieces[p + 1].offsetInUnit);
+        kerfAfter = Math.max(0, round5(nextStart - end));
+      } else if (!isLastUnit) {
+        kerfAfter = end >= unitStart + unit.length - 1e-4 ? interUnitKerf : 0;
       } else {
-        kerfAfter = 0;
+        kerfAfter = end >= unitStart + unit.length - 1e-4 ? trailingKerf : 0;
       }
+
+      segments.push({
+        partId: item.partId,
+        instanceId: item.instanceId,
+        start,
+        end,
+        cutLength: item.cutLength,
+        kerfAfter: round5(kerfAfter),
+        leftEnd: item.leftEnd,
+        rightEnd: item.rightEnd,
+        ...(item.outline ? { outline: item.outline } : {}),
+        ...(item.bevelLines && item.bevelLines.length > 0 ? { bevelLines: item.bevelLines } : {}),
+      });
+      placedPieces.push({
+        item,
+        preservesStockOffsetFromPrev: piece.preservesStockOffsetFromPrev,
+      });
     }
 
-    segments.push({
-      partId: item.partId,
-      instanceId: item.instanceId,
-      start,
-      end,
-      cutLength: item.cutLength,
-      kerfAfter: round5(kerfAfter),
-      leftEnd: item.leftEnd,
-      rightEnd: item.rightEnd,
-      ...(item.outline ? { outline: item.outline } : {}),
-      ...(item.bevelLines && item.bevelLines.length > 0 ? { bevelLines: item.bevelLines } : {}),
-    });
-
-    cursor += item.cutLength + kerfAfter;
+    unitCursor += unit.length + (isLastUnit ? trailingKerf : interUnitKerf);
   }
 
-  const steps = buildBoardCutSteps(group, segments, items, boardLength);
+  const steps = buildBoardCutSteps(group, segments, placedPieces, boardLength);
 
-  const usedLength = Math.min(boardLength, round5(cursor));
+  const usedLength = Math.min(boardLength, round5(unitCursor));
   const offcutLength = Math.max(0, round5(boardLength - usedLength));
   const yieldPercent =
     boardLength > 0 ? Math.min(100, Math.max(0, (partLengthSum / boardLength) * 100)) : 0;
@@ -1466,6 +1540,161 @@ function buildBoardCutPlan(
     offcutLength,
     yieldPercent,
   };
+}
+
+/**
+ * Partition a demand group's parts into indivisible Stock Units grouped by `stockIndex`
+ * (falling back to one unit group per `partId` when `stockIndex === undefined`).
+ *
+ * Within each stock bucket, parts stay in exact stock-local X order. Contiguous slices
+ * preserve exact relative DSL offsets (including diagonally nested shared miter/bevel cuts),
+ * while gaps left by omitted or un-instantiated intermediate pieces are compacted to
+ * projected kerf so no unused air is wasted.
+ */
+function buildStockUnitsForGroup(group: DemandGroup): StockUnit[] {
+  const buckets: PartDemand[][] = [];
+  const byStockIndex = new Map<number, PartDemand[]>();
+
+  for (const pd of group.partDemands.values()) {
+    if (pd.part.stockIndex === undefined) {
+      buckets.push([pd]);
+    } else {
+      let arr = byStockIndex.get(pd.part.stockIndex);
+      if (!arr) {
+        arr = [];
+        byStockIndex.set(pd.part.stockIndex, arr);
+      }
+      arr.push(pd);
+    }
+  }
+
+  const sortedStockIndices = Array.from(byStockIndex.keys()).sort((a, b) => a - b);
+  for (let s = 0; s < sortedStockIndices.length; s++) {
+    const stockParts = byStockIndex.get(sortedStockIndices[s])!;
+    if (group.rippedWidth === undefined || stockParts.length <= 1) {
+      buckets.push(stockParts);
+      continue;
+    }
+
+    // For ripped groups, cluster parts from the same stock by overlapping Z-lane
+    // so crosscuts from one ripped strip stay together while side-by-side rip strips stay 1D-separate.
+    const byZ = stockParts
+      .slice()
+      .sort((a, b) => a.stockMinZ - b.stockMinZ || a.stockMinX - b.stockMinX);
+    let cluster: PartDemand[] = [byZ[0]];
+    let clusterMaxZ = byZ[0].stockMaxZ;
+    for (let i = 1; i < byZ.length; i++) {
+      const pd = byZ[i];
+      if (pd.stockMinZ < clusterMaxZ - RIP_TOLERANCE) {
+        cluster.push(pd);
+        if (pd.stockMaxZ > clusterMaxZ) {
+          clusterMaxZ = pd.stockMaxZ;
+        }
+      } else {
+        buckets.push(cluster);
+        cluster = [pd];
+        clusterMaxZ = pd.stockMaxZ;
+      }
+    }
+    buckets.push(cluster);
+  }
+
+  const units: StockUnit[] = [];
+
+  for (let b = 0; b < buckets.length; b++) {
+    const bucket = buckets[b].slice().sort((a, c) => {
+      if (Math.abs(a.stockMinX - c.stockMinX) > 1e-5) return a.stockMinX - c.stockMinX;
+      if (Math.abs(a.stockMaxX - c.stockMaxX) > 1e-5) return a.stockMaxX - c.stockMaxX;
+      return a.part.id.localeCompare(c.part.id);
+    });
+
+    let maxCount = 0;
+    for (let i = 0; i < bucket.length; i++) {
+      if (bucket[i].instanceIds.length > maxCount) {
+        maxCount = bucket[i].instanceIds.length;
+      }
+    }
+
+    for (let u = 0; u < maxCount; u++) {
+      const activeParts: PartDemand[] = [];
+      for (let i = 0; i < bucket.length; i++) {
+        if (bucket[i].instanceIds.length > u) {
+          activeParts.push(bucket[i]);
+        }
+      }
+      if (activeParts.length === 0) continue;
+
+      const pieces: StockUnitPiece[] = [];
+      let chainAnchorOffset = 0;
+      let chainAnchorStockMinX = activeParts[0].stockMinX;
+      let prevEnd = 0;
+      let prevPd: PartDemand | null = null;
+      let unitMaxEnd = 0;
+      let rightmostPd = activeParts[0];
+
+      for (let i = 0; i < activeParts.length; i++) {
+        const pd = activeParts[i];
+        let offsetInUnit = 0;
+        let preservesStockOffsetFromPrev = false;
+
+        if (i > 0 && prevPd !== null) {
+          const stockGap = pd.stockMinX - prevPd.stockMaxX;
+          const interKerf = Math.max(prevPd.rightKx, pd.leftKx);
+          if (stockGap <= interKerf + 1e-3) {
+            preservesStockOffsetFromPrev = true;
+            offsetInUnit = round5(
+              Math.max(0, chainAnchorOffset + (pd.stockMinX - chainAnchorStockMinX)),
+            );
+          } else {
+            preservesStockOffsetFromPrev = false;
+            offsetInUnit = round5(prevEnd + interKerf);
+            chainAnchorOffset = offsetInUnit;
+            chainAnchorStockMinX = pd.stockMinX;
+          }
+        }
+
+        const endInUnit = round5(offsetInUnit + pd.cutLength);
+        if (endInUnit >= unitMaxEnd - 1e-5) {
+          unitMaxEnd = Math.max(unitMaxEnd, endInUnit);
+          rightmostPd = pd;
+        }
+
+        pieces.push({
+          demand: {
+            partId: pd.part.id,
+            instanceId: pd.instanceIds[u],
+            cutLength: pd.cutLength,
+            leftEnd: pd.leftEnd,
+            rightEnd: pd.rightEnd,
+            secondaryTrims: pd.secondaryTrims,
+            ...(pd.ripBevelDeg !== undefined ? { ripBevelDeg: pd.ripBevelDeg } : {}),
+            leftKx: pd.leftKx,
+            rightKx: pd.rightKx,
+            outline: pd.outline,
+            bevelLines: pd.bevelLines,
+          },
+          offsetInUnit,
+          endInUnit,
+          preservesStockOffsetFromPrev,
+        });
+
+        prevEnd = endInUnit;
+        prevPd = pd;
+      }
+
+      units.push({
+        pieces,
+        length: round5(unitMaxEnd),
+        leftEnd: activeParts[0].leftEnd,
+        rightEnd: rightmostPd.rightEnd,
+        leftKx: activeParts[0].leftKx,
+        rightKx: rightmostPd.rightKx,
+        sortKey: `${activeParts.map((p) => p.part.id).join('+')}#${u}`,
+      });
+    }
+  }
+
+  return units;
 }
 
 function getRipCutBevelDeg(part: ConvexPart): number | undefined {
@@ -1581,27 +1810,48 @@ export function optimizeCutList(
         rippedWidth,
         rippedNote,
         headerLabel,
-        items: [],
+        partDemands: new Map<string, PartDemand>(),
       };
       groupsMap.set(groupKey, group);
     }
 
-    const leftKx = computeProjectedKerf(safeKerf, endCuts.leftEnd);
-    const rightKx = computeProjectedKerf(safeKerf, endCuts.rightEnd);
+    let partDemand = group.partDemands.get(part.id);
+    if (!partDemand) {
+      const leftKx = computeProjectedKerf(safeKerf, endCuts.leftEnd);
+      const rightKx = computeProjectedKerf(safeKerf, endCuts.rightEnd);
+      const stockCenterX = part.previewTransform?.stockCenter?.x;
+      const stockMinX =
+        typeof stockCenterX === 'number' && Number.isFinite(stockCenterX)
+          ? stockCenterX - part.dimensions.length / 2
+          : 0;
+      const stockMaxX = stockMinX + part.dimensions.length;
+      const stockCenterZ = part.previewTransform?.stockCenter?.z;
+      const stockMinZ =
+        typeof stockCenterZ === 'number' && Number.isFinite(stockCenterZ)
+          ? stockCenterZ - part.dimensions.width / 2
+          : 0;
+      const stockMaxZ = stockMinZ + part.dimensions.width;
 
-    group.items.push({
-      partId: part.id,
-      instanceId: inst.id,
-      cutLength,
-      leftEnd: endCuts.leftEnd,
-      rightEnd: endCuts.rightEnd,
-      secondaryTrims: endCuts.secondaryTrims,
-      ...(ripBevelDeg !== undefined ? { ripBevelDeg } : {}),
-      leftKx,
-      rightKx,
-      outline: shape.outline,
-      bevelLines: shape.bevelLines,
-    });
+      partDemand = {
+        part,
+        cutLength,
+        stockMinX,
+        stockMaxX,
+        stockMinZ,
+        stockMaxZ,
+        leftEnd: endCuts.leftEnd,
+        rightEnd: endCuts.rightEnd,
+        secondaryTrims: endCuts.secondaryTrims,
+        ...(ripBevelDeg !== undefined ? { ripBevelDeg } : {}),
+        leftKx,
+        rightKx,
+        outline: shape.outline,
+        bevelLines: shape.bevelLines,
+        instanceIds: [],
+      };
+      group.partDemands.set(part.id, partDemand);
+    }
+    partDemand.instanceIds.push(inst.id);
 
     const existingRow = scheduleMap.get(part.id);
     if (existingRow) {
@@ -1641,32 +1891,33 @@ export function optimizeCutList(
 
   for (let g = 0; g < sortedGroups.length; g++) {
     const group = sortedGroups[g];
+    const stockUnits = buildStockUnitsForGroup(group);
     const standardItems: SolverItem[] = [];
-    const customItems: DemandItem[] = [];
+    const customUnits: StockUnit[] = [];
 
-    for (let i = 0; i < group.items.length; i++) {
-      const d = group.items[i];
-      if (d.cutLength > MAX_STANDARD_BOARD_LENGTH + FIT_EPSILON) {
-        customItems.push(d);
+    for (let i = 0; i < stockUnits.length; i++) {
+      const unit = stockUnits[i];
+      if (unit.length > MAX_STANDARD_BOARD_LENGTH + FIT_EPSILON) {
+        customUnits.push(unit);
       } else {
-        const isOversized = d.cutLength > DEFAULT_BOARD_LENGTH + FIT_EPSILON;
+        const isOversized = unit.length > DEFAULT_BOARD_LENGTH + FIT_EPSILON;
         standardItems.push({
-          demand: d,
-          length: d.cutLength,
-          leftKx: d.leftKx,
-          rightKx: d.rightKx,
+          unit,
+          length: unit.length,
+          leftKx: unit.leftKx,
+          rightKx: unit.rightKx,
           isOversized,
-          signature: `${d.cutLength.toFixed(5)}|${d.leftKx.toFixed(5)}|${d.rightKx.toFixed(5)}|${isOversized ? 1 : 0}`,
+          signature: `${unit.length.toFixed(5)}|${unit.leftKx.toFixed(5)}|${unit.rightKx.toFixed(5)}|${isOversized ? 1 : 0}`,
         });
       }
     }
 
-    // Sort descending by length, then max kerf descending, then partId
+    // Sort descending by unit length, then max kerf descending, then deterministic sortKey
     standardItems.sort((a, b) => {
       if (b.length !== a.length) return b.length - a.length;
       const maxKerfDiff = Math.max(b.leftKx, b.rightKx) - Math.max(a.leftKx, a.rightKx);
       if (Math.abs(maxKerfDiff) > 1e-9) return maxKerfDiff;
-      return a.demand.partId.localeCompare(b.demand.partId);
+      return a.unit.sortKey.localeCompare(b.unit.sortKey);
     });
 
     if (standardItems.length > 0) {
@@ -1686,7 +1937,7 @@ export function optimizeCutList(
           buildBoardCutPlan(
             nextBoardIndex++,
             group,
-            bin.items.map((x) => x.demand),
+            bin.items.map((x) => x.unit),
             bin.boardLength,
             false,
           ),
@@ -1694,17 +1945,19 @@ export function optimizeCutList(
       }
     }
 
-    // Handle parts exceeding 192" (16') with custom-length boards & warning banner
-    customItems.sort((a, b) => b.cutLength - a.cutLength);
-    for (let i = 0; i < customItems.length; i++) {
-      const item = customItems[i];
-      const customLen = Math.ceil(item.cutLength - FIT_EPSILON);
+    // Handle stock units exceeding 192" (16') with custom-length boards & warning banner
+    customUnits.sort((a, b) => b.length - a.length);
+    for (let i = 0; i < customUnits.length; i++) {
+      const unit = customUnits[i];
+      const customLen = Math.ceil(unit.length - FIT_EPSILON);
+      const label =
+        unit.pieces.length === 1
+          ? `Part "${unit.pieces[0].demand.partId}"`
+          : `Stock unit (${unit.pieces.map((p) => p.demand.partId).join(', ')})`;
       addWarning(
-        `Part "${item.partId}" (${formatInchesFraction(item.cutLength)}) exceeds 16' (192") standard lumber; using custom ${formatBoardLengthLabel(customLen)} board.`,
+        `${label} (${formatInchesFraction(unit.length)}) exceeds 16' (192") standard lumber; using custom ${formatBoardLengthLabel(customLen)} board.`,
       );
-      boards.push(
-        buildBoardCutPlan(nextBoardIndex++, group, [item], customLen, true),
-      );
+      boards.push(buildBoardCutPlan(nextBoardIndex++, group, [unit], customLen, true));
     }
   }
 

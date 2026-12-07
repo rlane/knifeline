@@ -156,13 +156,25 @@ function assertCutListInvariants(
     expect(board.yieldPercent).toBeGreaterThan(0);
     expect(board.yieldPercent).toBeLessThanOrEqual(100 + 1e-4);
 
-    let prevEndWithKerf = 0;
+    let prevSeg: CutListResult['boards'][number]['segments'][number] | null = null;
     for (const seg of board.segments) {
       placedSegments += 1;
-      expect(seg.start).toBeGreaterThanOrEqual(prevEndWithKerf - 1e-4);
+      expect(seg.start).toBeGreaterThanOrEqual(-1e-4);
       expect(seg.end).toBeCloseTo(seg.start + seg.cutLength, 4);
       expect(seg.end).toBeLessThanOrEqual(board.boardLength + 1e-4);
-      prevEndWithKerf = seg.end + seg.kerfAfter;
+      if (prevSeg) {
+        expect(seg.start).toBeGreaterThanOrEqual(prevSeg.start - 1e-4);
+        const diagonallyNestedSharedCut =
+          prevSeg.kerfAfter === 0 &&
+          !prevSeg.rightEnd.isSquare &&
+          !seg.leftEnd.isSquare;
+        if (prevSeg.kerfAfter > 0 || !diagonallyNestedSharedCut) {
+          expect(seg.start).toBeGreaterThanOrEqual(
+            prevSeg.end + prevSeg.kerfAfter - 1e-4,
+          );
+        }
+      }
+      prevSeg = seg;
     }
   }
 

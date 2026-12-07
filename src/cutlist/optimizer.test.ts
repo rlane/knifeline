@@ -862,6 +862,9 @@ crosscut 12" -> b, _`;
     expect(cutList.boards).toHaveLength(1);
 
     const board = cutList.boards[0];
+    // `a` (10 3/4") stays FIRST before `b` (12") in exact stock order!
+    expect(board.segments.map((s) => s.partId)).toEqual(['a', 'b']);
+
     const aSteps = board.steps.filter((s) => s.partId === 'a');
     expect(aSteps).toHaveLength(2);
     expect(aSteps[0].kind).toBe('crosscut');
@@ -871,18 +874,19 @@ crosscut 12" -> b, _`;
     expect(aSteps[1].description).toBe('Trim right -1" (45° miter)');
     expect(aSteps[1].finishedPartId).toBe('a');
 
-    // `b` inherits -45° on left from line 2 and adds `trim left 0" miter 45` on line 5,
-    // followed by the finishing 12" square crosscut.
+    // `b` shares the -45° crosscut with `a` (so no redundant -45° left trim!),
+    // emits ONLY its additional `trim left 0" miter 45`, then its finishing 12" square crosscut.
     const bSteps = board.steps.filter((s) => s.partId === 'b');
-    expect(bSteps.length).toBeGreaterThanOrEqual(2);
-    for (let i = 0; i < bSteps.length - 1; i++) {
-      expect(bSteps[i].finishedPartId).toBeUndefined();
-    }
-    expect(bSteps.some((s) => s.description.includes('45° miter'))).toBe(true);
-    const bLast = bSteps[bSteps.length - 1];
-    expect(bLast.kind).toBe('crosscut');
-    expect(bLast.description).toContain('12" long, Square');
-    expect(bLast.finishedPartId).toBe('b');
+    expect(bSteps).toHaveLength(2);
+    expect(bSteps[0].kind).toBe('trim');
+    expect(bSteps[0].description).toBe('Trim left 0" (45° miter)');
+    expect(bSteps[0].finishedPartId).toBeUndefined();
+    expect(bSteps[1].kind).toBe('crosscut');
+    expect(bSteps[1].description).toContain('12" long, Square');
+    expect(bSteps[1].finishedPartId).toBe('b');
+
+    // Exact 4 physical cuts on Board #1 in execution order
+    expect(board.steps).toHaveLength(4);
 
     // Parts schedule notes the negative-offset trim cleanly
     const aRow = cutList.schedule.find((r) => r.partId === 'a')!;
@@ -995,5 +999,280 @@ crosscut 24" -> cleat, _`;
         finishedPartId: 'full_beam',
       },
     ]);
+  });
+});
+
+describe('Stock-Unit grouping — indivisible stock commands & shared cuts', () => {
+  const AB_CHEVRON_DSL = `stock 2x4 8'
+crosscut 12" miter -45 -> @a, rem
+trim right -1" miter 45
+select rem
+trim left 0" miter 45
+crosscut 12" -> b, _`;
+
+  it('keeps pieces from a single stock command in exact stock order with nested shared cuts (a before b)', () => {
+    const evalRes = evaluateCutScript(AB_CHEVRON_DSL, 0.125);
+    expect(evalRes.diagnostics).toEqual([]);
+
+    const partA = evalRes.parts.get('a')!;
+    const partB = evalRes.parts.get('b')!;
+    expect(partA.dimensions.length).toBeCloseTo(10.75, 4);
+    expect(partB.dimensions.length).toBeCloseTo(12, 4);
+
+    // Deliberately pass `b` instances before `a` instances to verify stock-local X order wins
+    const instances = [...makeInstances('b', 1), ...makeInstances('a', 1)];
+    const cutList = optimizeCutList(evalRes.parts, instances, 0.125);
+
+    expect(cutList.boards).toHaveLength(1);
+    const board = cutList.boards[0];
+    expect(board.segments.map((s) => s.partId)).toEqual(['a', 'b']);
+
+    // Exact relative offset preserved: `b` nests diagonally against `a`'s -45° cut
+    const [segA, segB] = board.segments;
+    const expectedBOffset =
+      partB.previewTransform.stockCenter.x -
+      partB.dimensions.length / 2 -
+      (partA.previewTransform.stockCenter.x - partA.dimensions.length / 2);
+    expect(segA.start).toBe(0);
+    expect(segA.end).toBeCloseTo(10.75, 4);
+    expect(segA.kerfAfter).toBe(0);
+    expect(segB.start).toBeCloseTo(expectedBOffset, 4);
+    expect(segB.end).toBeCloseTo(expectedBOffset + 12, 4);
+    expect(segB.kerfAfter).toBeCloseTo(0.125, 4);
+
+    // Exact 4 shop steps: no redundant -45° left trim on `b`
+    expect(board.steps).toHaveLength(4);
+    expect(board.steps[0].kind).toBe('crosscut');
+    expect(board.steps[0].description).toContain('-45° miter');
+    expect(board.steps[1].description).toBe('Trim right -1" (45° miter)');
+    expect(board.steps[1].finishedPartId).toBe('a');
+    expect(board.steps[2].description).toBe('Trim left 0" (45° miter)');
+    expect(board.steps[2].finishedPartId).toBeUndefined();
+    expect(board.steps[3].kind).toBe('crosscut');
+    expect(board.steps[3].description).toContain('12" long, Square');
+    expect(board.steps[3].finishedPartId).toBe('b');
+  });
+
+  it('packs two copies of [a, b] onto ONE 8-foot board as [a, b, a, b] (never interleaved)', () => {
+    const evalRes = evaluateCutScript(AB_CHEVRON_DSL, 0.125);
+    expect(evalRes.diagnostics).toEqual([]);
+
+    const instances = [...makeInstances('a', 2), ...makeInstances('b', 2)];
+    const cutList = optimizeCutList(evalRes.parts, instances, 0.125);
+
+    expect(cutList.boards).toHaveLength(1);
+    const board = cutList.boards[0];
+    expect(board.boardLength).toBe(96);
+    expect(board.segments.map((s) => s.partId)).toEqual(['a', 'b', 'a', 'b']);
+
+    // Second stock unit starts immediately after first unit's end + square inter-unit kerf (0.125")
+    const unit0End = board.segments[1].end;
+    expect(board.segments[1].kerfAfter).toBeCloseTo(0.125, 4);
+    expect(board.segments[2].start).toBeCloseTo(unit0End + 0.125, 4);
+    expect(board.segments[2].kerfAfter).toBe(0);
+    expect(board.segments[3].start - board.segments[2].start).toBeCloseTo(
+      board.segments[1].start - board.segments[0].start,
+      4,
+    );
+
+    // Exact 8 steps (4 per [a, b] unit), no duplicate -45° left trims on either `b`
+    expect(board.steps).toHaveLength(8);
+    expect(board.steps.filter((s) => s.finishedPartId === 'a')).toHaveLength(2);
+    expect(board.steps.filter((s) => s.finishedPartId === 'b')).toHaveLength(2);
+    expect(board.steps.filter((s) => s.description.includes('Trim left end'))).toHaveLength(0);
+
+    // All 4 instance IDs accounted for
+    const seen = board.segments.map((s) => s.instanceId).sort();
+    expect(seen).toEqual(instances.map((i) => i.id).sort());
+  });
+
+  it('keeps SAWHORSE_DSL stock 0 pieces together in stock order, shares the 15° miter, and compacts omitted gaps', () => {
+    const evalRes = evaluateCutScript(SAWHORSE_DSL, 0.125);
+    expect(evalRes.diagnostics).toEqual([]);
+
+    const instances = [
+      ...makeInstances('leg', 4),
+      ...makeInstances('top_beam', 1),
+      ...makeInstances('brace', 2),
+      ...makeInstances('gusset', 2),
+    ];
+    const cutList = optimizeCutList(evalRes.parts, instances, 0.125);
+
+    // Optimal BOM preserved: 1 x 8' 1x6 + 3 x 8' 2x4
+    expect(cutList.bom).toEqual([
+      {
+        stockLabel: '1x6',
+        boardLength: 96,
+        boardLengthLabel: `8'-0"`,
+        quantity: 1,
+      },
+      {
+        stockLabel: '2x4',
+        boardLength: 96,
+        boardLengthLabel: `8'-0"`,
+        quantity: 3,
+      },
+    ]);
+
+    const boards2x4 = cutList.boards.filter((b) => b.stockProfile.label === '2x4');
+    expect(boards2x4).toHaveLength(3);
+
+    // Unit 0 board: exact stock order [leg, top_beam, brace] with shared 15° miter
+    const unit0Board = boards2x4.find((b) => b.segments.some((s) => s.partId === 'top_beam'))!;
+    expect(unit0Board.segments.map((s) => s.partId)).toEqual(['leg', 'top_beam', 'brace']);
+    const [legSeg, topSeg, braceSeg] = unit0Board.segments;
+    expect(legSeg.start).toBe(0);
+    expect(legSeg.kerfAfter).toBe(0);
+    expect(topSeg.start).toBeLessThan(legSeg.end); // Nested diagonally along shared 15° miter
+    expect(topSeg.kerfAfter).toBeCloseTo(0.125, 4);
+    expect(braceSeg.start).toBeCloseTo(topSeg.end + 0.125, 4);
+
+    // `top_beam` shares leg's 15° miter crosscut -> only 1 step for top_beam (no redundant left trim!)
+    const topSteps = unit0Board.steps.filter((s) => s.partId === 'top_beam');
+    expect(topSteps).toHaveLength(1);
+    expect(topSteps[0].kind).toBe('crosscut');
+    expect(topSteps[0].finishedPartId).toBe('top_beam');
+
+    // Unit 1 ([leg, brace] without top_beam) compacts the omitted 36" gap down to projected kerf
+    // so it fits alongside Unit 2 ([leg]) on a single 8' board
+    const unit1Board = boards2x4.find(
+      (b) => b !== unit0Board && b.segments.some((s) => s.partId === 'brace'),
+    )!;
+    const legIdx = unit1Board.segments.findIndex((s) => s.partId === 'leg');
+    const braceIdx = unit1Board.segments.findIndex((s) => s.partId === 'brace');
+    expect(braceIdx).toBe(legIdx + 1);
+    const expectedKerf = computeProjectedKerf(0.125, { miterDeg: 15, bevelDeg: 0 });
+    expect(unit1Board.segments[braceIdx].start - unit1Board.segments[legIdx].end).toBeCloseTo(
+      expectedKerf,
+      4,
+    );
+
+    // Un-instantiated top_beam (only 1 leg + 1 brace in Assembly) also compacts the 36" air gap
+    const partialRes = optimizeCutList(
+      evalRes.parts,
+      [...makeInstances('leg', 1), ...makeInstances('brace', 1)],
+      0.125,
+    );
+    expect(partialRes.boards).toHaveLength(1);
+    expect(partialRes.boards[0].segments.map((s) => s.partId)).toEqual(['leg', 'brace']);
+    expect(partialRes.boards[0].usedLength).toBeLessThan(47);
+  });
+
+  it('packs multiple separate stock commands optimally onto 8-foot boards without splitting any stock unit', () => {
+    const dsl = `
+stock 2x4 8'
+crosscut 15" -> s0_short, @
+crosscut 25" -> s0_long, _
+
+stock 2x4 8'
+crosscut 12" -> s1_short, @
+crosscut 38" -> s1_long, _
+
+stock 2x4 8'
+crosscut 20" -> s2_first, @
+crosscut 25" -> s2_second, _
+`;
+    const evalRes = evaluateCutScript(dsl, 0.125);
+    expect(evalRes.diagnostics).toEqual([]);
+
+    const instances = [
+      ...makeInstances('s0_short', 1),
+      ...makeInstances('s0_long', 1),
+      ...makeInstances('s1_short', 1),
+      ...makeInstances('s1_long', 1),
+      ...makeInstances('s2_first', 1),
+      ...makeInstances('s2_second', 1),
+    ];
+
+    const cutList = optimizeCutList(evalRes.parts, instances, 0.125);
+
+    // Stock 0 (40.125") + Stock 1 (50.125") = 90.375" fit on Board 1; Stock 2 (45.125") on Board 2
+    expect(cutList.boards).toHaveLength(2);
+    expect(cutList.boards.every((b) => b.boardLength === 96)).toBe(true);
+
+    // Verify no stock unit was split across boards and every unit preserved its exact internal order
+    const boardPartLists = cutList.boards.map((b) => b.segments.map((s) => s.partId));
+    const assertUnitIntact = (first: string, second: string) => {
+      const host = boardPartLists.find((list) => list.includes(first));
+      expect(host).toBeDefined();
+      const idxFirst = host!.indexOf(first);
+      expect(host![idxFirst + 1]).toBe(second);
+    };
+    assertUnitIntact('s0_short', 's0_long');
+    assertUnitIntact('s1_short', 's1_long');
+    assertUnitIntact('s2_first', 's2_second');
+
+    // Confirm Board 1 packs 2 full stock units (4 pieces) and Board 2 has 1 stock unit (2 pieces)
+    expect(cutList.boards[0].segments).toHaveLength(4);
+    expect(cutList.boards[1].segments).toHaveLength(2);
+  });
+
+  it('omits duplicate left-end miter step on shared crosscut, but emits trim step when left angle differs', () => {
+    // Shared -45° crosscut with no extra trims -> exact 2 steps total
+    const sharedDsl = `stock 2x4 8'
+crosscut 12" miter -45 -> shared_a, @
+crosscut 12" -> shared_b, _`;
+    const sharedEval = evaluateCutScript(sharedDsl, 0.125);
+    expect(sharedEval.diagnostics).toEqual([]);
+    const sharedRes = optimizeCutList(
+      sharedEval.parts,
+      [...makeInstances('shared_a', 1), ...makeInstances('shared_b', 1)],
+      0.125,
+    );
+    expect(sharedRes.boards).toHaveLength(1);
+    expect(sharedRes.boards[0].segments.map((s) => s.partId)).toEqual(['shared_a', 'shared_b']);
+    expect(sharedRes.boards[0].steps).toHaveLength(2);
+    expect(sharedRes.boards[0].steps[0].finishedPartId).toBe('shared_a');
+    expect(sharedRes.boards[0].steps[1].finishedPartId).toBe('shared_b');
+
+    // Different angle on second piece's left end -> MUST still emit a left-end trim step
+    const diffAngleDsl = `stock 2x4 8'
+crosscut 16" miter 15 -> first_p, @
+trim left 1" miter -15
+crosscut 16" -> second_p, _`;
+    const diffEval = evaluateCutScript(diffAngleDsl, 0.125);
+    expect(diffEval.diagnostics).toEqual([]);
+    const diffRes = optimizeCutList(
+      diffEval.parts,
+      [...makeInstances('first_p', 1), ...makeInstances('second_p', 1)],
+      0.125,
+    );
+    const secondSteps = diffRes.boards[0].steps.filter((s) => s.partId === 'second_p');
+    expect(secondSteps).toHaveLength(2);
+    expect(secondSteps[0].kind).toBe('trim');
+    expect(secondSteps[0].description).toContain('-15° miter');
+    expect(secondSteps[1].kind).toBe('crosscut');
+    expect(secondSteps[1].finishedPartId).toBe('second_p');
+  });
+
+  it('keeps crosscuts from one ripped strip together in stock order while keeping side-by-side rip strips separate', () => {
+    // 1. Single ripped strip crosscut into short then long cleat -> stays in stock order
+    const stripDsl = `stock 2x4 8'
+rip 1.5" -> @strip, _
+crosscut 18" -> short_cleat, @
+crosscut 30" -> long_cleat, _`;
+    const stripEval = evaluateCutScript(stripDsl, 0.125);
+    expect(stripEval.diagnostics).toEqual([]);
+    const stripRes = optimizeCutList(
+      stripEval.parts,
+      [...makeInstances('long_cleat', 1), ...makeInstances('short_cleat', 1)],
+      0.125,
+    );
+    expect(stripRes.boards).toHaveLength(1);
+    expect(stripRes.boards[0].segments.map((s) => s.partId)).toEqual(['short_cleat', 'long_cleat']);
+
+    // 2. Two side-by-side 48" ripped strips from the same stock -> placed sequentially, never overlapping at x = 0
+    const twoLaneDsl = `stock 2x4 4'
+rip 1.5" -> lane_a, @
+rip 1.5" -> lane_b, _`;
+    const twoLaneEval = evaluateCutScript(twoLaneDsl, 0.125);
+    expect(twoLaneEval.diagnostics).toEqual([]);
+    const twoLaneRes = optimizeCutList(
+      twoLaneEval.parts,
+      [...makeInstances('lane_a', 1), ...makeInstances('lane_b', 1)],
+      0.125,
+    );
+    // 48" + 0.125" + 48" = 96.125" -> spills to 2 x 8' boards (never overlaps on 1 board!)
+    expect(twoLaneRes.boards).toHaveLength(2);
   });
 });

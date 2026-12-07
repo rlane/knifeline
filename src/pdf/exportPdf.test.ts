@@ -329,6 +329,8 @@ crosscut 12" -> b, _`;
     ];
     const cutList = optimizeCutList(evalResult.parts, instances, 0.125);
     expect(cutList.boards).toHaveLength(1);
+    expect(cutList.boards[0].segments.map((s) => s.partId)).toEqual(['a', 'b']);
+    expect(cutList.boards[0].steps).toHaveLength(4);
 
     const doc = generatePlanPdf({
       projectName: 'Negative Offset Trim Check',

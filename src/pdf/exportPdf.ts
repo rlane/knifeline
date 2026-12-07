@@ -9,12 +9,19 @@
  * - Page 1: Assembly Plan (Title block + 2×2 Isometric/Front/Side/Top grid with
  *   native vector dimension arrows aligned to each view's projectedBounds)
  * - Page 2: Shopping List (BOM), Material Yield KPI, Warnings, and Parts Schedule Table
- * - Page 3+: 1D Board Cutting Diagrams (5 boards per page, proportional tick ruler,
- *   labeled cut segments, end-cut indicators, dark kerf bars, hatched offcut remainders)
+ * - Page 3+: 1D Board Cutting Diagrams (dynamically paginated, proportional tick ruler,
+ *   labeled cut segments, end-cut indicators, dark kerf bars, hatched offcut remainders,
+ *   and expanded per-cut checkboxed shop checklists)
  */
 
 import { jsPDF } from 'jspdf';
-import type { BoardCutPlan, BoardCutSegment, CutListResult, EndCutSpec } from '../types.ts';
+import type {
+  BoardCutPlan,
+  BoardCutSegment,
+  BoardCutStep,
+  CutListResult,
+  EndCutSpec,
+} from '../types.ts';
 import type { CapturedAssemblyViews, CapturedView } from '../viewport/PdfRenderer.ts';
 import { formatFeetInches, formatInches } from '../dsl/units.ts';
 
@@ -32,7 +39,18 @@ const MARGIN_X = 0.5;
 const CONTENT_W = PAGE_W - MARGIN_X * 2; // 7.5"
 const FOOTER_RULE_Y = PAGE_H - 0.48;
 const FOOTER_TEXT_Y = PAGE_H - 0.28;
-const BOARDS_PER_PAGE = 5;
+
+// Page 3+ dynamic board diagram card & per-cut checklist layout constants (in inches)
+const DIAGRAM_PAGE_START_Y = 0.44 + 0.56 + 0.16; // Matches drawPageHeader with subtitle
+const DIAGRAM_PAGE_MAX_Y = FOOTER_RULE_Y - 0.14;
+const CARD_HEADER_H = 0.25;
+const CARD_DIAGRAM_H = 1.24;
+const CONT_HEADER_H = 0.25;
+const CONT_TOP_PAD = 0.08;
+const STEP_LINE_H = 0.18;
+const CARD_BOTTOM_PAD = 0.09;
+const CARD_GAP = 0.14;
+const CHECKBOX_SIZE = 0.095;
 
 type Rgb = readonly [number, number, number];
 
@@ -894,8 +912,95 @@ function drawHatchedRect(
   }
 }
 
+function resolveBoardSteps(board: BoardCutPlan): BoardCutStep[] {
+  if (board.steps && board.steps.length > 0) {
+    return board.steps;
+  }
+  const fallback: BoardCutStep[] = [];
+  if (board.rippedWidth !== undefined) {
+    fallback.push({
+      kind: 'rip',
+      description: `Rip board to ${formatInches(board.rippedWidth)} wide`,
+      partId: '',
+    });
+  }
+  for (let i = 0; i < board.segments.length; i++) {
+    const seg = board.segments[i];
+    if (!seg.leftEnd.isSquare) {
+      fallback.push({
+        kind: 'trim',
+        description: `Trim left end at ${formatInches(seg.start)} (${seg.leftEnd.label})`,
+        partId: seg.partId,
+      });
+    }
+    fallback.push({
+      kind: 'crosscut',
+      description: `Crosscut at ${formatInches(seg.end)} (${formatInches(seg.cutLength)} long, ${seg.rightEnd.label})`,
+      partId: seg.partId,
+      finishedPartId: seg.partId,
+    });
+  }
+  return fallback;
+}
+
 /**
- * Draw a single 1D board cutting diagram card.
+ * Draw checkboxed per-cut shop instructions (WinAnsi-safe ASCII `->` for finished pieces).
+ */
+function drawCutChecklistSteps(
+  doc: jsPDF,
+  steps: readonly BoardCutStep[],
+  stepStartIdx: number,
+  stepEndIdx: number,
+  barX: number,
+  barW: number,
+  startY: number,
+): void {
+  const textX = barX + CHECKBOX_SIZE + 0.075;
+  const maxTextW = barX + barW - textX;
+
+  for (let idx = stepStartIdx; idx < stepEndIdx; idx++) {
+    const step = steps[idx];
+    const rowTopY = startY + (idx - stepStartIdx) * STEP_LINE_H;
+    const cbY = rowTopY + (STEP_LINE_H - CHECKBOX_SIZE) * 0.5;
+    const baselineY = rowTopY + 0.126;
+
+    // Crisp vector checkbox
+    setDraw(doc, COLORS.borderDark);
+    doc.setLineWidth(0.008);
+    doc.rect(barX, cbY, CHECKBOX_SIZE, CHECKBOX_SIZE, 'S');
+
+    if (step.finishedPartId) {
+      const suffix = ` -> ${step.finishedPartId}`;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.6);
+      const suffixW = doc.getTextWidth(suffix);
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.6);
+      setText(doc, COLORS.ink);
+      const fittedDesc = fitTextToWidth(
+        doc,
+        step.description,
+        Math.max(0.4, maxTextW - suffixW - 0.02),
+      );
+      doc.text(fittedDesc, textX, baselineY);
+
+      const descW = doc.getTextWidth(fittedDesc);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.6);
+      setText(doc, COLORS.amberAccent);
+      doc.text(suffix, textX + descW + 0.03, baselineY);
+    } else {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.6);
+      setText(doc, COLORS.ink);
+      doc.text(fitTextToWidth(doc, step.description, maxTextW), textX, baselineY);
+    }
+  }
+}
+
+/**
+ * Draw a single 1D board cutting diagram card with its per-cut checkboxed checklist.
  */
 function drawBoardDiagramCard(
   doc: jsPDF,
@@ -904,6 +1009,9 @@ function drawBoardDiagramCard(
   y: number,
   w: number,
   h: number,
+  steps: readonly BoardCutStep[],
+  stepStartIdx: number,
+  stepEndIdx: number,
 ): void {
   // Card container
   setFill(doc, COLORS.white);
@@ -912,7 +1020,7 @@ function drawBoardDiagramCard(
   doc.rect(x, y, w, h, 'FD');
 
   // Top header row inside card
-  const headerH = 0.25;
+  const headerH = CARD_HEADER_H;
   setFill(doc, COLORS.headerBg);
   doc.rect(x, y, w, headerH, 'FD');
 
@@ -1117,20 +1225,180 @@ function drawBoardDiagramCard(
   doc.setLineWidth(0.01);
   doc.rect(barX, barY, barW, barH, 'S');
 
-  // Tape-measure summary strip along bottom of card
-  const stripY = barY + barH + 0.2;
-  const summaryItems = board.segments.map((seg, idx) => {
-    const angleNote = formatSegmentAnglesBadge(seg);
-    return `${idx + 1}. ${seg.partId} (${formatInches(seg.start)}–${formatInches(seg.end)}${angleNote ? `, ${angleNote}` : ''})`;
-  });
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(6.8);
-  setText(doc, COLORS.inkMuted);
-  doc.text(fitTextToWidth(doc, summaryItems.join('  ·  '), barW), barX, stripY);
+  // Subtle divider & per-cut checkboxed checklist beneath the board bar
+  if (stepEndIdx > stepStartIdx) {
+    setDraw(doc, COLORS.border);
+    doc.setLineWidth(0.005);
+    doc.line(barX, barY + barH + 0.045, barX + barW, barY + barH + 0.045);
+    drawCutChecklistSteps(doc, steps, stepStartIdx, stepEndIdx, barX, barW, y + CARD_DIAGRAM_H);
+  }
 }
 
 /**
- * Draw Page 3+: 1D Board Cutting Diagrams (5 boards per page, auto-paginated).
+ * Draw a continuation card when a single board's cut checklist spans across pages.
+ */
+function drawBoardContinuationCard(
+  doc: jsPDF,
+  board: BoardCutPlan,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  steps: readonly BoardCutStep[],
+  stepStartIdx: number,
+  stepEndIdx: number,
+): void {
+  setFill(doc, COLORS.white);
+  setDraw(doc, COLORS.border);
+  doc.setLineWidth(0.01);
+  doc.rect(x, y, w, h, 'FD');
+
+  setFill(doc, COLORS.headerBg);
+  doc.rect(x, y, w, CONT_HEADER_H, 'FD');
+
+  const contTitle = `Board #${board.boardIndex} — ${board.headerLabel} @ ${formatFeetInches(board.boardLength)}${board.isCustomLength ? ' [CUSTOM]' : ''} (continued)`;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.2);
+  setText(doc, COLORS.ink);
+  doc.text(fitTextToWidth(doc, contTitle, w * 0.68), x + 0.12, y + 0.165);
+
+  const rangeText = `Steps ${stepStartIdx + 1}–${stepEndIdx} of ${steps.length}`;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  setText(doc, COLORS.inkMuted);
+  doc.text(rangeText, x + w - 0.12, y + 0.165, { align: 'right' });
+
+  const barX = x + 0.18;
+  const barW = w - 0.36;
+  drawCutChecklistSteps(
+    doc,
+    steps,
+    stepStartIdx,
+    stepEndIdx,
+    barX,
+    barW,
+    y + CONT_HEADER_H + CONT_TOP_PAD,
+  );
+}
+
+interface PlannedBoardChunk {
+  board: BoardCutPlan;
+  steps: BoardCutStep[];
+  isContinuation: boolean;
+  stepStartIdx: number;
+  stepEndIdx: number;
+  y: number;
+  height: number;
+}
+
+interface PlannedDiagramPage {
+  chunks: PlannedBoardChunk[];
+  firstBoardIndex: number;
+  lastBoardIndex: number;
+}
+
+function planBoardDiagramPages(boards: readonly BoardCutPlan[]): PlannedDiagramPage[] {
+  const pages: PlannedDiagramPage[] = [];
+  let currentChunks: PlannedBoardChunk[] = [];
+  let y = DIAGRAM_PAGE_START_Y;
+
+  const flushPage = (): void => {
+    if (currentChunks.length === 0) return;
+    pages.push({
+      chunks: currentChunks,
+      firstBoardIndex: currentChunks[0].board.boardIndex,
+      lastBoardIndex: currentChunks[currentChunks.length - 1].board.boardIndex,
+    });
+    currentChunks = [];
+    y = DIAGRAM_PAGE_START_Y;
+  };
+
+  for (let i = 0; i < boards.length; i++) {
+    const board = boards[i];
+    const steps = resolveBoardSteps(board);
+    const fullH =
+      steps.length > 0
+        ? CARD_DIAGRAM_H + steps.length * STEP_LINE_H + CARD_BOTTOM_PAD
+        : CARD_DIAGRAM_H + 0.08;
+
+    // Case 1: Fits completely on the current page
+    if (y + fullH <= DIAGRAM_PAGE_MAX_Y + 1e-6) {
+      currentChunks.push({
+        board,
+        steps,
+        isContinuation: false,
+        stepStartIdx: 0,
+        stepEndIdx: steps.length,
+        y,
+        height: fullH,
+      });
+      y += fullH + CARD_GAP;
+      continue;
+    }
+
+    // Case 2: Start a fresh page if current page already has boards
+    if (currentChunks.length > 0) {
+      flushPage();
+      if (y + fullH <= DIAGRAM_PAGE_MAX_Y + 1e-6) {
+        currentChunks.push({
+          board,
+          steps,
+          isContinuation: false,
+          stepStartIdx: 0,
+          stepEndIdx: steps.length,
+          y,
+          height: fullH,
+        });
+        y += fullH + CARD_GAP;
+        continue;
+      }
+    }
+
+    // Case 3: Single board exceeds a full page — split mid-checklist with (continued) headers
+    const firstAvail = DIAGRAM_PAGE_MAX_Y - y - CARD_DIAGRAM_H - CARD_BOTTOM_PAD;
+    const firstCount = Math.min(steps.length, Math.max(1, Math.floor(firstAvail / STEP_LINE_H)));
+    const firstH = CARD_DIAGRAM_H + firstCount * STEP_LINE_H + CARD_BOTTOM_PAD;
+    currentChunks.push({
+      board,
+      steps,
+      isContinuation: false,
+      stepStartIdx: 0,
+      stepEndIdx: firstCount,
+      y,
+      height: firstH,
+    });
+
+    let cursor = firstCount;
+    while (cursor < steps.length) {
+      flushPage();
+      const contAvail = DIAGRAM_PAGE_MAX_Y - y - (CONT_HEADER_H + CONT_TOP_PAD) - CARD_BOTTOM_PAD;
+      const contCount = Math.min(
+        steps.length - cursor,
+        Math.max(1, Math.floor(contAvail / STEP_LINE_H)),
+      );
+      const contH = CONT_HEADER_H + CONT_TOP_PAD + contCount * STEP_LINE_H + CARD_BOTTOM_PAD;
+      currentChunks.push({
+        board,
+        steps,
+        isContinuation: true,
+        stepStartIdx: cursor,
+        stepEndIdx: cursor + contCount,
+        y,
+        height: contH,
+      });
+      cursor += contCount;
+      if (cursor >= steps.length) {
+        y += contH + CARD_GAP;
+      }
+    }
+  }
+
+  flushPage();
+  return pages;
+}
+
+/**
+ * Draw Page 3+: 1D Board Cutting Diagrams with dynamic vertical pagination and per-cut checklists.
  */
 function renderBoardCuttingDiagramPages(doc: jsPDF, params: PlanPdfParams): void {
   const { projectName, kerf, cutList } = params;
@@ -1160,20 +1428,44 @@ function renderBoardCuttingDiagramPages(doc: jsPDF, params: PlanPdfParams): void
     return;
   }
 
-  const totalDiagramPages = Math.ceil(boards.length / BOARDS_PER_PAGE);
-  const cardH = 1.66;
-  const cardGap = 0.14;
-
-  for (let pageIdx = 0; pageIdx < totalDiagramPages; pageIdx++) {
+  const plannedPages = planBoardDiagramPages(boards);
+  for (let p = 0; p < plannedPages.length; p++) {
+    const page = plannedPages[p];
     doc.addPage();
-    const start = pageIdx * BOARDS_PER_PAGE;
-    const end = Math.min(boards.length, start + BOARDS_PER_PAGE);
-    const subtitle = `Boards ${start + 1}–${end} of ${boards.length} · Saw Kerf ${formatInches(kerf)} · Scale proportional to board length`;
-    let y = drawPageHeader(doc, projectName, '1D BOARD CUTTING DIAGRAMS', subtitle);
+    const boardRange =
+      page.firstBoardIndex === page.lastBoardIndex
+        ? `Board ${page.firstBoardIndex} of ${boards.length}`
+        : `Boards ${page.firstBoardIndex}–${page.lastBoardIndex} of ${boards.length}`;
+    const subtitle = `${boardRange} · Saw Kerf ${formatInches(kerf)} · Scale proportional to board length`;
+    drawPageHeader(doc, projectName, '1D BOARD CUTTING DIAGRAMS', subtitle);
 
-    for (let i = start; i < end; i++) {
-      drawBoardDiagramCard(doc, boards[i], MARGIN_X, y, CONTENT_W, cardH);
-      y += cardH + cardGap;
+    for (let c = 0; c < page.chunks.length; c++) {
+      const chunk = page.chunks[c];
+      if (chunk.isContinuation) {
+        drawBoardContinuationCard(
+          doc,
+          chunk.board,
+          MARGIN_X,
+          chunk.y,
+          CONTENT_W,
+          chunk.height,
+          chunk.steps,
+          chunk.stepStartIdx,
+          chunk.stepEndIdx,
+        );
+      } else {
+        drawBoardDiagramCard(
+          doc,
+          chunk.board,
+          MARGIN_X,
+          chunk.y,
+          CONTENT_W,
+          chunk.height,
+          chunk.steps,
+          chunk.stepStartIdx,
+          chunk.stepEndIdx,
+        );
+      }
     }
   }
 }

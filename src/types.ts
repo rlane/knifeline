@@ -26,6 +26,10 @@ export interface CutMeta {
   kind: 'crosscut' | 'rip' | 'trim';
   miterDeg: number;
   bevelDeg: number;
+  /** Which side of the kept piece this cut face sits on */
+  side?: 'left' | 'right' | 'front' | 'back';
+  /** Exact requested cut distance/offset in inches (may be negative for dog-ear trims) */
+  distance?: number;
 }
 
 export interface Face {
@@ -200,6 +204,15 @@ export interface BoardCutSegment {
   bevelLines?: BevelLine2D[];
 }
 
+export interface BoardCutStep {
+  kind: 'rip' | 'crosscut' | 'trim' | 'square' | 'use-full';
+  /** Clean single-line cut instruction (WinAnsi-safe for jsPDF Helvetica) */
+  description: string;
+  /** Set ONLY on the final cut that produces a finished piece */
+  finishedPartId?: string;
+  partId: string;
+}
+
 export interface BoardCutPlan {
   /** 1-based board display index */
   boardIndex: number;
@@ -215,6 +228,8 @@ export interface BoardCutPlan {
   /** True if part length exceeded 192" and required a custom length fallback */
   isCustomLength: boolean;
   segments: BoardCutSegment[];
+  /** Individual physical shop cuts in execution order */
+  steps: BoardCutStep[];
   /** Total linear inches consumed by segments and kerfs */
   usedLength: number;
   /** Remaining usable offcut tail length in inches */

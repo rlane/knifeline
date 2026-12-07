@@ -680,12 +680,13 @@ export function splitPartByPlane(
   planeDist: number,
   kerf: number,
   cutMeta?: CutMeta,
+  cutMetaB?: CutMeta,
 ): SplitResult {
   const n = vecNormalize(planeNormal);
   const safeKerf = Math.max(0, kerf);
 
   const resA = clipPartByHalfSpace(part, n, planeDist, cutMeta);
-  const resB = clipPartByHalfSpace(part, vecNeg(n), -(planeDist + safeKerf), cutMeta);
+  const resB = clipPartByHalfSpace(part, vecNeg(n), -(planeDist + safeKerf), cutMetaB ?? cutMeta);
 
   return {
     partA: resA.part,

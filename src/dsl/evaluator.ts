@@ -400,6 +400,12 @@ export function evaluateCutScript(
           kind: 'trim',
           miterDeg: stmt.miterDeg,
           bevelDeg: stmt.bevelDeg,
+          side: stmt.end,
+          distance: stmt.distance,
+        };
+        const wasteCutMeta: CutMeta = {
+          ...cutMeta,
+          side: stmt.end === 'left' ? 'right' : 'left',
         };
 
         const keepRes = clipPartByHalfSpace(active.part, keepOutNormal, dKeep, cutMeta);
@@ -440,7 +446,7 @@ export function evaluateCutScript(
         // Compute optional discarded sliver for Cut Editor preview
         const wasteRes =
           keepRes.status === 'clipped'
-            ? clipPartByHalfSpace(active.part, vecNeg(keepOutNormal), -(dKeep + kerf), cutMeta)
+            ? clipPartByHalfSpace(active.part, vecNeg(keepOutNormal), -(dKeep + kerf), wasteCutMeta)
             : { status: 'empty' as const, part: null };
 
         if (keepRes.status === 'unchanged') {
@@ -525,14 +531,20 @@ export function evaluateCutScript(
         const nCut = computeCrosscutNormal(stmt.miterDeg, stmt.bevelDeg, stmt.from);
         const dCut = anchorCutPlane(active.part, nCut, 'x', targetX);
 
-        const cutMeta: CutMeta = {
+        const cutMetaA: CutMeta = {
           lineNumber: stmt.lineNumber,
           kind: 'crosscut',
           miterDeg: stmt.miterDeg,
           bevelDeg: stmt.bevelDeg,
+          side: stmt.from === 'left' ? 'right' : 'left',
+          distance: stmt.distance,
+        };
+        const cutMetaB: CutMeta = {
+          ...cutMetaA,
+          side: stmt.from === 'left' ? 'left' : 'right',
         };
 
-        const split = splitPartByPlane(active.part, nCut, dCut, kerf, cutMeta);
+        const split = splitPartByPlane(active.part, nCut, dCut, kerf, cutMetaA, cutMetaB);
         if (!split.partA || split.statusA === 'empty' || !split.partB || split.statusB === 'empty') {
           diagnostics.push({
             lineNumber: stmt.lineNumber,
@@ -594,14 +606,20 @@ export function evaluateCutScript(
         const nRip = computeRipNormal(stmt.bevelDeg, stmt.from);
         const dRip = anchorCutPlane(active.part, nRip, 'z', targetZ);
 
-        const cutMeta: CutMeta = {
+        const cutMetaA: CutMeta = {
           lineNumber: stmt.lineNumber,
           kind: 'rip',
           miterDeg: 0,
           bevelDeg: stmt.bevelDeg,
+          side: stmt.from === 'front' ? 'back' : 'front',
+          distance: stmt.width,
+        };
+        const cutMetaB: CutMeta = {
+          ...cutMetaA,
+          side: stmt.from === 'front' ? 'front' : 'back',
         };
 
-        const split = splitPartByPlane(active.part, nRip, dRip, kerf, cutMeta);
+        const split = splitPartByPlane(active.part, nRip, dRip, kerf, cutMetaA, cutMetaB);
         if (!split.partA || split.statusA === 'empty' || !split.partB || split.statusB === 'empty') {
           diagnostics.push({
             lineNumber: stmt.lineNumber,

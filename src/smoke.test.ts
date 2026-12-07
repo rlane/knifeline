@@ -48,6 +48,7 @@ describe('Knifeline scaffold smoke test', () => {
       boardLength: 96,
       isCustomLength: false,
       segments: [],
+      steps: [],
       usedLength: 0,
       offcutLength: 96,
       yieldPercent: 0,

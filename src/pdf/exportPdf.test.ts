@@ -198,6 +198,20 @@ trim left -2.5" miter 45
             rightEnd: { miterDeg: 0, bevelDeg: 0, isSquare: true, label: 'Square' },
           },
         ],
+        steps: [
+          {
+            kind: 'crosscut',
+            description: 'Crosscut at 42" (42" long, 15° miter)',
+            partId: `rail_${boardIndex}`,
+            finishedPartId: `rail_${boardIndex}`,
+          },
+          {
+            kind: 'crosscut',
+            description: 'Crosscut at 82 1/8" (40" long, Square)',
+            partId: `stile_${boardIndex}`,
+            finishedPartId: `stile_${boardIndex}`,
+          },
+        ],
         usedLength: 82.25,
         offcutLength: 13.75,
         yieldPercent: (82 / 96) * 100,
@@ -296,6 +310,164 @@ trim left -2.5" miter 45
     expect(decodedPdf).toContain('CUSTOM LENGTH / OPTIMIZER NOTICES');
     expect(decodedPdf).toContain('mega_beam');
     expect(decodedPdf).toContain('[CUSTOM]');
+  });
+
+  it('renders per-cut checkboxed checklist with negative-offset trims and piece arrows only on finishing cuts', () => {
+    const dsl = `stock 2x4 8'
+crosscut 12" miter -45 -> @a, rem
+trim right -1" miter 45
+select rem
+trim left 0" miter 45
+crosscut 12" -> b, _`;
+
+    const evalResult = evaluateCutScript(dsl, 0.125);
+    expect(evalResult.diagnostics).toEqual([]);
+
+    const instances: PartInstance[] = [
+      makeInstance('inst-a', 'a', 'a #1'),
+      makeInstance('inst-b', 'b', 'b #1'),
+    ];
+    const cutList = optimizeCutList(evalResult.parts, instances, 0.125);
+    expect(cutList.boards).toHaveLength(1);
+
+    const doc = generatePlanPdf({
+      projectName: 'Negative Offset Trim Check',
+      kerf: 0.125,
+      cutList,
+      capturedViews: makeStubCapturedViews({ length: 12, width: 3.5, height: 1.5 }),
+      date: new Date('2026-12-07T12:00:00Z'),
+    });
+
+    const rawPdf = doc.output();
+    const decodedPdf = decodePdfStreams(rawPdf);
+    expect(rawPdf.startsWith('%PDF-')).toBe(true);
+
+    // Every single cut step description from the board must appear in the PDF
+    for (const step of cutList.boards[0].steps) {
+      expect(decodedPdf).toContain(step.description);
+    }
+
+    // Negative-offset trim is explicitly rendered
+    expect(decodedPdf).toContain('Trim right -1" (45° miter)');
+    expect(decodedPdf).toContain('-1"');
+
+    // `-> a` and `-> b` appear ONLY once each (on their respective finishing cuts)
+    const arrowAMatches = decodedPdf.match(/ -> a\)/g) ?? [];
+    const arrowBMatches = decodedPdf.match(/ -> b\)/g) ?? [];
+    expect(arrowAMatches).toHaveLength(1);
+    expect(arrowBMatches).toHaveLength(1);
+  });
+
+  it('dynamically paginates boards with tall checklists and splits single overflowing boards with (continued)', () => {
+    // 6 boards each with 8 cut steps (~2.77" tall each) -> 3 fit per page -> 2 diagram pages (4 total pages)
+    const tallBoards: BoardCutPlan[] = Array.from({ length: 6 }, (_, idx) => {
+      const boardIndex = idx + 1;
+      const steps = Array.from({ length: 8 }, (__, sIdx) => ({
+        kind: (sIdx % 2 === 0 ? 'trim' : 'crosscut') as 'trim' | 'crosscut',
+        description: `Step ${sIdx + 1} on board ${boardIndex}`,
+        partId: `part_${boardIndex}_${Math.floor(sIdx / 2) + 1}`,
+        ...(sIdx % 2 === 1 ? { finishedPartId: `part_${boardIndex}_${Math.floor(sIdx / 2) + 1}` } : {}),
+      }));
+      return {
+        boardIndex,
+        groupKey: '2x4',
+        stockProfile: { label: '2x4', thickness: 1.5, width: 3.5, isNominal: true },
+        headerLabel: '2x4',
+        boardLength: 96,
+        isCustomLength: false,
+        segments: [
+          {
+            partId: `part_${boardIndex}_1`,
+            start: 0,
+            end: 80,
+            cutLength: 80,
+            kerfAfter: 0.125,
+            leftEnd: { miterDeg: 0, bevelDeg: 0, isSquare: true, label: 'Square' },
+            rightEnd: { miterDeg: 0, bevelDeg: 0, isSquare: true, label: 'Square' },
+          },
+        ],
+        steps,
+        usedLength: 80.125,
+        offcutLength: 15.875,
+        yieldPercent: (80 / 96) * 100,
+      };
+    });
+
+    const tallDoc = generatePlanPdf({
+      projectName: 'Tall Checklists',
+      kerf: 0.125,
+      cutList: {
+        kerf: 0.125,
+        boards: tallBoards,
+        bom: [{ stockLabel: '2x4', boardLength: 96, boardLengthLabel: "8'-0\"", quantity: 6 }],
+        schedule: [],
+        totalPartLength: 480,
+        totalBoardLength: 576,
+        overallYieldPercent: (80 / 96) * 100,
+        warnings: [],
+      },
+      capturedViews: makeStubCapturedViews(),
+      date: new Date('2026-12-07T12:00:00Z'),
+    });
+
+    // Page 1 (Assembly) + Page 2 (BOM) + 2 diagram pages (3 boards/page) = 4 pages
+    expect(tallDoc.getNumberOfPages()).toBe(4);
+    const tallDecoded = decodePdfStreams(tallDoc.output());
+    expect(tallDecoded).toContain('Boards 1–3 of 6');
+    expect(tallDecoded).toContain('Boards 4–6 of 6');
+
+    // Single board with 60 steps must split mid-checklist across 2 diagram pages with (continued)
+    const hugeBoard: BoardCutPlan = {
+      boardIndex: 1,
+      groupKey: '2x4',
+      stockProfile: { label: '2x4', thickness: 1.5, width: 3.5, isNominal: true },
+      headerLabel: '2x4',
+      boardLength: 96,
+      isCustomLength: false,
+      segments: [
+        {
+          partId: 'block',
+          start: 0,
+          end: 90,
+          cutLength: 90,
+          kerfAfter: 0.125,
+          leftEnd: { miterDeg: 0, bevelDeg: 0, isSquare: true, label: 'Square' },
+          rightEnd: { miterDeg: 0, bevelDeg: 0, isSquare: true, label: 'Square' },
+        },
+      ],
+      steps: Array.from({ length: 60 }, (_, idx) => ({
+        kind: 'crosscut' as const,
+        description: `Crosscut #${idx + 1} at ${idx + 1}" (1" long, Square)`,
+        partId: `block_${idx + 1}`,
+        finishedPartId: `block_${idx + 1}`,
+      })),
+      usedLength: 90.125,
+      offcutLength: 5.875,
+      yieldPercent: (90 / 96) * 100,
+    };
+
+    const hugeDoc = generatePlanPdf({
+      projectName: 'Huge Checklist Board',
+      kerf: 0.125,
+      cutList: {
+        kerf: 0.125,
+        boards: [hugeBoard],
+        bom: [{ stockLabel: '2x4', boardLength: 96, boardLengthLabel: "8'-0\"", quantity: 1 }],
+        schedule: [],
+        totalPartLength: 90,
+        totalBoardLength: 96,
+        overallYieldPercent: (90 / 96) * 100,
+        warnings: [],
+      },
+      capturedViews: makeStubCapturedViews(),
+      date: new Date('2026-12-07T12:00:00Z'),
+    });
+
+    expect(hugeDoc.getNumberOfPages()).toBe(4);
+    const hugeDecoded = decodePdfStreams(hugeDoc.output());
+    expect(hugeDecoded).toContain('(continued)');
+    expect(hugeDecoded).toContain('Crosscut #1 at 1"');
+    expect(hugeDecoded).toContain('Crosscut #60 at 60"');
   });
 
   it('sanitizes project names into clean download filenames', () => {

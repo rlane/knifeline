@@ -15,6 +15,7 @@ import type {
   BevelLine2D,
   BoardCutPlan,
   BoardCutSegment,
+  BoardCutStep,
   BomEntry,
   ConvexPart,
   CutListResult,
@@ -61,9 +62,12 @@ function gcd(a: number, b: number): number {
  * Self-contained imperial inch formatter to nearest 1/16" (e.g. 1.5 -> '1 1/2"').
  */
 export function formatInchesFraction(inches: number): string {
-  const sign = inches < -1e-6 ? '-' : '';
   const abs = Math.abs(inches);
   const sixteenths = Math.round(abs * 16);
+  if (sixteenths === 0) {
+    return '0"';
+  }
+  const sign = inches < -1e-6 ? '-' : '';
   const whole = Math.floor(sixteenths / 16);
   const rem = sixteenths % 16;
 
@@ -155,6 +159,42 @@ function deriveAnglesFromNormal(face: Face, side: 'left' | 'right'): { miterDeg:
   return { miterDeg, bevelDeg };
 }
 
+interface SecondaryTrimSpec {
+  side: 'left' | 'right';
+  distance?: number;
+  lineNumber: number;
+  spec: EndCutSpec;
+}
+
+function isNegativeTrimFace(face: Face): boolean {
+  return (
+    face.origin === 'cut' &&
+    face.cutMeta?.kind === 'trim' &&
+    typeof face.cutMeta.distance === 'number' &&
+    face.cutMeta.distance < -1e-6
+  );
+}
+
+function isBetterPrimaryEndFace(candidate: Face, current: Face): boolean {
+  const candAbsX = Math.abs(candidate.normal.x);
+  const currAbsX = Math.abs(current.normal.x);
+  if (candAbsX > currAbsX + 1e-4) {
+    return true;
+  }
+  if (currAbsX > candAbsX + 1e-4) {
+    return false;
+  }
+  // Tie on |normal.x|: prefer crosscut over trim, then earlier authored lineNumber
+  const candCrosscut = candidate.cutMeta?.kind === 'crosscut' ? 1 : 0;
+  const currCrosscut = current.cutMeta?.kind === 'crosscut' ? 1 : 0;
+  if (candCrosscut !== currCrosscut) {
+    return candCrosscut > currCrosscut;
+  }
+  const candLine = candidate.cutMeta?.lineNumber ?? Number.MAX_SAFE_INTEGER;
+  const currLine = current.cutMeta?.lineNumber ?? Number.MAX_SAFE_INTEGER;
+  return candLine < currLine;
+}
+
 function selectEndFace(faces: Face[], side: 'left' | 'right'): Face | null {
   const candidates = faces.filter((face) =>
     side === 'left' ? face.normal.x < -0.1 : face.normal.x > 0.1,
@@ -163,16 +203,17 @@ function selectEndFace(faces: Face[], side: 'left' | 'right'): Face | null {
     return null;
   }
 
-  const cutCandidates = candidates.filter((face) => face.origin === 'cut');
-  const pool = cutCandidates.length > 0 ? cutCandidates : candidates;
+  // Prefer non-negative faces so negative-offset dog-ear trims never override the primary end cut
+  const nonNegCandidates = candidates.filter((face) => !isNegativeTrimFace(face));
+  const eligible = nonNegCandidates.length > 0 ? nonNegCandidates : candidates;
+
+  const cutCandidates = eligible.filter((face) => face.origin === 'cut');
+  const pool = cutCandidates.length > 0 ? cutCandidates : eligible;
 
   let best = pool[0];
-  let bestAbsX = Math.abs(best.normal.x);
   for (let i = 1; i < pool.length; i++) {
-    const absX = Math.abs(pool[i].normal.x);
-    if (absX > bestAbsX) {
+    if (isBetterPrimaryEndFace(pool[i], best)) {
       best = pool[i];
-      bestAbsX = absX;
     }
   }
   return best;
@@ -189,17 +230,56 @@ function faceToEndCutSpec(face: Face | null, side: 'left' | 'right'): EndCutSpec
   return formatEndCutLabel(derived.miterDeg, derived.bevelDeg);
 }
 
-/**
- * Extracts left (`normal.x < -0.1`) and right (`normal.x > +0.1`) end-cut specs
- * from a ConvexPart, preferring `origin === 'cut'` faces with largest `|normal.x|`.
- */
-export function extractEndCuts(part: ConvexPart): { leftEnd: EndCutSpec; rightEnd: EndCutSpec } {
+function extractPartEndCuts(part: ConvexPart): {
+  leftEnd: EndCutSpec;
+  rightEnd: EndCutSpec;
+  secondaryTrims: SecondaryTrimSpec[];
+} {
   const leftFace = selectEndFace(part.faces, 'left');
   const rightFace = selectEndFace(part.faces, 'right');
+
+  const secondaryTrims: SecondaryTrimSpec[] = [];
+  for (let i = 0; i < part.faces.length; i++) {
+    const face = part.faces[i];
+    if (face.origin !== 'cut') continue;
+    if (face === leftFace || face === rightFace) continue;
+
+    let side: 'left' | 'right' | null = null;
+    if (face.normal.x < -0.1) {
+      side = 'left';
+    } else if (face.normal.x > 0.1) {
+      side = 'right';
+    }
+    if (!side) continue;
+
+    secondaryTrims.push({
+      side,
+      distance: face.cutMeta?.kind === 'trim' ? face.cutMeta.distance : undefined,
+      lineNumber: face.cutMeta?.lineNumber ?? Number.MAX_SAFE_INTEGER,
+      spec: faceToEndCutSpec(face, side),
+    });
+  }
+
+  secondaryTrims.sort((a, b) => {
+    if (a.lineNumber !== b.lineNumber) return a.lineNumber - b.lineNumber;
+    if (a.side !== b.side) return a.side === 'left' ? -1 : 1;
+    return 0;
+  });
+
   return {
     leftEnd: faceToEndCutSpec(leftFace, 'left'),
     rightEnd: faceToEndCutSpec(rightFace, 'right'),
+    secondaryTrims,
   };
+}
+
+/**
+ * Extracts left (`normal.x < -0.1`) and right (`normal.x > +0.1`) primary end-cut specs
+ * from a ConvexPart, preferring non-negative `origin === 'cut'` faces with largest `|normal.x|`.
+ */
+export function extractEndCuts(part: ConvexPart): { leftEnd: EndCutSpec; rightEnd: EndCutSpec } {
+  const { leftEnd, rightEnd } = extractPartEndCuts(part);
+  return { leftEnd, rightEnd };
 }
 
 function clamp01(value: number): number {
@@ -435,11 +515,33 @@ export function computeProjectedKerf(
   return kerf / (cosAlpha * cosBeta);
 }
 
-function formatEndCutsSummary(leftEnd: EndCutSpec, rightEnd: EndCutSpec): string {
-  if (leftEnd.isSquare && rightEnd.isSquare) {
-    return 'Square';
+function compactEndAngleTag(spec: EndCutSpec): string {
+  if (spec.isSquare) return 'Sq';
+  const parts: string[] = [];
+  if (Math.abs(spec.miterDeg) >= ANGLE_ZERO_EPS) {
+    parts.push(`${formatAngleDeg(spec.miterDeg)}M`);
   }
-  return `${leftEnd.label} / ${rightEnd.label}`;
+  if (Math.abs(spec.bevelDeg) >= ANGLE_ZERO_EPS) {
+    parts.push(`${formatAngleDeg(spec.bevelDeg)}B`);
+  }
+  return parts.join('/');
+}
+
+function formatEndCutsSummary(
+  leftEnd: EndCutSpec,
+  rightEnd: EndCutSpec,
+  secondaryTrims: SecondaryTrimSpec[] = [],
+): string {
+  const base =
+    leftEnd.isSquare && rightEnd.isSquare ? 'Square' : `${leftEnd.label} / ${rightEnd.label}`;
+  if (secondaryTrims.length === 0) {
+    return base;
+  }
+  const extras = secondaryTrims.map((trim) => {
+    const distPart = trim.distance !== undefined ? ` ${formatInchesFraction(trim.distance)}` : '';
+    return `+${trim.side}${distPart} ${compactEndAngleTag(trim.spec)}`;
+  });
+  return `${base} (${extras.join(', ')})`;
 }
 
 interface DemandItem {
@@ -448,6 +550,8 @@ interface DemandItem {
   cutLength: number;
   leftEnd: EndCutSpec;
   rightEnd: EndCutSpec;
+  secondaryTrims: SecondaryTrimSpec[];
+  ripBevelDeg?: number;
   leftKx: number;
   rightKx: number;
   outline?: OutlinePoint2D[];
@@ -1187,6 +1291,115 @@ function solveBranchAndBound(items: SolverItem[], baseKerf: number): PackSolutio
   return bestSolution;
 }
 
+function buildBoardCutSteps(
+  group: DemandGroup,
+  segments: BoardCutSegment[],
+  items: DemandItem[],
+  boardLength: number,
+): BoardCutStep[] {
+  const steps: BoardCutStep[] = [];
+
+  if (group.rippedWidth !== undefined) {
+    let ripBevelDeg: number | undefined;
+    for (let i = 0; i < items.length; i++) {
+      const b = items[i].ripBevelDeg;
+      if (b !== undefined && Math.abs(b) >= ANGLE_ZERO_EPS) {
+        ripBevelDeg = b;
+        break;
+      }
+    }
+    const bevelNote = ripBevelDeg !== undefined ? ` (${formatAngleDeg(ripBevelDeg)} bevel)` : '';
+    steps.push({
+      kind: 'rip',
+      description: `Rip board to ${formatInchesFraction(group.rippedWidth)} wide${bevelNote}`,
+      partId: '',
+    });
+  }
+
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    const item = items[i];
+    const prevSeg = i > 0 ? segments[i - 1] : null;
+    const segSteps: BoardCutStep[] = [];
+
+    const isFullBoardUncut =
+      seg.start < 1e-4 &&
+      Math.abs(seg.end - boardLength) < 1e-4 &&
+      seg.leftEnd.isSquare &&
+      seg.rightEnd.isSquare &&
+      item.secondaryTrims.length === 0;
+
+    if (isFullBoardUncut) {
+      segSteps.push({
+        kind: 'use-full',
+        description: `Use full board (${formatInchesFraction(seg.cutLength)}, no cuts)`,
+        partId: seg.partId,
+      });
+    } else {
+      const preLeftTrims: SecondaryTrimSpec[] = [];
+      const postTrims: SecondaryTrimSpec[] = [];
+      for (let t = 0; t < item.secondaryTrims.length; t++) {
+        const trim = item.secondaryTrims[t];
+        if (trim.side === 'left' && trim.distance !== undefined && trim.distance >= -1e-6) {
+          preLeftTrims.push(trim);
+        } else {
+          postTrims.push(trim);
+        }
+      }
+
+      // Step A: Left end (primary angled cut, square-off after prior angled piece, and non-negative left trims)
+      if (!seg.leftEnd.isSquare) {
+        segSteps.push({
+          kind: 'trim',
+          description: `Trim left end at ${formatInchesFraction(seg.start)} (${seg.leftEnd.label})`,
+          partId: seg.partId,
+        });
+      } else if (seg.start > 1e-4 && prevSeg !== null && !prevSeg.rightEnd.isSquare) {
+        segSteps.push({
+          kind: 'square',
+          description: `Square left end at ${formatInchesFraction(seg.start)}`,
+          partId: seg.partId,
+        });
+      }
+
+      for (let t = 0; t < preLeftTrims.length; t++) {
+        const trim = preLeftTrims[t];
+        segSteps.push({
+          kind: 'trim',
+          description: `Trim left ${formatInchesFraction(trim.distance!)} (${trim.spec.label})`,
+          partId: seg.partId,
+        });
+      }
+
+      // Step B: Primary length / right-end crosscut
+      segSteps.push({
+        kind: 'crosscut',
+        description: `Crosscut at ${formatInchesFraction(seg.end)} (${formatInchesFraction(seg.cutLength)} long, ${seg.rightEnd.label})`,
+        partId: seg.partId,
+      });
+
+      // Step C: Secondary / negative-offset trims (left or right)
+      for (let t = 0; t < postTrims.length; t++) {
+        const trim = postTrims[t];
+        const distPart =
+          trim.distance !== undefined ? ` ${formatInchesFraction(trim.distance)}` : ' end';
+        segSteps.push({
+          kind: 'trim',
+          description: `Trim ${trim.side}${distPart} (${trim.spec.label})`,
+          partId: seg.partId,
+        });
+      }
+    }
+
+    if (segSteps.length > 0) {
+      segSteps[segSteps.length - 1].finishedPartId = seg.partId;
+      steps.push(...segSteps);
+    }
+  }
+
+  return steps;
+}
+
 function buildBoardCutPlan(
   boardIndex: number,
   group: DemandGroup,
@@ -1232,6 +1445,8 @@ function buildBoardCutPlan(
     cursor += item.cutLength + kerfAfter;
   }
 
+  const steps = buildBoardCutSteps(group, segments, items, boardLength);
+
   const usedLength = Math.min(boardLength, round5(cursor));
   const offcutLength = Math.max(0, round5(boardLength - usedLength));
   const yieldPercent =
@@ -1246,10 +1461,21 @@ function buildBoardCutPlan(
     boardLength,
     isCustomLength,
     segments,
+    steps,
     usedLength,
     offcutLength,
     yieldPercent,
   };
+}
+
+function getRipCutBevelDeg(part: ConvexPart): number | undefined {
+  for (let i = 0; i < part.faces.length; i++) {
+    const f = part.faces[i];
+    if (f.origin === 'cut' && f.cutMeta?.kind === 'rip' && Math.abs(f.cutMeta.bevelDeg) >= ANGLE_ZERO_EPS) {
+      return f.cutMeta.bevelDeg;
+    }
+  }
+  return undefined;
 }
 
 function hasRipCutFace(part: ConvexPart): boolean {
@@ -1296,7 +1522,10 @@ export function optimizeCutList(
 
   const groupsMap = new Map<string, DemandGroup>();
   const scheduleMap = new Map<string, PartsScheduleRow>();
-  const endCutsCache = new Map<string, { leftEnd: EndCutSpec; rightEnd: EndCutSpec }>();
+  const endCutsCache = new Map<
+    string,
+    { leftEnd: EndCutSpec; rightEnd: EndCutSpec; secondaryTrims: SecondaryTrimSpec[] }
+  >();
   const outlineCache = new Map<string, { outline?: OutlinePoint2D[]; bevelLines?: BevelLine2D[] }>();
 
   for (let i = 0; i < instances.length; i++) {
@@ -1318,12 +1547,13 @@ export function optimizeCutList(
 
     let endCuts = endCutsCache.get(part.id);
     if (!endCuts) {
-      endCuts = extractEndCuts(part);
+      endCuts = extractPartEndCuts(part);
       endCutsCache.set(part.id, endCuts);
     }
 
     const isRipped =
       hasRipCutFace(part) && part.stockProfile.width - part.dimensions.width > RIP_TOLERANCE;
+    const ripBevelDeg = isRipped ? getRipCutBevelDeg(part) : undefined;
     let shape = outlineCache.get(part.id);
     if (!shape) {
       shape = extractTopDownOutline(part, isRipped);
@@ -1365,6 +1595,8 @@ export function optimizeCutList(
       cutLength,
       leftEnd: endCuts.leftEnd,
       rightEnd: endCuts.rightEnd,
+      secondaryTrims: endCuts.secondaryTrims,
+      ...(ripBevelDeg !== undefined ? { ripBevelDeg } : {}),
       leftKx,
       rightKx,
       outline: shape.outline,
@@ -1383,7 +1615,11 @@ export function optimizeCutList(
         cutLength,
         leftEnd: endCuts.leftEnd,
         rightEnd: endCuts.rightEnd,
-        endCutsLabel: formatEndCutsSummary(endCuts.leftEnd, endCuts.rightEnd),
+        endCutsLabel: formatEndCutsSummary(
+          endCuts.leftEnd,
+          endCuts.rightEnd,
+          endCuts.secondaryTrims,
+        ),
       });
     }
   }

@@ -820,3 +820,180 @@ crosscut 24" bevel 45 -> beveled_rail, _
     expect(seg.bevelLines![0].x1).toBeCloseTo(22.5, 3);
   });
 });
+
+describe('BoardCutStep per-cut shop checklist generation', () => {
+  it('emits every physical cut (including negative-offset trim) on the exact user example', () => {
+    const dsl = `stock 2x4 8'
+crosscut 12" miter -45 -> @a, rem
+trim right -1" miter 45
+select rem
+trim left 0" miter 45
+crosscut 12" -> b, _`;
+
+    const evalRes = evaluateCutScript(dsl, 0.125);
+    expect(evalRes.diagnostics).toEqual([]);
+
+    // Verify evaluator populated side & distance on cutMeta for crosscut and negative trim
+    const partA = evalRes.parts.get('a')!;
+    const aCutMetas = partA.faces.filter((f) => f.origin === 'cut').map((f) => f.cutMeta);
+    expect(aCutMetas).toContainEqual(
+      expect.objectContaining({ kind: 'crosscut', side: 'right', distance: 12, miterDeg: -45 }),
+    );
+    expect(aCutMetas).toContainEqual(
+      expect.objectContaining({ kind: 'trim', side: 'right', distance: -1, miterDeg: 45 }),
+    );
+
+    const partB = evalRes.parts.get('b')!;
+    const bCutMetas = partB.faces.filter((f) => f.origin === 'cut').map((f) => f.cutMeta);
+    expect(bCutMetas).toContainEqual(
+      expect.objectContaining({ kind: 'trim', side: 'left', distance: 0, miterDeg: 45 }),
+    );
+    expect(bCutMetas).toContainEqual(
+      expect.objectContaining({ kind: 'crosscut', side: 'right', distance: 12, miterDeg: 0 }),
+    );
+
+    // Primary end cuts must not let negative-offset trim override the -45° crosscut on `a`
+    const aEnds = extractEndCuts(partA);
+    expect(aEnds.leftEnd.isSquare).toBe(true);
+    expect(aEnds.rightEnd.miterDeg).toBe(-45);
+
+    const instances = [...makeInstances('a', 1), ...makeInstances('b', 1)];
+    const cutList = optimizeCutList(evalRes.parts, instances, 0.125);
+    expect(cutList.boards).toHaveLength(1);
+
+    const board = cutList.boards[0];
+    const aSteps = board.steps.filter((s) => s.partId === 'a');
+    expect(aSteps).toHaveLength(2);
+    expect(aSteps[0].kind).toBe('crosscut');
+    expect(aSteps[0].description).toContain('-45° miter');
+    expect(aSteps[0].finishedPartId).toBeUndefined();
+    expect(aSteps[1].kind).toBe('trim');
+    expect(aSteps[1].description).toBe('Trim right -1" (45° miter)');
+    expect(aSteps[1].finishedPartId).toBe('a');
+
+    // `b` inherits -45° on left from line 2 and adds `trim left 0" miter 45` on line 5,
+    // followed by the finishing 12" square crosscut.
+    const bSteps = board.steps.filter((s) => s.partId === 'b');
+    expect(bSteps.length).toBeGreaterThanOrEqual(2);
+    for (let i = 0; i < bSteps.length - 1; i++) {
+      expect(bSteps[i].finishedPartId).toBeUndefined();
+    }
+    expect(bSteps.some((s) => s.description.includes('45° miter'))).toBe(true);
+    const bLast = bSteps[bSteps.length - 1];
+    expect(bLast.kind).toBe('crosscut');
+    expect(bLast.description).toContain('12" long, Square');
+    expect(bLast.finishedPartId).toBe('b');
+
+    // Parts schedule notes the negative-offset trim cleanly
+    const aRow = cutList.schedule.find((r) => r.partId === 'a')!;
+    expect(aRow.endCutsLabel).toBe('Square / -45° miter (+right -1" 45°M)');
+  });
+
+  it('emits exact 2 steps for a single left-miter + square crosscut piece', () => {
+    const dsl = `stock 2x4 8'
+trim left 0" miter 45
+crosscut 12" -> b_clean, _`;
+
+    const evalRes = evaluateCutScript(dsl, 0.125);
+    expect(evalRes.diagnostics).toEqual([]);
+    const cutList = optimizeCutList(evalRes.parts, makeInstances('b_clean', 1), 0.125);
+    const steps = cutList.boards[0].steps;
+    expect(steps).toEqual([
+      {
+        kind: 'trim',
+        description: 'Trim left end at 0" (45° miter)',
+        partId: 'b_clean',
+      },
+      {
+        kind: 'crosscut',
+        description: 'Crosscut at 12" (12" long, Square)',
+        partId: 'b_clean',
+        finishedPartId: 'b_clean',
+      },
+    ]);
+  });
+
+  it('preserves primary Square end and emits negative-offset left dog-ear trim step', () => {
+    const dsl = `stock 2x4 4'
+crosscut 24" -> ear, _
+select ear
+trim left -2.5" miter 45`;
+
+    const evalRes = evaluateCutScript(dsl, 0.125);
+    expect(evalRes.diagnostics).toEqual([]);
+    const ear = evalRes.parts.get('ear')!;
+    const ends = extractEndCuts(ear);
+    expect(ends.leftEnd.isSquare).toBe(true);
+    expect(ends.rightEnd.isSquare).toBe(true);
+
+    const cutList = optimizeCutList(evalRes.parts, makeInstances('ear', 1), 0.125);
+    expect(cutList.boards[0].steps).toEqual([
+      {
+        kind: 'crosscut',
+        description: 'Crosscut at 24" (24" long, Square)',
+        partId: 'ear',
+      },
+      {
+        kind: 'trim',
+        description: 'Trim left -2 1/2" (45° miter)',
+        partId: 'ear',
+        finishedPartId: 'ear',
+      },
+    ]);
+    expect(cutList.schedule[0].endCutsLabel).toBe('Square (+left -2 1/2" 45°M)');
+  });
+
+  it('emits board-level rip step, square-off step after angled piece, and use-full for uncut stock', () => {
+    // 1. Ripped board
+    const ripDsl = `stock 2x4 8'
+rip 1.5" -> @strip, _
+crosscut 24" -> cleat, _`;
+    const ripEval = evaluateCutScript(ripDsl, 0.125);
+    const ripCutList = optimizeCutList(ripEval.parts, makeInstances('cleat', 1), 0.125);
+    expect(ripCutList.boards[0].steps[0]).toEqual({
+      kind: 'rip',
+      description: 'Rip board to 1 1/2" wide',
+      partId: '',
+    });
+    expect(ripCutList.boards[0].steps[0].finishedPartId).toBeUndefined();
+    expect(ripCutList.boards[0].steps[1].finishedPartId).toBe('cleat');
+
+    // 2. Square-off step when a square-ended piece follows an angled right-end piece
+    const parts = new Map<string, ConvexPart>([
+      [
+        'angled',
+        makePart({
+          id: 'angled',
+          length: 30,
+          left: { miterDeg: 30, origin: 'cut' },
+          right: { miterDeg: 30, origin: 'cut' },
+        }),
+      ],
+      ['square_piece', makePart({ id: 'square_piece', length: 20 })],
+    ]);
+    const sqRes = optimizeCutList(
+      parts,
+      [...makeInstances('angled', 1), ...makeInstances('square_piece', 1)],
+      0.125,
+    );
+    const sqSteps = sqRes.boards[0].steps;
+    expect(sqSteps.map((s) => s.kind)).toEqual(['trim', 'crosscut', 'square', 'crosscut']);
+    expect(sqSteps[0].finishedPartId).toBeUndefined();
+    expect(sqSteps[1].finishedPartId).toBe('angled');
+    expect(sqSteps[2].description).toMatch(/^Square left end at /);
+    expect(sqSteps[2].finishedPartId).toBeUndefined();
+    expect(sqSteps[3].finishedPartId).toBe('square_piece');
+
+    // 3. Exact full-board uncut stock
+    const fullParts = new Map<string, ConvexPart>([['full_beam', makePart({ id: 'full_beam', length: 96 })]]);
+    const fullRes = optimizeCutList(fullParts, makeInstances('full_beam', 1), 0.125);
+    expect(fullRes.boards[0].steps).toEqual([
+      {
+        kind: 'use-full',
+        description: 'Use full board (96", no cuts)',
+        partId: 'full_beam',
+        finishedPartId: 'full_beam',
+      },
+    ]);
+  });
+});

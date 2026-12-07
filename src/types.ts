@@ -280,3 +280,5 @@ export type AssemblyTool =
   | 'mate'
   | 'flush'
   | 'measure';
+
+export type ProjectionMode = 'perspective' | 'orthographic';

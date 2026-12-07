@@ -1,6 +1,7 @@
 import { Quaternion, Vector3 } from 'three';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { getWorldFaceFrame } from '../geometry/alignment';
+import { computeAssemblyInterferences } from '../geometry/interference';
 import type { ConvexPart, PartInstance, ProjectFile } from '../types';
 import {
   createDefaultSawhorseInstances,
@@ -32,6 +33,7 @@ describe('projectStore', () => {
     expect(state.name).toBe('Sawhorse');
     expect(state.fileName).toBe('sawhorse.knifeline.json');
     expect(state.isDirty).toBe(false);
+    expect(state.activeTool).toBeNull();
     expect(state.settings.kerf).toBe(0.125);
     expect(state.evaluation.diagnostics).toHaveLength(0);
     expect(Array.from(state.evaluation.parts.keys()).sort()).toEqual([
@@ -62,6 +64,13 @@ describe('projectStore', () => {
         expect(minY).toBeGreaterThan(0);
       }
     }
+
+    // Default Sawhorse assembly starts with ZERO 3D geometric interferences
+    const interferences = computeAssemblyInterferences(
+      state.evaluation.parts,
+      state.instances,
+    );
+    expect(interferences).toEqual([]);
 
     // Helper creates the same deterministic count directly
     const built = createDefaultSawhorseInstances(state.evaluation.parts);
@@ -151,7 +160,7 @@ describe('projectStore', () => {
     expect(useProjectStore.getState().instances).toHaveLength(initialCount + 1);
   });
 
-  it('applies face picks and Mate / Flush / Parallel / Flip alignments with undo support', () => {
+  it('auto-applies Mate / Flush / Parallel on 2nd face click, immediately deselects command & faces, and supports Flip 180° + undo', () => {
     const store = useProjectStore.getState();
     const part = store.evaluation.parts.get('brace')!;
     const a = store.spawnInstance('brace', [0, 0, 0])!;
@@ -162,19 +171,27 @@ describe('projectStore', () => {
     expect(plusXFace).toBeDefined();
     expect(minusXFace).toBeDefined();
 
+    // Command-first Mate: 1st face sets facePickA, 2nd face immediately applies & clears command + faces
     store.setActiveTool('mate');
     store.pickFace(a.id, plusXFace.id);
-    store.pickFace(b.id, minusXFace.id);
+    expect(useProjectStore.getState().facePickA).toEqual({
+      instanceId: a.id,
+      faceId: plusXFace.id,
+    });
+    expect(useProjectStore.getState().activeTool).toBe('mate');
 
-    const applied = useProjectStore.getState().applyFaceAlignment('mate');
-    expect(applied).toBe(true);
+    const pastBeforeMate = useProjectStore.getState().past.length;
+    useProjectStore.getState().pickFace(b.id, minusXFace.id);
 
-    const matedA = useProjectStore
-      .getState()
-      .instances.find((i) => i.id === a.id)!;
-    const targetB = useProjectStore
-      .getState()
-      .instances.find((i) => i.id === b.id)!;
+    const afterMate = useProjectStore.getState();
+    expect(afterMate.activeTool).toBeNull();
+    expect(afterMate.facePickA).toBeNull();
+    expect(afterMate.facePickB).toBeNull();
+    expect(afterMate.past.length).toBe(pastBeforeMate + 1);
+    expect(afterMate.selectedInstanceId).toBe(a.id);
+
+    const matedA = afterMate.instances.find((i) => i.id === a.id)!;
+    const targetB = afterMate.instances.find((i) => i.id === b.id)!;
     const frameA = getWorldFaceFrame(plusXFace, matedA);
     const frameB = getWorldFaceFrame(minusXFace, targetB);
 
@@ -190,11 +207,17 @@ describe('projectStore', () => {
       (frameA.centroid.z - frameB.centroid.z) * frameB.normal.z;
     expect(planeDist).toBeCloseTo(0, 5);
 
-    // Flush alignment flips normals co-directional (+nB) on same plane
-    expect(useProjectStore.getState().applyFaceAlignment('flush')).toBe(true);
-    const flushedA = useProjectStore
-      .getState()
-      .instances.find((i) => i.id === a.id)!;
+    // Command-first Flush: 2nd face immediately applies co-directional (+nB) on same plane & deselects
+    useProjectStore.getState().setActiveTool('flush');
+    useProjectStore.getState().pickFace(a.id, plusXFace.id);
+    useProjectStore.getState().pickFace(b.id, minusXFace.id);
+
+    const afterFlush = useProjectStore.getState();
+    expect(afterFlush.activeTool).toBeNull();
+    expect(afterFlush.facePickA).toBeNull();
+    expect(afterFlush.facePickB).toBeNull();
+
+    const flushedA = afterFlush.instances.find((i) => i.id === a.id)!;
     const flushedFrameA = getWorldFaceFrame(plusXFace, flushedA);
     const flushDot =
       flushedFrameA.normal.x * frameB.normal.x +
@@ -208,6 +231,24 @@ describe('projectStore', () => {
       .getState()
       .instances.find((i) => i.id === a.id)!;
     expect(afterUndo.position[0]).toBeCloseTo(matedA.position[0], 5);
+
+    // Command-first Parallel auto-applies opposing, clears command, and supports non-blocking Flip 180°
+    useProjectStore.getState().setActiveTool('parallel');
+    useProjectStore.getState().pickFace(a.id, plusXFace.id);
+    useProjectStore.getState().pickFace(b.id, minusXFace.id);
+    expect(useProjectStore.getState().activeTool).toBeNull();
+    expect(useProjectStore.getState().lastParallelPair).not.toBeNull();
+
+    expect(useProjectStore.getState().flipLastParallel()).toBe(true);
+    const flippedA = useProjectStore
+      .getState()
+      .instances.find((i) => i.id === a.id)!;
+    const flippedFrameA = getWorldFaceFrame(plusXFace, flippedA);
+    const flipDot =
+      flippedFrameA.normal.x * frameB.normal.x +
+      flippedFrameA.normal.y * frameB.normal.y +
+      flippedFrameA.normal.z * frameB.normal.z;
+    expect(flipDot).toBeGreaterThan(1 - 1e-5);
   });
 
   it('re-evaluates DSL on kerf change and round-trips ProjectFile cleanly', () => {
@@ -269,14 +310,14 @@ describe('projectStore', () => {
     expect(blank.past).toEqual([]);
     expect(blank.future).toEqual([]);
     expect(blank.selectedInstanceId).toBeNull();
-    expect(blank.activeTool).toBe('move');
+    expect(blank.activeTool).toBeNull();
     expect(blank.facePickA).toBeNull();
     expect(blank.facePickB).toBeNull();
     expect(blank.evaluation.diagnostics).toHaveLength(0);
     expect(blank.evaluation.previewParts).toHaveLength(1);
   });
 
-  it('allows same-instance face picking in measure mode and clears incompatible picks on tool switch', () => {
+  it('supports Measure lifecycle (stays active on 2nd pick, cancels on 3rd piece click) and cancelActiveCommand', () => {
     const store = useProjectStore.getState();
     const beam = store.instances.find((i) => i.partId === 'top_beam')!;
     const leg = store.instances.find((i) => i.partId === 'leg')!;
@@ -284,25 +325,27 @@ describe('projectStore', () => {
     const legPart = store.evaluation.parts.get('leg')!;
     expect(beamPart.faces.length).toBeGreaterThanOrEqual(3);
 
-    // Alignment tools still reject same-instance Face B
+    // Alignment tools still replace Face A on same-instance click instead of self-aligning
     store.setActiveTool('mate');
     store.pickFace(beam.id, beamPart.faces[0].id);
     store.pickFace(beam.id, beamPart.faces[1].id);
+    expect(useProjectStore.getState().activeTool).toBe('mate');
     expect(useProjectStore.getState().facePickA).toEqual({
       instanceId: beam.id,
       faceId: beamPart.faces[1].id,
     });
     expect(useProjectStore.getState().facePickB).toBeNull();
 
-    // Measure tool allows picking two distinct faces on the SAME instance
+    // Measure tool allows picking two distinct faces on the SAME instance and stays active
     useProjectStore.getState().setActiveTool('measure');
     useProjectStore.getState().pickFace(beam.id, beamPart.faces[0].id);
     // Clicking the identical face again keeps it as Face A without setting Face B
     useProjectStore.getState().pickFace(beam.id, beamPart.faces[0].id);
     expect(useProjectStore.getState().facePickB).toBeNull();
 
-    // Picking a different face on the same instance sets Face B
+    // Picking a different face on the same instance sets Face B and stays in Measure
     useProjectStore.getState().pickFace(beam.id, beamPart.faces[1].id);
+    expect(useProjectStore.getState().activeTool).toBe('measure');
     expect(useProjectStore.getState().facePickA).toEqual({
       instanceId: beam.id,
       faceId: beamPart.faces[0].id,
@@ -312,27 +355,68 @@ describe('projectStore', () => {
       faceId: beamPart.faces[1].id,
     });
 
-    // Switching from measure -> mate clears incompatible same-instance picks
-    useProjectStore.getState().setActiveTool('mate');
-    expect(useProjectStore.getState().activeTool).toBe('mate');
+    // Clicking a 3rd piece while both Measure faces are picked cancels Measure and selects that piece
+    useProjectStore.getState().pickFace(leg.id, legPart.faces[0].id);
+    expect(useProjectStore.getState().activeTool).toBeNull();
     expect(useProjectStore.getState().facePickA).toBeNull();
     expect(useProjectStore.getState().facePickB).toBeNull();
+    expect(useProjectStore.getState().selectedInstanceId).toBe(leg.id);
 
-    // Cross-instance picks in measure mode survive switching to mate, then clear on move
+    // Switching tool clears face picks, and cancelActiveCommand clears command + optional selection
     useProjectStore.getState().setActiveTool('measure');
     useProjectStore.getState().pickFace(beam.id, beamPart.faces[0].id);
     useProjectStore.getState().pickFace(leg.id, legPart.faces[0].id);
-    expect(useProjectStore.getState().facePickB).toEqual({
-      instanceId: leg.id,
-      faceId: legPart.faces[0].id,
-    });
+    expect(useProjectStore.getState().activeTool).toBe('measure');
 
-    useProjectStore.getState().setActiveTool('mate');
-    expect(useProjectStore.getState().facePickA?.instanceId).toBe(beam.id);
-    expect(useProjectStore.getState().facePickB?.instanceId).toBe(leg.id);
-
-    useProjectStore.getState().setActiveTool('move');
+    useProjectStore.getState().cancelActiveCommand(false);
+    expect(useProjectStore.getState().activeTool).toBeNull();
     expect(useProjectStore.getState().facePickA).toBeNull();
     expect(useProjectStore.getState().facePickB).toBeNull();
+    expect(useProjectStore.getState().selectedInstanceId).toBe(beam.id);
+
+    useProjectStore.getState().setActiveTool('move');
+    useProjectStore.getState().cancelActiveCommand(true);
+    expect(useProjectStore.getState().activeTool).toBeNull();
+    expect(useProjectStore.getState().selectedInstanceId).toBeNull();
+  });
+
+  it('autoMateSelectedInstance snaps parallel faces within 1/4" with a single undo snapshot', () => {
+    const store = useProjectStore.getState();
+    const brace = store.evaluation.parts.get('brace')!;
+    const len = brace.dimensions.length; // 14"
+
+    // Spawn two braces: anchor at (0, 0.75, 40) and mover offset by 1/8" gap in X and 1/8" offset in Z
+    const anchor = store.spawnInstance('brace', [0, 0, 40])!;
+    const mover = store.spawnInstance('brace', [len + 0.125, 0, 40.125])!;
+    useProjectStore.getState().selectInstance(mover.id);
+
+    const pastBefore = useProjectStore.getState().past.length;
+    const result = useProjectStore.getState().autoMateSelectedInstance();
+    expect(result).not.toBeNull();
+    expect(result!.applied).toBe(true);
+    expect(result!.matesApplied).toBe(1);
+    expect(result!.flushesApplied).toBe(1);
+    expect(useProjectStore.getState().past.length).toBe(pastBefore + 1);
+
+    const snapped = useProjectStore
+      .getState()
+      .instances.find((i) => i.id === mover.id)!;
+    expect(snapped.position[0]).toBeCloseTo(anchor.position[0] + len, 5);
+    expect(snapped.position[2]).toBeCloseTo(anchor.position[2], 5);
+
+    // Calling Auto-Mate again when already snapped is a no-op and pushes no undo snapshot
+    const pastAfterSnap = useProjectStore.getState().past.length;
+    const noopResult = useProjectStore.getState().autoMateSelectedInstance();
+    expect(noopResult).not.toBeNull();
+    expect(noopResult!.applied).toBe(false);
+    expect(useProjectStore.getState().past.length).toBe(pastAfterSnap);
+
+    // Undo restores the pre-snap offset in one step
+    useProjectStore.getState().undoAssembly();
+    const restored = useProjectStore
+      .getState()
+      .instances.find((i) => i.id === mover.id)!;
+    expect(restored.position[0]).toBeCloseTo(len + 0.125, 5);
+    expect(restored.position[2]).toBeCloseTo(40.125, 5);
   });
 });

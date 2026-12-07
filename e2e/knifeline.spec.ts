@@ -263,7 +263,9 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await tracker.assertClean(page);
   });
 
-  test('Journey 2: 3D Assembly, Dragging & Face Alignment', async ({ page }) => {
+  test('Journey 2: 3D Assembly Command-First UX, Dragging, Alignment, Ortho, Auto-Mate & Interference', async ({
+    page,
+  }) => {
     const tracker = await attachErrorTrackers(page);
     await page.goto('/');
 
@@ -276,20 +278,35 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     const assemblyCanvas = page.locator('[data-testid="assembly-viewport"] canvas');
     await assertCanvasHasRenderedPixels(page, assemblyCanvas);
 
-    // Optionally capture clean 1280x800 screenshot of the pre-assembled Sawhorse
+    // Default Sawhorse starts in idle mode (`activeTool === null`), perspective mode, and 0 interferences
+    await expect(page.getByTestId('tool-move')).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.getByTestId('tool-rotate')).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.getByTestId('tool-mate')).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.getByTestId('projection-persp')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('projection-ortho')).toHaveAttribute('aria-pressed', 'false');
+    expect(
+      await page.evaluate(() => window.__knifelineAssemblyTest!.getProjectionMode()),
+    ).toBe('perspective');
+    expect(
+      await page.evaluate(() => window.__knifelineAssemblyTest!.getInterferenceCount()),
+    ).toBe(0);
+
+    // Toggle Orthographic projection, verify mode + rendered pixels, capture clean Ortho Sawhorse screenshot, then return to Persp
+    await page.getByTestId('projection-ortho').click();
+    await expect(page.getByTestId('projection-ortho')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('projection-persp')).toHaveAttribute('aria-pressed', 'false');
+    expect(
+      await page.evaluate(() => window.__knifelineAssemblyTest!.getProjectionMode()),
+    ).toBe('orthographic');
+    await assertCanvasHasRenderedPixels(page, assemblyCanvas);
+    await maybeCaptureScreenshot(page, 'assembly-ortho.png');
+
+    await page.getByTestId('projection-persp').click();
+    await expect(page.getByTestId('projection-persp')).toHaveAttribute('aria-pressed', 'true');
+    expect(
+      await page.evaluate(() => window.__knifelineAssemblyTest!.getProjectionMode()),
+    ).toBe('perspective');
     await maybeCaptureScreenshot(page, 'knifeline-assembly.png');
-
-    // 1. Spawn a new `brace` part via Parts Library `+ Add`, verify count increases and floor-resting Y
-    const braceCard = page.getByTestId('library-part-brace');
-    await expect(braceCard).toContainText('×2');
-    await page.getByTestId('add-part-brace').click();
-    await expect(braceCard).toContainText('×3');
-
-    const posXInput = page.getByLabel('Position X');
-    const posYInput = page.getByLabel('Position Y');
-    const posZInput = page.getByLabel('Position Z');
-    // Flat 2x4 brace is 1.5" thick centered at local origin -> resting on Y=0 puts center at Y = 3/4"
-    await expect(posYInput).toHaveValue('3/4"');
 
     // Helper to pick the most camera-facing unoccluded face of a known instance
     const pickVisibleFace = async (
@@ -325,7 +342,136 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
       return result!;
     };
 
-    // 2. Test XZ drag on `sawhorse-top-beam-1` (top face is large & completely unoccluded)
+    const posXInput = page.getByLabel('Position X');
+    const posYInput = page.getByLabel('Position Y');
+    const posZInput = page.getByLabel('Position Z');
+
+    // 1. Idle mode: clicking a part selects it, and dragging does NOT move it
+    const beamTopIdle = await pickVisibleFace('sawhorse-top-beam-1', 'top');
+    await page.mouse.click(beamTopIdle.x, beamTopIdle.y);
+    await expect(page.getByLabel('Instance label')).toHaveValue('top_beam #1');
+    const idleX = await posXInput.inputValue();
+    const idleY = await posYInput.inputValue();
+    const idleZ = await posZInput.inputValue();
+
+    await page.mouse.move(beamTopIdle.x, beamTopIdle.y);
+    await page.mouse.down();
+    await page.mouse.move(beamTopIdle.x + 50, beamTopIdle.y + 15, { steps: 5 });
+    await page.mouse.up();
+    expect(await posXInput.inputValue()).toBe(idleX);
+    expect(await posYInput.inputValue()).toBe(idleY);
+    expect(await posZInput.inputValue()).toBe(idleZ);
+
+    // Reset camera back to clean framing after idle orbit
+    await page.getByRole('button', { name: 'Reset View (Home)' }).click();
+
+    // 2. Test command activation & cancellation: toolbar toggle off, Space, Escape, empty-canvas click (and orbit does NOT cancel)
+    await page.getByTestId('tool-move').click();
+    await expect(page.getByTestId('tool-move')).toHaveAttribute('aria-pressed', 'true');
+    // Clicking the active button toggles it off to null
+    await page.getByTestId('tool-move').click();
+    await expect(page.getByTestId('tool-move')).toHaveAttribute('aria-pressed', 'false');
+
+    // Press Space while tool-mate button is focused -> cancels Mate without re-triggering button
+    await page.getByTestId('tool-mate').click();
+    await expect(page.getByTestId('tool-mate')).toHaveAttribute('aria-pressed', 'true');
+    await page.keyboard.press('Space');
+    await expect(page.getByTestId('tool-mate')).toHaveAttribute('aria-pressed', 'false');
+
+    // Press Escape to cancel active command
+    await page.keyboard.press('f');
+    await expect(page.getByTestId('tool-flush')).toHaveAttribute('aria-pressed', 'true');
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('tool-flush')).toHaveAttribute('aria-pressed', 'false');
+
+    // Orbiting on empty canvas (> 5px) does NOT cancel active command, while clicking empty canvas (< 5px) DOES cancel
+    await page.keyboard.press('m');
+    await expect(page.getByTestId('tool-mate')).toHaveAttribute('aria-pressed', 'true');
+    const canvasBox = await assemblyCanvas.boundingBox();
+    expect(canvasBox).not.toBeNull();
+    const emptyX = canvasBox!.x + 36;
+    const emptyY = canvasBox!.y + 72;
+    await page.mouse.move(emptyX, emptyY);
+    await page.mouse.down();
+    await page.mouse.move(emptyX + 32, emptyY + 18, { steps: 4 });
+    await page.mouse.up();
+    await expect(page.getByTestId('tool-mate')).toHaveAttribute('aria-pressed', 'true');
+
+    await page.mouse.click(emptyX, emptyY);
+    await expect(page.getByTestId('tool-mate')).toHaveAttribute('aria-pressed', 'false');
+    await page.getByRole('button', { name: 'Reset View (Home)' }).click();
+
+    // 3. Spawn a new `brace` part via Parts Library `+ Add`, test Always-On Interference Overlay & Auto-Mate in Move mode
+    const braceCard = page.getByTestId('library-part-brace');
+    await expect(braceCard).toContainText('×2');
+    await page.getByTestId('add-part-brace').click();
+    await expect(braceCard).toContainText('×3');
+    await expect(posYInput).toHaveValue('3/4"');
+
+    // Activate Move (G) -> Auto-Mate button appears in Inspector
+    await page.getByTestId('tool-move').click();
+    await expect(page.getByTestId('tool-move')).toHaveAttribute('aria-pressed', 'true');
+    const autoMateBtn = page.getByTestId('auto-mate-button');
+    await expect(autoMateBtn).toBeVisible();
+    await expect(autoMateBtn).toBeEnabled();
+
+    // Move `brace #3` so it visibly intersects `top_beam #1` (partial overlap for unmistakable red crosshatch) -> interference count > 0
+    await posYInput.click();
+    await posYInput.fill(idleY);
+    await posYInput.press('Enter');
+    await posZInput.click();
+    await posZInput.fill('1 1/4"');
+    await posZInput.press('Enter');
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.__knifelineAssemblyTest!.getInterferenceCount()),
+      )
+      .toBeGreaterThan(0);
+
+    // Wait two frames for Three.js crosshatch interference overlay to render, then capture screenshot
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    await maybeCaptureScreenshot(page, 'assembly-interference-automate.png');
+
+    // Center `brace #3` at Z = 0" and overlap the top face of `top_beam #1` by 3/16" (< 1/4") -> click Auto-Mate to snap flush onto top_beam & clear interference!
+    await posZInput.click();
+    await posZInput.fill('0"');
+    await posZInput.press('Enter');
+    // top_beam top face = beamCenterY + 1.75", brace half-thickness = 0.75" -> flush center Y = beamCenterY + 2.5".
+    // Using Inspector math: read beamTopY from test helper
+    const beamTopY = await page.evaluate(() => {
+      const faces = window.__knifelineAssemblyTest!.listFaces('sawhorse-top-beam-1');
+      const top = faces.reduce((a, b) => (b.normal.y > a.normal.y ? b : a));
+      return top.centroid.y;
+    });
+    const overlapY = (beamTopY + 0.75 - 0.1875).toFixed(4);
+    await posYInput.click();
+    await posYInput.fill(overlapY);
+    await posYInput.press('Enter');
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.__knifelineAssemblyTest!.getInterferenceCount()),
+      )
+      .toBeGreaterThan(0);
+
+    await autoMateBtn.click();
+    await expect(page.getByTestId('auto-mate-feedback')).toContainText(/Snapped/i);
+    await expect(page.getByTestId('auto-mate-feedback')).toContainText(/mate/i);
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.__knifelineAssemblyTest!.getInterferenceCount()),
+      )
+      .toBe(0);
+
+    // Delete the extra test brace so Sawhorse is clean for XZ/Y drag & Face Alignment tests
+    await page.getByRole('button', { name: 'Delete Instance' }).click();
+    await expect(braceCard).toContainText('×2');
+
+    // 4. Test XZ drag on `sawhorse-top-beam-1` in Move (G) mode
     const beamTopBefore = await pickVisibleFace('sawhorse-top-beam-1', 'top');
     await page.mouse.click(beamTopBefore.x, beamTopBefore.y);
     await expect(page.getByLabel('Instance label')).toHaveValue('top_beam #1');
@@ -347,7 +493,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     const afterXzZ = await posZInput.inputValue();
     expect(afterXzY).toBe(initialY);
 
-    // 3. Test Shift+drag vertical Y lift on `sawhorse-top-beam-1`
+    // 5. Test Shift+drag vertical Y lift on `sawhorse-top-beam-1`
     const beamTopAfterXz = await pickVisibleFace('sawhorse-top-beam-1', 'top');
     await page.keyboard.down('Shift');
     await page.mouse.move(beamTopAfterXz.x, beamTopAfterXz.y);
@@ -362,13 +508,11 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     expect(await posXInput.inputValue()).toBe(afterXzX);
     expect(await posZInput.inputValue()).toBe(afterXzZ);
 
-    // 4. Test Drop to Floor (Y=0) and scoped Ctrl+Z / Ctrl+Shift+Z undo/redo
+    // 6. Test Drop to Floor (Y=0) and scoped Ctrl+Z / Ctrl+Shift+Z undo/redo
     await page.getByRole('button', { name: 'Drop to Floor (Y=0)' }).click();
-    // top_beam stands on edge (3.5" tall) -> resting on floor puts center at Y = 1 3/4"
     await expect(posYInput).toHaveValue('1 3/4"');
     const afterDropY = await posYInput.inputValue();
 
-    // Blur button so keyboard shortcut goes cleanly to AssemblyView window handler
     await page.evaluate(() => {
       (document.activeElement as HTMLElement | null)?.blur?.();
     });
@@ -383,19 +527,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await page.keyboard.press('Control+z');
     await expect(posYInput).toHaveValue(afterLiftY);
 
-    // 5. Face Alignment: Pick Face A (top_beam front face) & Face B (leg-4 front face), run Mate & Flush
-    await page.getByTestId('tool-mate').click();
-    await expect(page.getByTestId('tool-mate')).toHaveAttribute('aria-pressed', 'true');
-
-    const faceA = await pickVisibleFace('sawhorse-top-beam-1', 'front');
-    await page.mouse.click(faceA.x, faceA.y);
-
-    const faceB = await pickVisibleFace('sawhorse-leg-4', 'front');
-    await page.mouse.click(faceB.x, faceB.y);
-
-    const alignPopover = page.getByTestId('alignment-popover');
-    await expect(alignPopover).toBeVisible();
-
+    // 7. Command-First Face Alignment: Mate (M) & Flush (F) auto-apply on 2nd face click & deselect command + faces
     const readTransform = async () => [
       await posXInput.inputValue(),
       await posYInput.inputValue(),
@@ -407,20 +539,38 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
 
     const preMateTransform = await readTransform();
 
-    // Execute Mate (Face-to-Face) and verify Inspector transform updates
-    await alignPopover.getByRole('button', { name: 'Mate (Face-to-Face)' }).click();
+    await page.getByTestId('tool-mate').click();
+    await expect(page.getByTestId('tool-mate')).toHaveAttribute('aria-pressed', 'true');
+
+    const faceA = await pickVisibleFace('sawhorse-top-beam-1', 'front');
+    await page.mouse.click(faceA.x, faceA.y);
+
+    const faceB = await pickVisibleFace('sawhorse-leg-4', 'front');
+    await page.mouse.click(faceB.x, faceB.y);
+
+    // Mate auto-applied immediately with NO waiting alignment popover, and deselected Mate!
+    await expect(page.getByTestId('alignment-popover')).toHaveCount(0);
+    await expect(page.getByTestId('tool-mate')).toHaveAttribute('aria-pressed', 'false');
     await expect.poll(readTransform).not.toEqual(preMateTransform);
     const postMateTransform = await readTransform();
     const postMatePos = postMateTransform.slice(0, 3);
 
-    // Execute Flush (Same-Side) on the same picked pair and verify Inspector transform updates
-    await alignPopover.getByRole('button', { name: 'Flush (Same-Side)' }).click();
-    await expect.poll(readTransform).not.toEqual(postMateTransform);
-
-    // Verify scoped Ctrl+Z undoes Flush back to Mate state
+    // Now activate Flush (F) via shortcut, pick Face A & Face B -> auto-applies & deselects Flush!
     await page.evaluate(() => {
       (document.activeElement as HTMLElement | null)?.blur?.();
     });
+    await page.keyboard.press('f');
+    await expect(page.getByTestId('tool-flush')).toHaveAttribute('aria-pressed', 'true');
+
+    const faceAFlush = await pickVisibleFace('sawhorse-top-beam-1', 'front');
+    await page.mouse.click(faceAFlush.x, faceAFlush.y);
+    const faceBFlush = await pickVisibleFace('sawhorse-leg-4', 'front');
+    await page.mouse.click(faceBFlush.x, faceBFlush.y);
+
+    await expect(page.getByTestId('tool-flush')).toHaveAttribute('aria-pressed', 'false');
+    await expect.poll(readTransform).not.toEqual(postMateTransform);
+
+    // Verify scoped Ctrl+Z undoes Flush back to Mate state
     await page.keyboard.press('Control+z');
     await expect(posXInput).toHaveValue(postMatePos[0]);
     await expect(posYInput).toHaveValue(postMatePos[1]);
@@ -782,7 +932,16 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
       '0° (Parallel · co-directional)',
     );
 
-    // 4. Angled cross-instance measurement: top_beam #1 front face (+Z) vs leg #4 outer front face (15° angle)
+    // 4. Measure stays active after 2 faces, then clicking ANY piece cancels Measure & selects that piece!
+    await expect(measureBtn).toHaveAttribute('aria-pressed', 'true');
+    await page.mouse.click(beamFront.x, beamFront.y);
+    await expect(measureBtn).toHaveAttribute('aria-pressed', 'false');
+    await expect(popover).toHaveCount(0);
+    await expect(page.getByLabel('Instance label')).toHaveValue('top_beam #1');
+
+    // Re-activate Measure (D) for angled cross-instance measurement: top_beam #1 front face (+Z) vs leg #4 outer front face (15° angle)
+    await page.keyboard.press('d');
+    await expect(measureBtn).toHaveAttribute('aria-pressed', 'true');
     await page.mouse.click(beamFront.x, beamFront.y);
     await page.mouse.click(leg4Front.x, leg4Front.y);
     await expect(popover).toBeVisible();

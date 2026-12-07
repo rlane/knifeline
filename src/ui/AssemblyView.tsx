@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { formatAngle, formatInches, tryParseLength } from '../dsl/units';
+import type { AutoMateResult } from '../geometry/alignment';
 import { measureFaces, type FaceMeasurement } from '../geometry/measurement';
-import {
-  useProjectStore,
-  type AlignmentAction,
-} from '../store/projectStore';
-import type { AssemblyTool, ConvexPart, PartInstance } from '../types';
+import { useProjectStore } from '../store/projectStore';
+import type {
+  AssemblyTool,
+  ConvexPart,
+  PartInstance,
+  ProjectionMode,
+} from '../types';
 import {
   AssemblyScene,
   type FaceBadgePositions,
@@ -42,6 +45,31 @@ function isEditableTarget(target: EventTarget | null): boolean {
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
   if (target.isContentEditable) return true;
   return Boolean(target.closest('[contenteditable="true"]'));
+}
+
+function hasOpenModal(): boolean {
+  if (typeof document === 'undefined') return false;
+  return Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'));
+}
+
+function formatAutoMateFeedback(result: AutoMateResult): string {
+  if (!result.applied) {
+    return 'No parallel faces within 1/4"';
+  }
+  const parts: string[] = [];
+  if (result.matesApplied > 0) {
+    parts.push(
+      `${result.matesApplied} ${result.matesApplied === 1 ? 'mate' : 'mates'}`,
+    );
+  }
+  if (result.flushesApplied > 0) {
+    parts.push(
+      `${result.flushesApplied} ${result.flushesApplied === 1 ? 'flush' : 'flushes'}`,
+    );
+  }
+  const summary = parts.length > 0 ? parts.join(', ') : 'aligned';
+  const distLabel = formatInches(result.totalMoveDistance, 32);
+  return `Snapped ${summary} (${distLabel})`;
 }
 
 function cleanZero(n: number): number {
@@ -341,6 +369,7 @@ export function AssemblyView() {
   const activeTool = useProjectStore((s) => s.activeTool);
   const facePickA = useProjectStore((s) => s.facePickA);
   const facePickB = useProjectStore((s) => s.facePickB);
+  const lastParallelPair = useProjectStore((s) => s.lastParallelPair);
   const gridSnap = useProjectStore((s) => s.settings.gridSnap);
   const angleSnap = useProjectStore((s) => s.settings.angleSnap);
   const pastCount = useProjectStore((s) => s.past.length);
@@ -359,9 +388,13 @@ export function AssemblyView() {
     (s) => s.deleteSelectedInstance,
   );
   const dropSelectedToFloor = useProjectStore((s) => s.dropSelectedToFloor);
+  const autoMateSelectedInstance = useProjectStore(
+    (s) => s.autoMateSelectedInstance,
+  );
   const setActiveTool = useProjectStore((s) => s.setActiveTool);
   const clearFacePicks = useProjectStore((s) => s.clearFacePicks);
-  const applyFaceAlignment = useProjectStore((s) => s.applyFaceAlignment);
+  const flipLastParallel = useProjectStore((s) => s.flipLastParallel);
+  const clearLastParallelPair = useProjectStore((s) => s.clearLastParallelPair);
   const undoAssembly = useProjectStore((s) => s.undoAssembly);
   const redoAssembly = useProjectStore((s) => s.redoAssembly);
   const setGridSnap = useProjectStore((s) => s.setGridSnap);
@@ -371,6 +404,12 @@ export function AssemblyView() {
   const viewportContainerRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<AssemblyScene | null>(null);
 
+  const [projectionMode, setProjectionMode] =
+    useState<ProjectionMode>('perspective');
+  const [autoMateFeedback, setAutoMateFeedback] = useState<{
+    applied: boolean;
+    message: string;
+  } | null>(null);
   const [verticalDrag, setVerticalDrag] = useState<VerticalDragReadout>({
     active: false,
     deltaY: 0,
@@ -432,6 +471,9 @@ export function AssemblyView() {
     const scene = new AssemblyScene(container, {
       onSelectInstance: (id) => {
         useProjectStore.getState().selectInstance(id);
+      },
+      onCancelCommand: () => {
+        useProjectStore.getState().cancelActiveCommand(true);
       },
       onPickFace: (instanceId, faceId) => {
         useProjectStore.getState().pickFace(instanceId, faceId);
@@ -507,10 +549,49 @@ export function AssemblyView() {
     isPartOrphaned,
   ]);
 
-  // Keyboard shortcuts (ignored when an input/textarea/select has focus)
+  // Auto-dismiss non-blocking Parallel flip toast after 4 seconds
+  useEffect(() => {
+    if (!lastParallelPair) return;
+    const timer = window.setTimeout(() => {
+      clearLastParallelPair();
+    }, 4000);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [lastParallelPair, clearLastParallelPair]);
+
+  // Clear Auto-Mate feedback when selection or active tool changes
+  useEffect(() => {
+    setAutoMateFeedback(null);
+  }, [selectedInstanceId, activeTool]);
+
+  // Auto-dismiss Auto-Mate inline feedback after 4 seconds
+  useEffect(() => {
+    if (!autoMateFeedback) return;
+    const timer = window.setTimeout(() => {
+      setAutoMateFeedback(null);
+    }, 4000);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [autoMateFeedback]);
+
+  // Sync projection mode with Three.js AssemblyScene
+  const handleSetProjectionMode = useCallback((nextMode: ProjectionMode) => {
+    setProjectionMode(nextMode);
+    sceneRef.current?.setProjectionMode(nextMode);
+  }, []);
+
+  // Keyboard shortcuts (ignored when an input/textarea/select or modal has focus)
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || isEditableTarget(event.target)) return;
+      if (
+        event.defaultPrevented ||
+        isEditableTarget(event.target) ||
+        hasOpenModal()
+      ) {
+        return;
+      }
 
       const key = event.key.toLowerCase();
       const hasMod = event.ctrlKey || event.metaKey;
@@ -538,6 +619,15 @@ export function AssemblyView() {
       }
 
       if (hasMod || event.altKey) return;
+
+      if (event.key === ' ' || event.code === 'Space') {
+        const st = useProjectStore.getState();
+        if (st.activeTool !== null || st.facePickA || st.facePickB) {
+          event.preventDefault();
+          st.cancelActiveCommand(false);
+        }
+        return;
+      }
 
       switch (key) {
         case 'g':
@@ -570,10 +660,9 @@ export function AssemblyView() {
           break;
         case 'escape': {
           const st = useProjectStore.getState();
-          if (st.facePickA || st.facePickB) {
-            st.clearFacePicks();
-          } else if (st.activeTool !== 'move') {
-            st.setActiveTool('move');
+          if (st.activeTool !== null || st.facePickA || st.facePickB) {
+            event.preventDefault();
+            st.cancelActiveCommand(false);
           } else if (st.selectedInstanceId) {
             st.selectInstance(null);
           }
@@ -674,12 +763,14 @@ export function AssemblyView() {
     [selectedInstance, selectedEulerDeg, updateInstanceTransform],
   );
 
-  const handleAlignAction = useCallback(
-    (action: AlignmentAction) => {
-      applyFaceAlignment(action);
-    },
-    [applyFaceAlignment],
-  );
+  const handleAutoMate = useCallback(() => {
+    const result = autoMateSelectedInstance();
+    if (!result) return;
+    setAutoMateFeedback({
+      applied: result.applied,
+      message: formatAutoMateFeedback(result),
+    });
+  }, [autoMateSelectedInstance]);
 
   const selectedIsOrphaned = selectedInstance
     ? isPartOrphaned(selectedInstance.partId)
@@ -848,7 +939,15 @@ export function AssemblyView() {
         {/* Top-Left Subtle Hint + Live ΔY Badge */}
         <div className="pointer-events-none absolute top-3 left-3 z-10 flex flex-col items-start gap-1.5">
           <div className="rounded-md border border-[#2E3440]/70 bg-[#14171C]/80 px-2.5 py-1 text-[11px] text-[#9AA2B1] backdrop-blur-sm">
-            Drag: XZ · Shift+Drag: Vertical (Y) · Pick 2 faces to align or measure
+            {activeTool === null
+              ? 'Click a part to select · G Move · R Rotate · P/M/F Align · D Measure'
+              : activeTool === 'move'
+                ? 'Move: Drag XZ · Shift+Drag Vertical (Y) · Esc/Space to cancel'
+                : activeTool === 'rotate'
+                  ? 'Rotate: Drag gizmo rings · Esc/Space to cancel'
+                  : activeTool === 'measure'
+                    ? 'Measure: Pick 2 faces · Esc/Space or click a 3rd piece to exit'
+                    : `${activeTool === 'parallel' ? 'Parallel' : activeTool === 'mate' ? 'Mate' : 'Flush'}: Pick Face A (moving), then Face B (target) · Esc/Space to cancel`}
           </div>
           {verticalDrag.active && (
             <div
@@ -885,6 +984,40 @@ export function AssemblyView() {
           >
             Redo
           </button>
+          <div
+            role="group"
+            aria-label="Camera projection"
+            className="flex items-center rounded-md border border-[#2E3440] bg-[#20242B]/90 p-0.5 shadow-lg backdrop-blur-sm"
+          >
+            <button
+              type="button"
+              data-testid="projection-persp"
+              aria-pressed={projectionMode === 'perspective'}
+              onClick={() => handleSetProjectionMode('perspective')}
+              title="Perspective camera projection"
+              className={`cursor-pointer rounded px-2 py-1 text-xs font-medium transition-colors ${
+                projectionMode === 'perspective'
+                  ? 'bg-[#E08E45] font-semibold text-[#181B20] shadow-sm'
+                  : 'text-[#9AA2B1] hover:bg-[#262B34] hover:text-[#E6E8EC]'
+              }`}
+            >
+              Persp
+            </button>
+            <button
+              type="button"
+              data-testid="projection-ortho"
+              aria-pressed={projectionMode === 'orthographic'}
+              onClick={() => handleSetProjectionMode('orthographic')}
+              title="Orthographic camera projection"
+              className={`cursor-pointer rounded px-2 py-1 text-xs font-medium transition-colors ${
+                projectionMode === 'orthographic'
+                  ? 'bg-[#E08E45] font-semibold text-[#181B20] shadow-sm'
+                  : 'text-[#9AA2B1] hover:bg-[#262B34] hover:text-[#E6E8EC]'
+              }`}
+            >
+              Ortho
+            </button>
+          </div>
           <button
             type="button"
             onClick={() => sceneRef.current?.resetView()}
@@ -1011,75 +1144,22 @@ export function AssemblyView() {
             </div>
           )}
 
-          {/* Contextual Alignment Popover when Face A & Face B are picked */}
-          {isAlignMode && facePickA && facePickB && (
+          {/* Non-blocking Parallel 180° Flip toast (activeTool is already null) */}
+          {lastParallelPair && activeTool === null && (
             <div
-              role="dialog"
-              aria-label="Face Alignment Actions"
-              data-testid="alignment-popover"
-              className="pointer-events-auto rounded-xl border border-[#2E3440] bg-[#20242B]/95 px-3.5 py-2.5 shadow-2xl backdrop-blur-md"
+              role="status"
+              data-testid="parallel-flip-toast"
+              className="pointer-events-auto flex items-center gap-2.5 rounded-lg border border-[#2E3440] bg-[#20242B]/95 px-3 py-1.5 text-xs text-[#E6E8EC] shadow-xl backdrop-blur-md"
             >
-              <div className="mb-2 flex items-center justify-between gap-4">
-                <div className="text-xs font-semibold text-[#E6E8EC]">
-                  Align{' '}
-                  <span className="text-[#E08E45]">
-                    Face A ({faceAInstance?.label ?? 'Move'})
-                  </span>{' '}
-                  →{' '}
-                  <span className="text-[#38BDF8]">
-                    Face B ({faceBInstance?.label ?? 'Target'})
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={clearFacePicks}
-                  className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] text-[#9AA2B1] transition-colors hover:bg-[#262B34] hover:text-[#E6E8EC]"
-                >
-                  Clear
-                </button>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => handleAlignAction('parallel')}
-                  className={`cursor-pointer rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-                    activeTool === 'parallel'
-                      ? 'bg-[#E08E45] text-[#181B20] shadow-sm hover:bg-[#EA9E59]'
-                      : 'bg-[#262B34] text-[#E6E8EC] ring-1 ring-[#2E3440] hover:bg-[#2F3642]'
-                  }`}
-                >
-                  Make Parallel
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleAlignAction('flip')}
-                  className="cursor-pointer rounded-md bg-[#262B34] px-3 py-1.5 text-xs font-medium text-[#E6E8EC] ring-1 ring-[#2E3440] transition-colors hover:bg-[#2F3642]"
-                >
-                  Flip 180°
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleAlignAction('mate')}
-                  className={`cursor-pointer rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-                    activeTool === 'mate'
-                      ? 'bg-[#E08E45] text-[#181B20] shadow-sm hover:bg-[#EA9E59]'
-                      : 'bg-[#262B34] text-[#E6E8EC] ring-1 ring-[#2E3440] hover:bg-[#2F3642]'
-                  }`}
-                >
-                  Mate (Face-to-Face)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleAlignAction('flush')}
-                  className={`cursor-pointer rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-                    activeTool === 'flush'
-                      ? 'bg-[#E08E45] text-[#181B20] shadow-sm hover:bg-[#EA9E59]'
-                      : 'bg-[#262B34] text-[#E6E8EC] ring-1 ring-[#2E3440] hover:bg-[#2F3642]'
-                  }`}
-                >
-                  Flush (Same-Side)
-                </button>
-              </div>
+              <span>Made parallel</span>
+              <span className="text-[#9AA2B1]">—</span>
+              <button
+                type="button"
+                onClick={() => flipLastParallel()}
+                className="cursor-pointer rounded bg-[#262B34] px-2.5 py-0.5 text-xs font-medium text-[#E08E45] ring-1 ring-[#E08E45]/40 transition-colors hover:bg-[#2F3642]"
+              >
+                Flip 180°
+              </button>
             </div>
           )}
 
@@ -1095,7 +1175,7 @@ export function AssemblyView() {
                 <button
                   key={tool.id}
                   type="button"
-                  onClick={() => setActiveTool(tool.id)}
+                  onClick={() => setActiveTool(active ? null : tool.id)}
                   aria-pressed={active}
                   data-testid={`tool-${tool.id}`}
                   className={`cursor-pointer rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors ${
@@ -1173,6 +1253,46 @@ export function AssemblyView() {
             </div>
           )}
         </div>
+
+        {/* Move Mode: Prominent Auto-Mate Section */}
+        {activeTool === 'move' && (
+          <div className="border-b border-[#2E3440] bg-[#20242B]/55 px-4 py-3.5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-semibold tracking-wide text-[#E6E8EC]">
+                Move Assist
+              </h3>
+              <span className="rounded bg-[#E08E45]/15 px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#E08E45]">
+                &lt; 1/4&quot;
+              </span>
+            </div>
+            <button
+              type="button"
+              data-testid="auto-mate-button"
+              disabled={!selectedInstance}
+              onClick={handleAutoMate}
+              className="mt-2.5 w-full cursor-pointer rounded-md bg-[#E08E45] px-3 py-2 text-xs font-semibold text-[#181B20] shadow-sm transition-colors hover:bg-[#EA9E59] disabled:cursor-not-allowed disabled:bg-[#262B34] disabled:text-[#9AA2B1] disabled:ring-1 disabled:ring-[#2E3440]"
+            >
+              Auto-Mate
+            </button>
+            <p className="mt-1.5 text-[11px] leading-snug text-[#9AA2B1]">
+              Mates &amp; flushes nearby parallel faces (&lt; 1/4&quot;, no
+              rotation)
+            </p>
+            {autoMateFeedback && (
+              <div
+                role="status"
+                data-testid="auto-mate-feedback"
+                className={`mt-2 rounded-md border px-2.5 py-1.5 text-[11px] font-medium ${
+                  autoMateFeedback.applied
+                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                    : 'border-[#2E3440] bg-[#181B20] text-[#9AA2B1]'
+                }`}
+              >
+                {autoMateFeedback.message}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Transform Section */}
         {selectedInstance && (

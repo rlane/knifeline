@@ -3,10 +3,12 @@ import { create } from 'zustand';
 import { DEFAULT_KERF, evaluateCutScript, SAWHORSE_DSL } from '../dsl/evaluator';
 import {
   alignFacesParallel,
+  autoMateInstance,
   dropInstanceToFloor,
   flipParallelFace,
   flushFaces,
   mateFaces,
+  type AutoMateResult,
 } from '../geometry/alignment';
 import {
   openProjectFromDisk,
@@ -31,6 +33,12 @@ import type {
 export interface FacePick {
   instanceId: string;
   faceId: string;
+}
+
+export interface ParallelFlipContext {
+  facePickA: FacePick;
+  facePickB: FacePick;
+  id: number;
 }
 
 export type AlignmentAction = 'parallel' | 'flip' | 'mate' | 'flush';
@@ -63,9 +71,10 @@ export interface ProjectStoreState {
   // Assembly state
   instances: PartInstance[];
   selectedInstanceId: string | null;
-  activeTool: AssemblyTool;
+  activeTool: AssemblyTool | null;
   facePickA: FacePick | null;
   facePickB: FacePick | null;
+  lastParallelPair: ParallelFlipContext | null;
 
   // Scoped Assembly undo/redo history
   past: PartInstance[][];
@@ -100,12 +109,16 @@ export interface ProjectStoreState {
   duplicateSelectedInstance: () => PartInstance | null;
   deleteSelectedInstance: () => void;
   dropSelectedToFloor: () => void;
+  autoMateSelectedInstance: () => AutoMateResult | null;
 
   // Tool & face-alignment actions
-  setActiveTool: (tool: AssemblyTool) => void;
+  setActiveTool: (tool: AssemblyTool | null) => void;
+  cancelActiveCommand: (deselectInstance?: boolean) => void;
   pickFace: (instanceId: string, faceId: string) => void;
   clearFacePicks: () => void;
   applyFaceAlignment: (action: AlignmentAction) => boolean;
+  flipLastParallel: () => boolean;
+  clearLastParallelPair: () => void;
 
   // Scoped Assembly undo/redo
   pushAssemblySnapshot: () => void;
@@ -424,13 +437,24 @@ export function createDefaultSawhorseInstances(
       )
       .normalize();
 
+    const probeGussetBounds = computeWorldBounds(
+      {
+        id: 'probe-gusset',
+        label: 'probe-gusset',
+        partId: 'gusset',
+        position: [0, 0, 0],
+        quaternion: quatTuple(qGusset),
+      },
+      gussetPart,
+    );
+    const beamBottomY = beamCenterY - beamWidth / 2;
     const gussetX =
       legXOffset +
-      legPart.dimensions.thickness / 2 +
-      gussetPart.dimensions.thickness / 2;
+      probeBounds.maxX -
+      probeGussetBounds.minX;
     const gussetY = Math.max(
-      gussetPart.dimensions.width / 2,
-      legHeight - beamWidth - gussetPart.dimensions.width * 0.35,
+      -probeGussetBounds.minY,
+      beamBottomY - probeGussetBounds.maxY,
     );
 
     instances.push(
@@ -475,9 +499,10 @@ function buildInitialState() {
     partCache,
     instances,
     selectedInstanceId: null as string | null,
-    activeTool: 'move' as AssemblyTool,
+    activeTool: null as AssemblyTool | null,
     facePickA: null as FacePick | null,
     facePickB: null as FacePick | null,
+    lastParallelPair: null as ParallelFlipContext | null,
     past: [] as PartInstance[][],
     future: [] as PartInstance[][],
   };
@@ -625,7 +650,17 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
   },
 
   selectInstance: (id: string | null) => {
-    set({ selectedInstanceId: id });
+    set((state) => {
+      if (state.activeTool === 'measure' && state.facePickA && state.facePickB) {
+        return {
+          activeTool: null,
+          facePickA: null,
+          facePickB: null,
+          selectedInstanceId: id,
+        };
+      }
+      return { selectedInstanceId: id };
+    });
   },
 
   pushAssemblySnapshot: () => {
@@ -660,6 +695,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           state.facePickB && ids.has(state.facePickB.instanceId)
             ? state.facePickB
             : null,
+        lastParallelPair: null,
         isDirty: true,
       };
     });
@@ -690,6 +726,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           state.facePickB && ids.has(state.facePickB.instanceId)
             ? state.facePickB
             : null,
+        lastParallelPair: null,
         isDirty: true,
       };
     });
@@ -857,39 +894,103 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     });
   },
 
-  setActiveTool: (tool: AssemblyTool) => {
+  autoMateSelectedInstance: () => {
+    const state = get();
+    if (!state.selectedInstanceId) return null;
+    const selected = state.instances.find(
+      (inst) => inst.id === state.selectedInstanceId,
+    );
+    if (!selected) return null;
+
+    const resolvedParts = new Map<string, ConvexPart>();
+    for (const inst of state.instances) {
+      if (!resolvedParts.has(inst.partId)) {
+        const part =
+          state.evaluation.parts.get(inst.partId) ??
+          state.partCache.get(inst.partId);
+        if (part) {
+          resolvedParts.set(inst.partId, part);
+        }
+      }
+    }
+
+    const result = autoMateInstance(
+      selected,
+      resolvedParts,
+      state.instances,
+      0.25,
+    );
+
+    if (result.applied) {
+      set((curr) => {
+        const idx = curr.instances.findIndex((inst) => inst.id === selected.id);
+        if (idx === -1) return curr;
+        const nextInstances = curr.instances.slice();
+        nextInstances[idx] = result.instance;
+
+        return {
+          past: pushPast(curr.past, curr.instances),
+          future: [],
+          instances: nextInstances,
+          selectedInstanceId: result.instance.id,
+          isDirty: true,
+        };
+      });
+    }
+
+    return result;
+  },
+
+  setActiveTool: (tool: AssemblyTool | null) => {
     set((state) => {
-      const isAlignTool =
-        tool === 'parallel' || tool === 'mate' || tool === 'flush';
-      const isFacePickTool = isAlignTool || tool === 'measure';
-      if (!isFacePickTool) {
-        return { activeTool: tool, facePickA: null, facePickB: null };
+      if (tool === state.activeTool) {
+        return state;
       }
-      if (
-        isAlignTool &&
-        state.facePickA &&
-        state.facePickB &&
-        state.facePickA.instanceId === state.facePickB.instanceId
-      ) {
-        return { activeTool: tool, facePickA: null, facePickB: null };
-      }
-      return { activeTool: tool };
+      return {
+        activeTool: tool,
+        facePickA: null,
+        facePickB: null,
+        lastParallelPair: null,
+      };
     });
+  },
+
+  cancelActiveCommand: (deselectInstance = false) => {
+    set((state) => ({
+      activeTool: null,
+      facePickA: null,
+      facePickB: null,
+      lastParallelPair: null,
+      selectedInstanceId: deselectInstance ? null : state.selectedInstanceId,
+    }));
   },
 
   pickFace: (instanceId: string, faceId: string) => {
     set((state) => {
-      // First pick (or reset after both picks were set)
-      if (!state.facePickA || state.facePickB) {
-        return {
-          facePickA: { instanceId, faceId },
-          facePickB: null,
-          selectedInstanceId: instanceId,
-        };
-      }
+      const tool = state.activeTool;
 
-      // Measure tool supports picking two distinct faces on the SAME instance or across instances
-      if (state.activeTool === 'measure') {
+      // Measure tool lifecycle:
+      // 1st click -> Face A
+      // 2nd click -> Face B (stays active)
+      // 3rd click on any piece -> cancels Measure & selects that piece
+      if (tool === 'measure') {
+        if (state.facePickA && state.facePickB) {
+          return {
+            activeTool: null,
+            facePickA: null,
+            facePickB: null,
+            selectedInstanceId: instanceId,
+          };
+        }
+
+        if (!state.facePickA) {
+          return {
+            facePickA: { instanceId, faceId },
+            facePickB: null,
+            selectedInstanceId: instanceId,
+          };
+        }
+
         if (
           state.facePickA.instanceId === instanceId &&
           state.facePickA.faceId === faceId
@@ -899,28 +1000,151 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
             selectedInstanceId: instanceId,
           };
         }
+
         return {
           facePickB: { instanceId, faceId },
         };
       }
 
-      // Alignment tools: clicking a face on the same moving part updates Face A rather than self-aligning
-      if (state.facePickA.instanceId === instanceId) {
+      // Command-first alignment tools (parallel, mate, flush):
+      // 1st click -> Face A
+      // 2nd click on same instance -> replaces Face A
+      // 2nd click on different instance -> IMMEDIATELY apply, push undo, and deselect command & faces
+      if (tool === 'parallel' || tool === 'mate' || tool === 'flush') {
+        if (!state.facePickA || state.facePickA.instanceId === instanceId) {
+          return {
+            facePickA: { instanceId, faceId },
+            facePickB: null,
+            selectedInstanceId: instanceId,
+          };
+        }
+
+        const movingIdx = state.instances.findIndex(
+          (inst) => inst.id === state.facePickA!.instanceId,
+        );
+        const target = state.instances.find((inst) => inst.id === instanceId);
+        if (movingIdx === -1 || !target) {
+          return {
+            activeTool: null,
+            facePickA: null,
+            facePickB: null,
+          };
+        }
+
+        const moving = state.instances[movingIdx];
+        const movingPart =
+          state.evaluation.parts.get(moving.partId) ??
+          state.partCache.get(moving.partId);
+        const targetPart =
+          state.evaluation.parts.get(target.partId) ??
+          state.partCache.get(target.partId);
+
+        const faceA = findPartFace(movingPart, state.facePickA.faceId);
+        const faceB = findPartFace(targetPart, faceId);
+        if (!faceA || !faceB) {
+          return {
+            activeTool: null,
+            facePickA: null,
+            facePickB: null,
+          };
+        }
+
+        let aligned: PartInstance;
+        if (tool === 'parallel') {
+          aligned = alignFacesParallel(moving, faceA, target, faceB, 'opposing');
+        } else if (tool === 'mate') {
+          aligned = mateFaces(moving, faceA, target, faceB);
+        } else {
+          aligned = flushFaces(moving, faceA, target, faceB);
+        }
+
+        const nextInstances = state.instances.slice();
+        nextInstances[movingIdx] = aligned;
+
         return {
-          facePickA: { instanceId, faceId },
-          selectedInstanceId: instanceId,
+          past: pushPast(state.past, state.instances),
+          future: [],
+          instances: nextInstances,
+          selectedInstanceId: aligned.id,
+          activeTool: null,
+          facePickA: null,
+          facePickB: null,
+          lastParallelPair:
+            tool === 'parallel'
+              ? {
+                  facePickA: { ...state.facePickA },
+                  facePickB: { instanceId, faceId },
+                  id: (state.lastParallelPair?.id ?? 0) + 1,
+                }
+              : null,
+          isDirty: true,
         };
       }
 
-      // Second pick on a distinct target part sets Face B
+      // No face-picking command active: just select the clicked piece
       return {
-        facePickB: { instanceId, faceId },
+        selectedInstanceId: instanceId,
       };
     });
   },
 
   clearFacePicks: () => {
     set({ facePickA: null, facePickB: null });
+  },
+
+  flipLastParallel: () => {
+    const state = get();
+    const pair = state.lastParallelPair;
+    if (!pair) return false;
+    if (pair.facePickA.instanceId === pair.facePickB.instanceId) return false;
+
+    const movingIdx = state.instances.findIndex(
+      (inst) => inst.id === pair.facePickA.instanceId,
+    );
+    const target = state.instances.find(
+      (inst) => inst.id === pair.facePickB.instanceId,
+    );
+    if (movingIdx === -1 || !target) return false;
+
+    const moving = state.instances[movingIdx];
+    const movingPart =
+      state.evaluation.parts.get(moving.partId) ??
+      state.partCache.get(moving.partId);
+    const targetPart =
+      state.evaluation.parts.get(target.partId) ??
+      state.partCache.get(target.partId);
+
+    const faceA = findPartFace(movingPart, pair.facePickA.faceId);
+    const faceB = findPartFace(targetPart, pair.facePickB.faceId);
+    if (!faceA || !faceB) return false;
+
+    const flipped = flipParallelFace(moving, faceA, target, faceB);
+
+    set((curr) => {
+      const idx = curr.instances.findIndex((inst) => inst.id === moving.id);
+      if (idx === -1) return curr;
+      const nextInstances = curr.instances.slice();
+      nextInstances[idx] = flipped;
+      return {
+        past: pushPast(curr.past, curr.instances),
+        future: [],
+        instances: nextInstances,
+        selectedInstanceId: flipped.id,
+        lastParallelPair: curr.lastParallelPair
+          ? {
+              ...curr.lastParallelPair,
+              id: curr.lastParallelPair.id + 1,
+            }
+          : null,
+        isDirty: true,
+      };
+    });
+
+    return true;
+  },
+
+  clearLastParallelPair: () => {
+    set({ lastParallelPair: null });
   },
 
   applyFaceAlignment: (action: AlignmentAction) => {
@@ -1029,8 +1253,10 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       partCache,
       instances: loadedInstances,
       selectedInstanceId: null,
+      activeTool: null,
       facePickA: null,
       facePickB: null,
+      lastParallelPair: null,
       past: [],
       future: [],
     });
@@ -1095,9 +1321,10 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       partCache: new Map<string, ConvexPart>(),
       instances: [],
       selectedInstanceId: null,
-      activeTool: 'move',
+      activeTool: null,
       facePickA: null,
       facePickB: null,
+      lastParallelPair: null,
       past: [],
       future: [],
     });

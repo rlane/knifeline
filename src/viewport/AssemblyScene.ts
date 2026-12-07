@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { getWorldFaceFrame } from '../geometry/alignment';
+import { computeAssemblyInterferences } from '../geometry/interference';
 import { measureFaces } from '../geometry/measurement';
 import { buildFaceOverlayGeometry, buildPartGeometry } from '../geometry/meshBuilder';
 import type { FacePick } from '../store/projectStore';
@@ -12,13 +13,14 @@ import type {
   Face,
   GridSnapSettings,
   PartInstance,
+  ProjectionMode,
   Vec3,
 } from '../types';
 
 export interface AssemblySceneState {
   instances: PartInstance[];
   selectedInstanceId: string | null;
-  activeTool: AssemblyTool;
+  activeTool: AssemblyTool | null;
   facePickA: FacePick | null;
   facePickB: FacePick | null;
   gridSnap: GridSnapSettings;
@@ -40,6 +42,7 @@ export interface FaceBadgePositions {
 
 export interface AssemblySceneCallbacks {
   onSelectInstance: (instanceId: string | null) => void;
+  onCancelCommand: () => void;
   onPickFace: (instanceId: string, faceId: string) => void;
   onTransformStart: () => void;
   onTransformUpdate: (
@@ -63,6 +66,8 @@ export interface AssemblyTestHelper {
     instanceId: string,
   ) => { id: string; normal: Vec3; centroid: Vec3 }[];
   getMeasurementHelperCount: () => number;
+  getInterferenceCount: () => number;
+  getProjectionMode: () => ProjectionMode;
 }
 
 declare global {
@@ -113,12 +118,13 @@ const EDGE_SELECTED_COLOR = 0xe08e45;
 const EDGE_ORPHAN_COLOR = 0xf59e0b;
 const AMBER_HEX = 0xe08e45;
 const CYAN_HEX = 0x38bdf8;
+const INTERFERENCE_RED_HEX = 0xef4444;
 
 const GRAZING_RAY_Y_EPSILON = 0.05;
 const TOP_DOWN_CAM_H_EPSILON = 1e-3;
-const MAX_RAY_T = 2000;
+const MAX_RAY_T = 3500;
 const MAX_DRAG_DELTA = 300;
-const CLICK_DRAG_THRESHOLD_PX = 4;
+const CLICK_DRAG_THRESHOLD_PX = 5;
 
 const NOOP_RAYCAST: THREE.Object3D['raycast'] = () => {};
 
@@ -185,7 +191,84 @@ function createPineGrainTexture(): THREE.CanvasTexture | null {
   return texture;
 }
 
-function isFacePickTool(tool: AssemblyTool): boolean {
+function createInterferenceHatchTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  // Translucent red tint background so diagonal crosshatch lines stand out crisply
+  ctx.fillStyle = 'rgba(239, 68, 68, 0.28)';
+  ctx.fillRect(0, 0, size, size);
+
+  // Crisp #EF4444 diagonal crisscross hatch lines (seamlessly tileable)
+  ctx.strokeStyle = '#EF4444';
+  ctx.lineWidth = 7;
+  const step = 64;
+  for (let offset = -size; offset <= size * 2; offset += step) {
+    ctx.beginPath();
+    ctx.moveTo(offset, 0);
+    ctx.lineTo(offset + size, size);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(offset, size);
+    ctx.lineTo(offset + size, 0);
+    ctx.stroke();
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+/**
+ * Computes uniform world-space triplanar/box UVs (in inches) on a world-space
+ * interference BufferGeometry so diagonal hatch spacing stays crisp and uniform.
+ */
+function applyWorldBoxUVs(geometry: THREE.BufferGeometry, uvScale = 0.5): void {
+  const posAttr = geometry.getAttribute('position');
+  const normAttr = geometry.getAttribute('normal');
+  if (!posAttr || !normAttr) return;
+
+  const count = posAttr.count;
+  const uvs = new Float32Array(count * 2);
+  for (let i = 0; i < count; i++) {
+    const x = posAttr.getX(i);
+    const y = posAttr.getY(i);
+    const z = posAttr.getZ(i);
+    const ax = Math.abs(normAttr.getX(i));
+    const ay = Math.abs(normAttr.getY(i));
+    const az = Math.abs(normAttr.getZ(i));
+
+    let u: number;
+    let v: number;
+    if (ax >= ay && ax >= az) {
+      u = z * uvScale;
+      v = y * uvScale;
+    } else if (ay >= ax && ay >= az) {
+      u = x * uvScale;
+      v = z * uvScale;
+    } else {
+      u = x * uvScale;
+      v = y * uvScale;
+    }
+
+    uvs[i * 2] = u;
+    uvs[i * 2 + 1] = v;
+  }
+
+  geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+}
+
+function isFacePickTool(tool: AssemblyTool | null): boolean {
   return (
     tool === 'parallel' ||
     tool === 'mate' ||
@@ -200,19 +283,25 @@ export class AssemblyScene {
 
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
-  private camera: THREE.PerspectiveCamera;
+  private perspCamera: THREE.PerspectiveCamera;
+  private orthoCamera: THREE.OrthographicCamera;
+  private activeCamera: THREE.PerspectiveCamera | THREE.OrthographicCamera;
+  private projectionMode: ProjectionMode = 'perspective';
   private orbitControls: OrbitControls;
   private transformControls: TransformControls;
   private transformHelper: THREE.Object3D;
 
   private partsGroup: THREE.Group;
   private overlaysGroup: THREE.Group;
+  private interferenceGroup: THREE.Group;
   private measurementGroup: THREE.Group;
   private helpersGroup: THREE.Group;
   private dropLine: THREE.Line;
   private dropMarker: THREE.Mesh;
 
   private woodTexture: THREE.CanvasTexture | null;
+  private interferenceTexture: THREE.CanvasTexture | null;
+  private interferenceCount = 0;
   private entries = new Map<string, InstanceRenderEntry>();
   private state: AssemblySceneState | null = null;
 
@@ -222,6 +311,7 @@ export class AssemblyScene {
   private dragState: DragState | null = null;
   private hoverFace: HoverFaceState | null = null;
   private emptyPointerDown: { x: number; y: number } | null = null;
+  private idlePartPointerDown: { x: number; y: number; instanceId: string } | null = null;
   private isSyncingFromStore = false;
   private rotateSnapshotPushed = false;
   private hasInitialFramed = false;
@@ -243,8 +333,22 @@ export class AssemblyScene {
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(BG_COLOR);
 
-    this.camera = new THREE.PerspectiveCamera(40, width / height, 0.25, 2500);
-    this.camera.position.set(44, 34, 52);
+    const aspect = width / height;
+    this.perspCamera = new THREE.PerspectiveCamera(40, aspect, 0.25, 2500);
+    this.perspCamera.position.set(44, 34, 52);
+
+    const initHalfH = 26;
+    const initHalfW = initHalfH * aspect;
+    this.orthoCamera = new THREE.OrthographicCamera(
+      -initHalfW,
+      initHalfW,
+      initHalfH,
+      -initHalfH,
+      -500,
+      2500,
+    );
+    this.orthoCamera.position.copy(this.perspCamera.position);
+    this.activeCamera = this.perspCamera;
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -276,6 +380,7 @@ export class AssemblyScene {
     this.scene.add(underLight);
 
     this.woodTexture = createPineGrainTexture();
+    this.interferenceTexture = createInterferenceHatchTexture();
 
     // Non-raycastable floor grid at Y = 0 so users can orbit below Y = 0 to pick underside faces
     const floorGrid = new THREE.GridHelper(160, 40, 0x3b4454, 0x222732);
@@ -302,6 +407,10 @@ export class AssemblyScene {
     this.overlaysGroup = new THREE.Group();
     this.overlaysGroup.name = 'FaceOverlays';
     this.scene.add(this.overlaysGroup);
+
+    this.interferenceGroup = new THREE.Group();
+    this.interferenceGroup.name = 'InterferenceOverlays';
+    this.scene.add(this.interferenceGroup);
 
     this.measurementGroup = new THREE.Group();
     this.measurementGroup.name = 'MeasurementHelpers';
@@ -355,12 +464,14 @@ export class AssemblyScene {
     window.addEventListener('keyup', this.handleKeyUp);
 
     // OrbitControls: Right-drag or Left-drag (on empty space / Alt+Left) to orbit, Middle to pan, Scroll to zoom
-    this.orbitControls = new OrbitControls(this.camera, dom);
+    this.orbitControls = new OrbitControls(this.activeCamera, dom);
     this.orbitControls.enableDamping = true;
     this.orbitControls.dampingFactor = 0.08;
     this.orbitControls.screenSpacePanning = true;
     this.orbitControls.minDistance = 6;
     this.orbitControls.maxDistance = 600;
+    this.orbitControls.minZoom = 0.05;
+    this.orbitControls.maxZoom = 20;
     // Allow orbiting below Y = 0 to pick underside faces!
     this.orbitControls.minPolarAngle = 0.02;
     this.orbitControls.maxPolarAngle = Math.PI - 0.02;
@@ -373,7 +484,7 @@ export class AssemblyScene {
     this.orbitControls.update();
 
     // TransformControls for Rotate (R) tool
-    this.transformControls = new TransformControls(this.camera, dom);
+    this.transformControls = new TransformControls(this.activeCamera, dom);
     this.transformControls.setMode('rotate');
     this.transformControls.setSpace('world');
     this.transformControls.setSize(0.85);
@@ -396,6 +507,8 @@ export class AssemblyScene {
       projectInstanceToScreen: this.projectInstanceToScreen.bind(this),
       listFaces: this.listFaces.bind(this),
       getMeasurementHelperCount: () => this.measurementGroup.children.length,
+      getInterferenceCount: () => this.interferenceCount,
+      getProjectionMode: () => this.projectionMode,
     };
     window.__knifelineAssemblyTest = this.testHelper;
 
@@ -469,8 +582,9 @@ export class AssemblyScene {
       this.hoverFace = null;
     }
 
-    // Sync Face A / Face B / hover overlays and 3D measurement line
+    // Sync Face A / Face B / hover overlays, always-on interference overlay, and 3D measurement line
     this.rebuildFaceOverlays();
+    this.rebuildInterferenceOverlays();
     this.rebuildMeasurementVisuals();
 
     if (!this.hasInitialFramed && this.entries.size > 0) {
@@ -482,8 +596,83 @@ export class AssemblyScene {
     this.emitFaceBadges(true);
   }
 
+  public getProjectionMode(): ProjectionMode {
+    return this.projectionMode;
+  }
+
+  public setProjectionMode(mode: ProjectionMode): void {
+    if (this.disposed || mode === this.projectionMode) return;
+
+    const width = Math.max(this.container.clientWidth, 1);
+    const height = Math.max(this.container.clientHeight, 1);
+    const aspect = width / height;
+    const target = this.orbitControls.target;
+    const fovRad = THREE.MathUtils.degToRad(this.perspCamera.fov);
+    const tanHalfFov = Math.tan(fovRad / 2);
+
+    if (mode === 'orthographic') {
+      const dist = Math.max(1e-3, this.perspCamera.position.distanceTo(target));
+      const halfH = (dist * tanHalfFov) / Math.max(this.perspCamera.zoom, 1e-4);
+      const halfW = halfH * aspect;
+
+      this.orthoCamera.position.copy(this.perspCamera.position);
+      this.orthoCamera.quaternion.copy(this.perspCamera.quaternion);
+      this.orthoCamera.up.copy(this.perspCamera.up);
+      this.orthoCamera.left = -halfW;
+      this.orthoCamera.right = halfW;
+      this.orthoCamera.top = halfH;
+      this.orthoCamera.bottom = -halfH;
+      this.orthoCamera.zoom = 1;
+      this.orthoCamera.updateProjectionMatrix();
+      this.orthoCamera.updateMatrixWorld(true);
+
+      this.activeCamera = this.orthoCamera;
+    } else {
+      const currentHalfH =
+        (this.orthoCamera.top - this.orthoCamera.bottom) /
+        (2 * Math.max(this.orthoCamera.zoom, 1e-4));
+      const viewOffset = this.orthoCamera.position.clone().sub(target);
+      const currentDist = viewOffset.length();
+
+      let nextPos: THREE.Vector3;
+      if (Math.abs(this.orthoCamera.zoom - 1) < 1e-6 || currentDist < 1e-6) {
+        nextPos = this.orthoCamera.position.clone();
+      } else {
+        const desiredDist = clamp(
+          currentHalfH / tanHalfFov,
+          this.orbitControls.minDistance,
+          this.orbitControls.maxDistance,
+        );
+        nextPos = target
+          .clone()
+          .addScaledVector(viewOffset.normalize(), desiredDist);
+      }
+
+      this.perspCamera.position.copy(nextPos);
+      this.perspCamera.up.copy(this.orthoCamera.up);
+      this.perspCamera.aspect = aspect;
+      this.perspCamera.zoom = 1;
+      this.perspCamera.lookAt(target);
+      this.perspCamera.updateProjectionMatrix();
+      this.perspCamera.updateMatrixWorld(true);
+
+      this.activeCamera = this.perspCamera;
+    }
+
+    this.projectionMode = mode;
+    this.orbitControls.object = this.activeCamera;
+    this.orbitControls.update();
+    this.transformControls.camera = this.activeCamera;
+    this.activeCamera.updateMatrixWorld(true);
+    this.emitFaceBadges(true);
+  }
+
   public resetView(): void {
     if (this.disposed) return;
+
+    const width = Math.max(this.container.clientWidth, 1);
+    const height = Math.max(this.container.clientHeight, 1);
+    const aspect = width / height;
 
     const box = new THREE.Box3();
     let hasMesh = false;
@@ -502,15 +691,35 @@ export class AssemblyScene {
     const sphere = new THREE.Sphere();
     box.getBoundingSphere(sphere);
 
-    const fovRad = THREE.MathUtils.degToRad(this.camera.fov);
+    const fovRad = THREE.MathUtils.degToRad(this.perspCamera.fov);
     const radius = Math.max(sphere.radius, 12);
     const dist = Math.max(36, (radius / Math.sin(fovRad / 2)) * 1.28);
 
     const dir = new THREE.Vector3(1.05, 0.72, 1.35).normalize();
-    this.camera.position.copy(center).addScaledVector(dir, dist);
+    const camPos = center.clone().addScaledVector(dir, dist);
+
+    // Sync PerspectiveCamera
+    this.perspCamera.position.copy(camPos);
+    this.perspCamera.aspect = aspect;
+    this.perspCamera.zoom = 1;
+    this.perspCamera.lookAt(center);
+    this.perspCamera.updateProjectionMatrix();
+
+    // Sync OrthographicCamera to exact matching framing at center
+    const halfH = dist * Math.tan(fovRad / 2);
+    const halfW = halfH * aspect;
+    this.orthoCamera.position.copy(camPos);
+    this.orthoCamera.left = -halfW;
+    this.orthoCamera.right = halfW;
+    this.orthoCamera.top = halfH;
+    this.orthoCamera.bottom = -halfH;
+    this.orthoCamera.zoom = 1;
+    this.orthoCamera.lookAt(center);
+    this.orthoCamera.updateProjectionMatrix();
+
     this.orbitControls.target.copy(center);
     this.orbitControls.update();
-    this.camera.updateMatrixWorld(true);
+    this.activeCamera.updateMatrixWorld(true);
     this.emitFaceBadges(true);
   }
 
@@ -539,8 +748,17 @@ export class AssemblyScene {
     if (this.disposed) return;
     const width = Math.max(this.container.clientWidth, 1);
     const height = Math.max(this.container.clientHeight, 1);
-    this.camera.aspect = width / height;
-    this.camera.updateProjectionMatrix();
+    const aspect = width / height;
+
+    this.perspCamera.aspect = aspect;
+    this.perspCamera.updateProjectionMatrix();
+
+    const halfH = (this.orthoCamera.top - this.orthoCamera.bottom) / 2;
+    const halfW = halfH * aspect;
+    this.orthoCamera.left = -halfW;
+    this.orthoCamera.right = halfW;
+    this.orthoCamera.updateProjectionMatrix();
+
     this.renderer.setSize(width, height, false);
     this.emitFaceBadges(true);
   }
@@ -589,6 +807,7 @@ export class AssemblyScene {
     this.entries.clear();
 
     this.clearOverlayGroup();
+    this.clearInterferenceGroup();
     this.clearMeasurementGroup();
 
     this.dropLine.geometry.dispose();
@@ -599,6 +818,11 @@ export class AssemblyScene {
     if (this.woodTexture) {
       this.woodTexture.dispose();
       this.woodTexture = null;
+    }
+
+    if (this.interferenceTexture) {
+      this.interferenceTexture.dispose();
+      this.interferenceTexture = null;
     }
 
     if (window.__knifelineAssemblyTest === this.testHelper) {
@@ -733,6 +957,71 @@ export class AssemblyScene {
       const child = this.measurementGroup.children[0];
       this.measurementGroup.remove(child);
       this.disposeObject3D(child);
+    }
+  }
+
+  private clearInterferenceGroup(): void {
+    while (this.interferenceGroup.children.length > 0) {
+      const child = this.interferenceGroup.children[0];
+      this.interferenceGroup.remove(child);
+      this.disposeObject3D(child);
+    }
+  }
+
+  private rebuildInterferenceOverlays(): void {
+    this.clearInterferenceGroup();
+    if (!this.state) {
+      this.interferenceCount = 0;
+      return;
+    }
+
+    const resolvedParts = new Map<string, ConvexPart>();
+    for (const inst of this.state.instances) {
+      if (!resolvedParts.has(inst.partId)) {
+        const part = this.state.resolvePart(inst.partId);
+        if (part) {
+          resolvedParts.set(inst.partId, part);
+        }
+      }
+    }
+
+    const interferences = computeAssemblyInterferences(
+      resolvedParts,
+      this.state.instances,
+    );
+    this.interferenceCount = interferences.length;
+
+    for (const volume of interferences) {
+      const { geometry } = buildPartGeometry(volume.overlapPart);
+      applyWorldBoxUVs(geometry, 0.35);
+
+      const hatchMat = new THREE.MeshBasicMaterial({
+        map: this.interferenceTexture ?? null,
+        color: this.interferenceTexture ? 0xffffff : INTERFERENCE_RED_HEX,
+        transparent: true,
+        opacity: this.interferenceTexture ? 1 : 0.45,
+        side: THREE.DoubleSide,
+        depthTest: false,
+        depthWrite: false,
+      });
+
+      const hatchMesh = new THREE.Mesh(geometry, hatchMat);
+      hatchMesh.renderOrder = 20;
+      hatchMesh.raycast = NOOP_RAYCAST;
+      this.interferenceGroup.add(hatchMesh);
+
+      const edgeGeom = new THREE.EdgesGeometry(geometry, 15);
+      const edgeMat = new THREE.LineBasicMaterial({
+        color: INTERFERENCE_RED_HEX,
+        transparent: true,
+        opacity: 0.95,
+        depthTest: false,
+        depthWrite: false,
+      });
+      const edges = new THREE.LineSegments(edgeGeom, edgeMat);
+      edges.renderOrder = 21;
+      edges.raycast = NOOP_RAYCAST;
+      this.interferenceGroup.add(edges);
     }
   }
 
@@ -1000,7 +1289,7 @@ export class AssemblyScene {
       ((clientX - rect.left) / rect.width) * 2 - 1,
       -((clientY - rect.top) / rect.height) * 2 + 1,
     );
-    this.raycaster.setFromCamera(this.ndc, this.camera);
+    this.raycaster.setFromCamera(this.ndc, this.activeCamera);
     return this.raycaster.ray.clone();
   }
 
@@ -1019,7 +1308,7 @@ export class AssemblyScene {
       ((clientX - rect.left) / rect.width) * 2 - 1,
       -((clientY - rect.top) / rect.height) * 2 + 1,
     );
-    this.raycaster.setFromCamera(this.ndc, this.camera);
+    this.raycaster.setFromCamera(this.ndc, this.activeCamera);
 
     const meshes: THREE.Mesh[] = [];
     for (const entry of this.entries.values()) {
@@ -1054,7 +1343,7 @@ export class AssemblyScene {
 
   private buildVerticalDragPlane(anchor: THREE.Vector3): THREE.Plane {
     const camFwd = new THREE.Vector3();
-    this.camera.getWorldDirection(camFwd);
+    this.activeCamera.getWorldDirection(camFwd);
 
     const h = new THREE.Vector3(camFwd.x, 0, camFwd.z);
     let normal: THREE.Vector3;
@@ -1062,7 +1351,7 @@ export class AssemblyScene {
     if (h.length() < TOP_DOWN_CAM_H_EPSILON) {
       // Top-down guard: prevent 0/0 NaN when camera looks straight down/up
       const camRight = new THREE.Vector3().setFromMatrixColumn(
-        this.camera.matrixWorld,
+        this.activeCamera.matrixWorld,
         0,
       );
       const fallback = new THREE.Vector3().crossVectors(
@@ -1208,7 +1497,17 @@ export class AssemblyScene {
         this.callbacks.onPickFace(hit.instanceId, hit.faceId);
         return;
       }
-      // Clicked empty space in face-pick mode: allow orbit drag
+      if (
+        hit &&
+        this.state.activeTool === 'measure' &&
+        this.state.facePickA &&
+        this.state.facePickB
+      ) {
+        event.stopImmediatePropagation();
+        this.callbacks.onSelectInstance(hit.instanceId);
+        return;
+      }
+      // Clicked empty space in face-pick mode: allow orbit drag; cancel on click (< 5px)
       this.emptyPointerDown = { x: event.clientX, y: event.clientY };
       return;
     }
@@ -1223,7 +1522,22 @@ export class AssemblyScene {
       return;
     }
 
-    // Move tool: direct XZ drag + Shift-drag vertical Y
+    // Idle / select mode (`activeTool === null`): clicking a part selects it on pointerup,
+    // dragging orbits the camera and NEVER moves parts!
+    if (this.state.activeTool === null) {
+      if (hit) {
+        this.idlePartPointerDown = {
+          x: event.clientX,
+          y: event.clientY,
+          instanceId: hit.instanceId,
+        };
+      } else {
+        this.emptyPointerDown = { x: event.clientX, y: event.clientY };
+      }
+      return;
+    }
+
+    // Move tool (`activeTool === 'move'`): direct XZ drag + Shift-drag vertical Y
     if (hit) {
       const inst = this.state.instances.find((i) => i.id === hit.instanceId);
       if (!inst) return;
@@ -1270,7 +1584,7 @@ export class AssemblyScene {
       return;
     }
 
-    // Clicked empty space in move mode: let OrbitControls orbit; deselect on pointerup if it was a click
+    // Clicked empty space in move mode: let OrbitControls orbit; cancel on click (< 5px)
     this.emptyPointerDown = { x: event.clientX, y: event.clientY };
   };
 
@@ -1428,12 +1742,22 @@ export class AssemblyScene {
       }
     }
 
+    if (this.idlePartPointerDown) {
+      const dx = event.clientX - this.idlePartPointerDown.x;
+      const dy = event.clientY - this.idlePartPointerDown.y;
+      const instanceId = this.idlePartPointerDown.instanceId;
+      this.idlePartPointerDown = null;
+      if (Math.hypot(dx, dy) < CLICK_DRAG_THRESHOLD_PX) {
+        this.callbacks.onSelectInstance(instanceId);
+      }
+    }
+
     if (this.emptyPointerDown) {
       const dx = event.clientX - this.emptyPointerDown.x;
       const dy = event.clientY - this.emptyPointerDown.y;
       this.emptyPointerDown = null;
-      if (Math.hypot(dx, dy) <= CLICK_DRAG_THRESHOLD_PX) {
-        this.callbacks.onSelectInstance(null);
+      if (Math.hypot(dx, dy) < CLICK_DRAG_THRESHOLD_PX) {
+        this.callbacks.onCancelCommand();
       }
     }
   };
@@ -1489,10 +1813,10 @@ export class AssemblyScene {
     const rect = this.renderer.domElement.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
 
-    this.camera.updateMatrixWorld(true);
-    this.camera.updateProjectionMatrix();
+    this.activeCamera.updateMatrixWorld(true);
+    this.activeCamera.updateProjectionMatrix();
 
-    const projected = worldPt.clone().project(this.camera);
+    const projected = worldPt.clone().project(this.activeCamera);
     if (
       !Number.isFinite(projected.x) ||
       !Number.isFinite(projected.y) ||
@@ -1519,7 +1843,7 @@ export class AssemblyScene {
     const rect = this.renderer.domElement.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
 
-    const projected = worldPt.clone().project(this.camera);
+    const projected = worldPt.clone().project(this.activeCamera);
     if (
       !Number.isFinite(projected.x) ||
       !Number.isFinite(projected.y) ||
@@ -1629,7 +1953,7 @@ export class AssemblyScene {
       if (this.disposed) return;
       this.rafId = requestAnimationFrame(renderFrame);
       this.orbitControls.update();
-      this.renderer.render(this.scene, this.camera);
+      this.renderer.render(this.scene, this.activeCamera);
       this.emitFaceBadges(false);
     };
     this.rafId = requestAnimationFrame(renderFrame);

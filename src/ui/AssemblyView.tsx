@@ -1,0 +1,1205 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { formatAngle, formatInches, tryParseLength } from '../dsl/units';
+import {
+  useProjectStore,
+  type AlignmentAction,
+} from '../store/projectStore';
+import type { AssemblyTool, ConvexPart, PartInstance } from '../types';
+import {
+  AssemblyScene,
+  type FaceBadgePositions,
+  type VerticalDragReadout,
+} from '../viewport/AssemblyScene';
+
+const TOOL_ITEMS: Array<{ id: AssemblyTool; label: string; shortcut: string }> = [
+  { id: 'move', label: 'Move', shortcut: 'G' },
+  { id: 'rotate', label: 'Rotate', shortcut: 'R' },
+  { id: 'parallel', label: 'Parallel', shortcut: 'P' },
+  { id: 'mate', label: 'Mate', shortcut: 'M' },
+  { id: 'flush', label: 'Flush', shortcut: 'F' },
+];
+
+const GRID_SNAP_STEPS: Array<{ label: string; value: number }> = [
+  { label: '1/16"', value: 0.0625 },
+  { label: '1/8"', value: 0.125 },
+  { label: '1/4"', value: 0.25 },
+  { label: '1/2"', value: 0.5 },
+  { label: '1"', value: 1 },
+];
+
+const ANGLE_SNAP_STEPS: Array<{ label: string; value: number }> = [
+  { label: '15°', value: 15 },
+  { label: '5°', value: 5 },
+  { label: '1°', value: 1 },
+];
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (target.isContentEditable) return true;
+  return Boolean(target.closest('[contenteditable="true"]'));
+}
+
+function cleanZero(n: number): number {
+  return Object.is(n, -0) || Math.abs(n) < 1e-6 ? 0 : n;
+}
+
+function quaternionToEulerDeg(
+  quat: [number, number, number, number],
+): [number, number, number] {
+  const q = new THREE.Quaternion(quat[0], quat[1], quat[2], quat[3]).normalize();
+  const euler = new THREE.Euler().setFromQuaternion(q, 'XYZ');
+  return [
+    cleanZero(THREE.MathUtils.radToDeg(euler.x)),
+    cleanZero(THREE.MathUtils.radToDeg(euler.y)),
+    cleanZero(THREE.MathUtils.radToDeg(euler.z)),
+  ];
+}
+
+function eulerDegToQuaternion(
+  deg: [number, number, number],
+): [number, number, number, number] {
+  const euler = new THREE.Euler(
+    THREE.MathUtils.degToRad(deg[0]),
+    THREE.MathUtils.degToRad(deg[1]),
+    THREE.MathUtils.degToRad(deg[2]),
+    'XYZ',
+  );
+  const q = new THREE.Quaternion().setFromEuler(euler).normalize();
+  return [cleanZero(q.x), cleanZero(q.y), cleanZero(q.z), cleanZero(q.w)];
+}
+
+function parseRotationDegrees(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const match = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*(?:°|deg)?$/i.exec(trimmed);
+  if (!match) return null;
+  const val = Number(match[1]);
+  return Number.isFinite(val) ? cleanZero(val) : null;
+}
+
+function formatSignedDeltaInches(delta: number): string {
+  if (!Number.isFinite(delta) || Math.abs(delta) < 1e-4) {
+    return '0"';
+  }
+  const formatted = formatInches(Math.abs(delta), 16);
+  return delta > 0 ? `+${formatted}` : `-${formatted}`;
+}
+
+function summarizePartAngle(part: ConvexPart): string | null {
+  for (const face of part.faces) {
+    if (face.origin === 'cut' && face.cutMeta) {
+      const m = Math.abs(face.cutMeta.miterDeg);
+      const b = Math.abs(face.cutMeta.bevelDeg);
+      if (m > 0.01) return `${Math.round(m * 10) / 10}°`;
+      if (b > 0.01) return `${Math.round(b * 10) / 10}°`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Lightweight deterministic isometric SVG preview of a ConvexPart
+ * (uses zero extra WebGL contexts while depicting exact miter/bevel profiles).
+ */
+function PartIsoThumbnail({ part }: { part: ConvexPart }) {
+  const polygons = useMemo(() => {
+    // Isometric camera basis
+    const right = { x: 0.7071, y: 0, z: -0.7071 };
+    const up = { x: -0.4082, y: 0.8165, z: -0.4082 };
+    const view = { x: 0.5774, y: 0.5774, z: 0.5774 };
+    const light = { x: 0.45, y: 0.82, z: 0.35 };
+
+    let minU = Infinity;
+    let maxU = -Infinity;
+    let minV = Infinity;
+    let maxV = -Infinity;
+
+    const projectedFaces: Array<{
+      pts: Array<{ u: number; v: number }>;
+      depth: number;
+      fill: string;
+    }> = [];
+
+    for (const face of part.faces) {
+      if (face.vertices.length < 3) continue;
+      const facing =
+        face.normal.x * view.x +
+        face.normal.y * view.y +
+        face.normal.z * view.z;
+      if (facing <= -0.05) continue;
+
+      const pts = face.vertices.map((p) => {
+        const u = p.x * right.x + p.y * right.y + p.z * right.z;
+        const v = -(p.x * up.x + p.y * up.y + p.z * up.z);
+        if (u < minU) minU = u;
+        if (u > maxU) maxU = u;
+        if (v < minV) minV = v;
+        if (v > maxV) maxV = v;
+        return { u, v };
+      });
+
+      const depth =
+        face.centroid.x * view.x +
+        face.centroid.y * view.y +
+        face.centroid.z * view.z;
+
+      const shade = Math.max(
+        0,
+        face.normal.x * light.x +
+          face.normal.y * light.y +
+          face.normal.z * light.z,
+      );
+      const r = Math.round(175 + shade * 62);
+      const g = Math.round(134 + shade * 60);
+      const b = Math.round(90 + shade * 52);
+
+      projectedFaces.push({
+        pts,
+        depth,
+        fill: `rgb(${r}, ${g}, ${b})`,
+      });
+    }
+
+    if (
+      !Number.isFinite(minU) ||
+      !Number.isFinite(maxU) ||
+      !Number.isFinite(minV) ||
+      !Number.isFinite(maxV)
+    ) {
+      return [];
+    }
+
+    projectedFaces.sort((a, b) => a.depth - b.depth);
+
+    const spanU = Math.max(maxU - minU, 1e-3);
+    const spanV = Math.max(maxV - minV, 1e-3);
+    const pad = 6;
+    const size = 48;
+    const scale = (size - pad * 2) / Math.max(spanU, spanV);
+    const cx = (minU + maxU) / 2;
+    const cy = (minV + maxV) / 2;
+
+    return projectedFaces.map((f, idx) => ({
+      key: idx,
+      fill: f.fill,
+      points: f.pts
+        .map(
+          (p) =>
+            `${(size / 2 + (p.u - cx) * scale).toFixed(1)},${(
+              size / 2 +
+              (p.v - cy) * scale
+            ).toFixed(1)}`,
+        )
+        .join(' '),
+    }));
+  }, [part]);
+
+  return (
+    <svg
+      viewBox="0 0 48 48"
+      className="h-12 w-12 shrink-0 rounded-md bg-[#181B20] ring-1 ring-[#2E3440]"
+      aria-hidden="true"
+    >
+      {polygons.map((poly) => (
+        <polygon
+          key={poly.key}
+          points={poly.points}
+          fill={poly.fill}
+          stroke="#231B12"
+          strokeWidth="0.9"
+          strokeLinejoin="round"
+        />
+      ))}
+    </svg>
+  );
+}
+
+interface AxisFieldProps {
+  axis: 'X' | 'Y' | 'Z';
+  ariaLabel: string;
+  formattedValue: string;
+  onCommit: (raw: string) => boolean;
+}
+
+function AxisInputField({
+  axis,
+  ariaLabel,
+  formattedValue,
+  onCommit,
+}: AxisFieldProps) {
+  const [draft, setDraft] = useState(formattedValue);
+  const [focused, setFocused] = useState(false);
+  const [invalid, setInvalid] = useState(false);
+
+  useEffect(() => {
+    if (!focused) {
+      setDraft(formattedValue);
+      setInvalid(false);
+    }
+  }, [formattedValue, focused]);
+
+  const commit = () => {
+    const ok = onCommit(draft);
+    if (ok) {
+      setInvalid(false);
+    } else {
+      setInvalid(true);
+    }
+  };
+
+  return (
+    <div className="flex items-center gap-1">
+      <span className="w-3 shrink-0 text-[11px] font-medium text-[#9AA2B1]">
+        {axis}
+      </span>
+      <input
+        type="text"
+        aria-label={ariaLabel}
+        value={draft}
+        onFocus={(e) => {
+          setFocused(true);
+          e.currentTarget.select();
+        }}
+        onChange={(e) => {
+          setDraft(e.target.value);
+          setInvalid(false);
+        }}
+        onBlur={() => {
+          setFocused(false);
+          commit();
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            commit();
+            e.currentTarget.blur();
+          } else if (e.key === 'Escape') {
+            setDraft(formattedValue);
+            setInvalid(false);
+            e.currentTarget.blur();
+          }
+        }}
+        className={`w-full min-w-0 rounded bg-[#181B20] px-1.5 py-1 font-mono text-[11px] text-[#E6E8EC] ring-1 transition-colors focus:outline-none ${
+          invalid
+            ? 'ring-rose-500'
+            : 'ring-[#2E3440] focus:ring-[#E08E45]'
+        }`}
+      />
+    </div>
+  );
+}
+
+interface SnapToggleProps {
+  label: string;
+  enabled: boolean;
+  onToggle: () => void;
+  ariaLabel: string;
+}
+
+function SnapToggle({ label, enabled, onToggle, ariaLabel }: SnapToggleProps) {
+  return (
+    <div className="flex items-center gap-2">
+      <span className="text-xs text-[#E6E8EC]">{label}</span>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={enabled}
+        aria-label={ariaLabel}
+        onClick={onToggle}
+        className={`relative inline-flex h-5 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+          enabled ? 'bg-[#E08E45]' : 'bg-[#2E3440]'
+        }`}
+      >
+        <span
+          className={`text-[9px] font-bold tracking-tight transition-opacity ${
+            enabled
+              ? 'ml-1.5 text-[#181B20]'
+              : 'ml-auto mr-1.5 text-[#9AA2B1]'
+          }`}
+        >
+          {enabled ? 'ON' : 'OFF'}
+        </span>
+        <span
+          className={`pointer-events-none absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform ${
+            enabled ? 'translate-x-6.5' : 'translate-x-0.5'
+          }`}
+        />
+      </button>
+    </div>
+  );
+}
+
+export function AssemblyView() {
+  const evaluation = useProjectStore((s) => s.evaluation);
+  const partCache = useProjectStore((s) => s.partCache);
+  const instances = useProjectStore((s) => s.instances);
+  const selectedInstanceId = useProjectStore((s) => s.selectedInstanceId);
+  const activeTool = useProjectStore((s) => s.activeTool);
+  const facePickA = useProjectStore((s) => s.facePickA);
+  const facePickB = useProjectStore((s) => s.facePickB);
+  const gridSnap = useProjectStore((s) => s.settings.gridSnap);
+  const angleSnap = useProjectStore((s) => s.settings.angleSnap);
+  const pastCount = useProjectStore((s) => s.past.length);
+  const futureCount = useProjectStore((s) => s.future.length);
+
+  const isPartOrphaned = useProjectStore((s) => s.isPartOrphaned);
+  const getResolvedPart = useProjectStore((s) => s.getResolvedPart);
+  const spawnInstance = useProjectStore((s) => s.spawnInstance);
+  const updateInstanceTransform = useProjectStore(
+    (s) => s.updateInstanceTransform,
+  );
+  const duplicateSelectedInstance = useProjectStore(
+    (s) => s.duplicateSelectedInstance,
+  );
+  const deleteSelectedInstance = useProjectStore(
+    (s) => s.deleteSelectedInstance,
+  );
+  const dropSelectedToFloor = useProjectStore((s) => s.dropSelectedToFloor);
+  const setActiveTool = useProjectStore((s) => s.setActiveTool);
+  const clearFacePicks = useProjectStore((s) => s.clearFacePicks);
+  const applyFaceAlignment = useProjectStore((s) => s.applyFaceAlignment);
+  const undoAssembly = useProjectStore((s) => s.undoAssembly);
+  const redoAssembly = useProjectStore((s) => s.redoAssembly);
+  const setGridSnap = useProjectStore((s) => s.setGridSnap);
+  const setAngleSnap = useProjectStore((s) => s.setAngleSnap);
+  const setMode = useProjectStore((s) => s.setMode);
+
+  const viewportContainerRef = useRef<HTMLDivElement | null>(null);
+  const sceneRef = useRef<AssemblyScene | null>(null);
+
+  const [verticalDrag, setVerticalDrag] = useState<VerticalDragReadout>({
+    active: false,
+    deltaY: 0,
+    worldY: 0,
+  });
+  const [faceBadges, setFaceBadges] = useState<FaceBadgePositions>({
+    faceA: null,
+    faceB: null,
+  });
+
+  const selectedInstance: PartInstance | null = useMemo(
+    () => instances.find((inst) => inst.id === selectedInstanceId) ?? null,
+    [instances, selectedInstanceId],
+  );
+
+  const [labelDraft, setLabelDraft] = useState('');
+  const [labelFocused, setLabelFocused] = useState(false);
+
+  useEffect(() => {
+    if (!labelFocused) {
+      setLabelDraft(selectedInstance?.label ?? '');
+    }
+  }, [selectedInstance?.id, selectedInstance?.label, labelFocused]);
+
+  const keptParts = useMemo(
+    () => Array.from(evaluation.parts.values()),
+    [evaluation.parts],
+  );
+
+  const instanceCountsByPart = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const inst of instances) {
+      counts.set(inst.partId, (counts.get(inst.partId) ?? 0) + 1);
+    }
+    return counts;
+  }, [instances]);
+
+  const faceAInstance = useMemo(
+    () =>
+      facePickA
+        ? instances.find((i) => i.id === facePickA.instanceId) ?? null
+        : null,
+    [instances, facePickA],
+  );
+
+  const faceBInstance = useMemo(
+    () =>
+      facePickB
+        ? instances.find((i) => i.id === facePickB.instanceId) ?? null
+        : null,
+    [instances, facePickB],
+  );
+
+  // Mount & dispose Three.js AssemblyScene
+  useEffect(() => {
+    const container = viewportContainerRef.current;
+    if (!container) return;
+
+    const scene = new AssemblyScene(container, {
+      onSelectInstance: (id) => {
+        useProjectStore.getState().selectInstance(id);
+      },
+      onPickFace: (instanceId, faceId) => {
+        useProjectStore.getState().pickFace(instanceId, faceId);
+      },
+      onTransformStart: () => {
+        useProjectStore.getState().pushAssemblySnapshot();
+      },
+      onTransformUpdate: (instanceId, position, quaternion) => {
+        useProjectStore
+          .getState()
+          .updateInstanceTransform(
+            instanceId,
+            { position, quaternion },
+            false,
+          );
+      },
+      onVerticalDragChange: (readout) => {
+        setVerticalDrag(readout);
+      },
+      onFaceBadgesChange: (badges) => {
+        setFaceBadges(badges);
+      },
+    });
+
+    sceneRef.current = scene;
+
+    // Immediate initial sync
+    const st = useProjectStore.getState();
+    scene.sync({
+      instances: st.instances,
+      selectedInstanceId: st.selectedInstanceId,
+      activeTool: st.activeTool,
+      facePickA: st.facePickA,
+      facePickB: st.facePickB,
+      gridSnap: st.settings.gridSnap,
+      angleSnap: st.settings.angleSnap,
+      resolvePart: st.getResolvedPart,
+      isPartOrphaned: st.isPartOrphaned,
+    });
+
+    return () => {
+      scene.dispose();
+      if (sceneRef.current === scene) {
+        sceneRef.current = null;
+      }
+    };
+  }, []);
+
+  // Push Zustand state changes into AssemblyScene
+  useEffect(() => {
+    sceneRef.current?.sync({
+      instances,
+      selectedInstanceId,
+      activeTool,
+      facePickA,
+      facePickB,
+      gridSnap,
+      angleSnap,
+      resolvePart: getResolvedPart,
+      isPartOrphaned,
+    });
+  }, [
+    instances,
+    selectedInstanceId,
+    activeTool,
+    facePickA,
+    facePickB,
+    gridSnap,
+    angleSnap,
+    evaluation,
+    partCache,
+    getResolvedPart,
+    isPartOrphaned,
+  ]);
+
+  // Keyboard shortcuts (ignored when an input/textarea/select has focus)
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (isEditableTarget(event.target)) return;
+
+      const key = event.key.toLowerCase();
+      const hasMod = event.ctrlKey || event.metaKey;
+
+      if (hasMod && key === 'z') {
+        event.preventDefault();
+        if (event.shiftKey) {
+          redoAssembly();
+        } else {
+          undoAssembly();
+        }
+        return;
+      }
+
+      if (hasMod && key === 'y') {
+        event.preventDefault();
+        redoAssembly();
+        return;
+      }
+
+      if (hasMod && key === 'd') {
+        event.preventDefault();
+        duplicateSelectedInstance();
+        return;
+      }
+
+      if (hasMod || event.altKey) return;
+
+      switch (key) {
+        case 'g':
+          event.preventDefault();
+          setActiveTool('move');
+          break;
+        case 'r':
+          event.preventDefault();
+          setActiveTool('rotate');
+          break;
+        case 'p':
+          event.preventDefault();
+          setActiveTool('parallel');
+          break;
+        case 'm':
+          event.preventDefault();
+          setActiveTool('mate');
+          break;
+        case 'f':
+          event.preventDefault();
+          setActiveTool('flush');
+          break;
+        case 'home':
+          event.preventDefault();
+          sceneRef.current?.resetView();
+          break;
+        case 'escape': {
+          const st = useProjectStore.getState();
+          if (st.facePickA || st.facePickB) {
+            st.clearFacePicks();
+          } else if (st.activeTool !== 'move') {
+            st.setActiveTool('move');
+          } else if (st.selectedInstanceId) {
+            st.selectInstance(null);
+          }
+          break;
+        }
+        case 'delete':
+        case 'backspace': {
+          const st = useProjectStore.getState();
+          if (st.selectedInstanceId) {
+            event.preventDefault();
+            st.deleteSelectedInstance();
+          }
+          break;
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [
+    duplicateSelectedInstance,
+    redoAssembly,
+    setActiveTool,
+    undoAssembly,
+  ]);
+
+  const handleCommitLabel = useCallback(() => {
+    if (!selectedInstance) return;
+    const trimmed = labelDraft.trim();
+    if (trimmed && trimmed !== selectedInstance.label) {
+      updateInstanceTransform(selectedInstance.id, { label: trimmed }, true);
+    } else {
+      setLabelDraft(selectedInstance.label);
+    }
+  }, [labelDraft, selectedInstance, updateInstanceTransform]);
+
+  const handleCommitPosition = useCallback(
+    (axisIndex: 0 | 1 | 2, raw: string): boolean => {
+      if (!selectedInstance) return false;
+      const parsed = tryParseLength(raw);
+      if (!parsed.ok || !Number.isFinite(parsed.value)) return false;
+
+      const currentVal = selectedInstance.position[axisIndex];
+      if (Math.abs(parsed.value - currentVal) < 1e-6) {
+        return true;
+      }
+
+      const nextPos: [number, number, number] = [
+        selectedInstance.position[0],
+        selectedInstance.position[1],
+        selectedInstance.position[2],
+      ];
+      nextPos[axisIndex] = cleanZero(parsed.value);
+      updateInstanceTransform(
+        selectedInstance.id,
+        { position: nextPos },
+        true,
+      );
+      return true;
+    },
+    [selectedInstance, updateInstanceTransform],
+  );
+
+  const selectedEulerDeg = useMemo<[number, number, number]>(
+    () =>
+      selectedInstance
+        ? quaternionToEulerDeg(selectedInstance.quaternion)
+        : [0, 0, 0],
+    [selectedInstance],
+  );
+
+  const handleCommitRotation = useCallback(
+    (axisIndex: 0 | 1 | 2, raw: string): boolean => {
+      if (!selectedInstance) return false;
+      const parsed = parseRotationDegrees(raw);
+      if (parsed === null) return false;
+
+      if (Math.abs(parsed - selectedEulerDeg[axisIndex]) < 1e-4) {
+        return true;
+      }
+
+      const nextEuler: [number, number, number] = [
+        selectedEulerDeg[0],
+        selectedEulerDeg[1],
+        selectedEulerDeg[2],
+      ];
+      nextEuler[axisIndex] = parsed;
+      const nextQuat = eulerDegToQuaternion(nextEuler);
+      updateInstanceTransform(
+        selectedInstance.id,
+        { quaternion: nextQuat },
+        true,
+      );
+      return true;
+    },
+    [selectedInstance, selectedEulerDeg, updateInstanceTransform],
+  );
+
+  const handleAlignAction = useCallback(
+    (action: AlignmentAction) => {
+      applyFaceAlignment(action);
+    },
+    [applyFaceAlignment],
+  );
+
+  const selectedIsOrphaned = selectedInstance
+    ? isPartOrphaned(selectedInstance.partId)
+    : false;
+
+  const isAlignMode =
+    activeTool === 'parallel' ||
+    activeTool === 'mate' ||
+    activeTool === 'flush';
+
+  return (
+    <section
+      aria-label="3D Assembly"
+      className="flex h-full w-full overflow-hidden bg-[#181B20] text-[#E6E8EC] select-none"
+    >
+      {/* Left Sidebar (~240px): Parts Library */}
+      <aside
+        aria-label="Parts Library"
+        className="flex w-60 shrink-0 flex-col border-r border-[#2E3440] bg-[#181B20]"
+      >
+        <div className="flex items-center justify-between border-b border-[#2E3440] px-3.5 py-3">
+          <h2 className="text-sm font-semibold tracking-tight text-[#E6E8EC]">
+            Parts Library
+          </h2>
+          <span className="rounded bg-[#20242B] px-1.5 py-0.5 font-mono text-[11px] text-[#9AA2B1] ring-1 ring-[#2E3440]">
+            {keptParts.length}
+          </span>
+        </div>
+
+        <div className="flex-1 space-y-2.5 overflow-y-auto p-3">
+          {keptParts.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-[#2E3440] bg-[#20242B]/60 p-4 text-center">
+              <p className="text-xs text-[#9AA2B1]">
+                No kept parts defined in the Cut Editor yet.
+              </p>
+              <button
+                type="button"
+                onClick={() => setMode('cut-editor')}
+                className="mt-2.5 cursor-pointer rounded bg-[#262B34] px-2.5 py-1 text-xs font-medium text-[#E08E45] ring-1 ring-[#2E3440] hover:bg-[#2F3642]"
+              >
+                Open Cut Editor
+              </button>
+            </div>
+          ) : (
+            keptParts.map((part) => {
+              const count = instanceCountsByPart.get(part.id) ?? 0;
+              const angleNote = summarizePartAngle(part);
+              return (
+                <div
+                  key={part.id}
+                  draggable
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData('text/knifeline-part-id', part.id);
+                    e.dataTransfer.effectAllowed = 'copy';
+                  }}
+                  data-testid={`library-part-${part.id}`}
+                  className="flex items-start gap-2.5 rounded-lg border border-[#2E3440] bg-[#20242B] p-2.5 transition-colors hover:border-[#454E5E]"
+                >
+                  <PartIsoThumbnail part={part} />
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-xs font-semibold text-[#E6E8EC]">
+                      {part.id}
+                    </div>
+                    <div className="mt-0.5 truncate font-mono text-[11px] text-[#9AA2B1]">
+                      {part.stockProfile.label} ·{' '}
+                      {formatInches(part.dimensions.length, 16)}
+                      {angleNote ? ` · ${angleNote}` : ''} · ×{count}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => spawnInstance(part.id)}
+                      data-testid={`add-part-${part.id}`}
+                      className="mt-2 inline-flex cursor-pointer items-center gap-1 rounded bg-[#262B34] px-2.5 py-1 text-[11px] font-medium text-[#E6E8EC] ring-1 ring-[#2E3440] transition-colors hover:bg-[#2F3642] hover:ring-[#E08E45]"
+                    >
+                      <span>+ Add</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </aside>
+
+      {/* Center 3D Viewport */}
+      <div
+        className="relative flex-1 overflow-hidden bg-[#14171C]"
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes('text/knifeline-part-id')) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'copy';
+          }
+        }}
+        onDrop={(e) => {
+          const partId = e.dataTransfer.getData('text/knifeline-part-id');
+          if (!partId) return;
+          e.preventDefault();
+          const floorPos = sceneRef.current?.projectClientToFloor(
+            e.clientX,
+            e.clientY,
+          );
+          spawnInstance(partId, floorPos ?? undefined);
+        }}
+      >
+        <div
+          ref={viewportContainerRef}
+          data-testid="assembly-viewport"
+          className="h-full w-full"
+        />
+
+        {/* Projected Face A & Face B Screen-Space Callout Pills */}
+        {faceBadges.faceA && (
+          <div
+            style={{
+              left: `${faceBadges.faceA.x}px`,
+              top: `${faceBadges.faceA.y}px`,
+            }}
+            className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-1/2 rounded-md border border-[#E08E45]/60 bg-[#20242B]/90 px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-[#E6E8EC] shadow-lg backdrop-blur-sm"
+          >
+            <span className="mr-1.5 inline-block h-2 w-2 rounded-full bg-[#E08E45]" />
+            Face A (Move)
+          </div>
+        )}
+        {faceBadges.faceB && (
+          <div
+            style={{
+              left: `${faceBadges.faceB.x}px`,
+              top: `${faceBadges.faceB.y}px`,
+            }}
+            className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-1/2 rounded-md border border-[#38BDF8]/60 bg-[#20242B]/90 px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-[#E6E8EC] shadow-lg backdrop-blur-sm"
+          >
+            <span className="mr-1.5 inline-block h-2 w-2 rounded-full bg-[#38BDF8]" />
+            Face B (Target)
+          </div>
+        )}
+
+        {/* Top-Right Viewport Controls */}
+        <div className="absolute top-3 right-3 z-20 flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={undoAssembly}
+            disabled={pastCount === 0}
+            title="Undo assembly change (Ctrl+Z)"
+            className="cursor-pointer rounded-md border border-[#2E3440] bg-[#20242B]/90 px-2.5 py-1.5 text-xs font-medium text-[#E6E8EC] shadow-lg backdrop-blur-sm transition-colors hover:bg-[#262B34] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            Undo
+          </button>
+          <button
+            type="button"
+            onClick={redoAssembly}
+            disabled={futureCount === 0}
+            title="Redo assembly change (Ctrl+Shift+Z)"
+            className="cursor-pointer rounded-md border border-[#2E3440] bg-[#20242B]/90 px-2.5 py-1.5 text-xs font-medium text-[#E6E8EC] shadow-lg backdrop-blur-sm transition-colors hover:bg-[#262B34] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            Redo
+          </button>
+          <button
+            type="button"
+            onClick={() => sceneRef.current?.resetView()}
+            title="Reset camera view (Home)"
+            className="cursor-pointer rounded-md border border-[#2E3440] bg-[#20242B]/90 px-3 py-1.5 text-xs font-medium text-[#E6E8EC] shadow-lg backdrop-blur-sm transition-colors hover:border-[#E08E45] hover:bg-[#262B34]"
+          >
+            Reset View (Home)
+          </button>
+        </div>
+
+        {/* Bottom-Center Contextual Alignment Popover + Floating Tool Bar */}
+        <div className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex flex-col items-center gap-2.5 px-4">
+          {/* Prompt when only Face A is picked */}
+          {facePickA && !facePickB && isAlignMode && (
+            <div className="pointer-events-auto flex items-center gap-2.5 rounded-lg border border-[#2E3440] bg-[#20242B]/95 px-3 py-1.5 text-xs text-[#E6E8EC] shadow-xl backdrop-blur-md">
+              <span className="inline-block h-2 w-2 rounded-full bg-[#E08E45]" />
+              <span>
+                <strong className="text-[#E08E45]">Face A</strong> selected on{' '}
+                <span className="font-mono">
+                  {faceAInstance?.label ?? 'part'}
+                </span>{' '}
+                — click <strong className="text-[#38BDF8]">Face B</strong> on
+                another part
+              </span>
+              <button
+                type="button"
+                onClick={clearFacePicks}
+                className="cursor-pointer rounded bg-[#262B34] px-2 py-0.5 text-[11px] text-[#9AA2B1] ring-1 ring-[#2E3440] hover:text-[#E6E8EC]"
+              >
+                Clear
+              </button>
+            </div>
+          )}
+
+          {/* Contextual Alignment Popover when Face A & Face B are picked */}
+          {facePickA && facePickB && (
+            <div
+              role="dialog"
+              aria-label="Face Alignment Actions"
+              data-testid="alignment-popover"
+              className="pointer-events-auto rounded-xl border border-[#2E3440] bg-[#20242B]/95 px-3.5 py-2.5 shadow-2xl backdrop-blur-md"
+            >
+              <div className="mb-2 flex items-center justify-between gap-4">
+                <div className="text-xs font-semibold text-[#E6E8EC]">
+                  Align{' '}
+                  <span className="text-[#E08E45]">
+                    Face A ({faceAInstance?.label ?? 'Move'})
+                  </span>{' '}
+                  →{' '}
+                  <span className="text-[#38BDF8]">
+                    Face B ({faceBInstance?.label ?? 'Target'})
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={clearFacePicks}
+                  className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] text-[#9AA2B1] transition-colors hover:bg-[#262B34] hover:text-[#E6E8EC]"
+                >
+                  Clear
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleAlignAction('parallel')}
+                  className={`cursor-pointer rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                    activeTool === 'parallel'
+                      ? 'bg-[#E08E45] text-[#181B20] shadow-sm hover:bg-[#EA9E59]'
+                      : 'bg-[#262B34] text-[#E6E8EC] ring-1 ring-[#2E3440] hover:bg-[#2F3642]'
+                  }`}
+                >
+                  Make Parallel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAlignAction('flip')}
+                  className="cursor-pointer rounded-md bg-[#262B34] px-3 py-1.5 text-xs font-medium text-[#E6E8EC] ring-1 ring-[#2E3440] transition-colors hover:bg-[#2F3642]"
+                >
+                  Flip 180°
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAlignAction('mate')}
+                  className={`cursor-pointer rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                    activeTool === 'mate'
+                      ? 'bg-[#E08E45] text-[#181B20] shadow-sm hover:bg-[#EA9E59]'
+                      : 'bg-[#262B34] text-[#E6E8EC] ring-1 ring-[#2E3440] hover:bg-[#2F3642]'
+                  }`}
+                >
+                  Mate (Face-to-Face)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAlignAction('flush')}
+                  className={`cursor-pointer rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                    activeTool === 'flush'
+                      ? 'bg-[#E08E45] text-[#181B20] shadow-sm hover:bg-[#EA9E59]'
+                      : 'bg-[#262B34] text-[#E6E8EC] ring-1 ring-[#2E3440] hover:bg-[#2F3642]'
+                  }`}
+                >
+                  Flush (Same-Side)
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Floating Dark-Glass Tool Bar */}
+          <div
+            role="toolbar"
+            aria-label="Assembly tools"
+            className="pointer-events-auto flex items-center gap-1 rounded-full border border-[#2E3440] bg-[#20242B]/90 p-1.5 shadow-2xl backdrop-blur-md"
+          >
+            {TOOL_ITEMS.map((tool) => {
+              const active = activeTool === tool.id;
+              return (
+                <button
+                  key={tool.id}
+                  type="button"
+                  onClick={() => setActiveTool(tool.id)}
+                  aria-pressed={active}
+                  data-testid={`tool-${tool.id}`}
+                  className={`cursor-pointer rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                    active
+                      ? 'bg-[#E08E45] font-semibold text-[#181B20] shadow-sm'
+                      : 'text-[#9AA2B1] hover:bg-[#262B34] hover:text-[#E6E8EC]'
+                  }`}
+                >
+                  {tool.label} ({tool.shortcut})
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Bottom-Left Live ΔY Badge + Helper Hint */}
+        <div className="pointer-events-none absolute bottom-2 left-3 z-10 flex flex-col items-start gap-1.5">
+          {verticalDrag.active && (
+            <div
+              data-testid="delta-y-badge"
+              className="flex items-center gap-2 rounded-md border border-[#E08E45]/60 bg-[#20242B]/95 px-2.5 py-1 font-mono text-xs text-[#E6E8EC] shadow-lg backdrop-blur-sm"
+            >
+              <span className="font-semibold text-[#E08E45]">
+                ΔY {formatSignedDeltaInches(verticalDrag.deltaY)}
+              </span>
+              <span className="text-[#9AA2B1]">
+                (Y = {formatInches(verticalDrag.worldY, 16)})
+              </span>
+            </div>
+          )}
+          <div className="rounded bg-[#14171C]/75 px-2 py-0.5 text-[11px] text-[#9AA2B1]">
+            Drag: XZ plane · Shift+Drag: Vertical (Y) · Click 2 faces to align
+          </div>
+        </div>
+      </div>
+
+      {/* Right Sidebar (~260px): Inspector */}
+      <aside
+        aria-label="Inspector"
+        className="flex w-[260px] shrink-0 flex-col overflow-y-auto border-l border-[#2E3440] bg-[#181B20]"
+      >
+        {/* Selected Instance Header */}
+        <div className="border-b border-[#2E3440] px-4 py-3.5">
+          {selectedInstance ? (
+            <div>
+              <input
+                type="text"
+                aria-label="Instance label"
+                value={labelDraft}
+                onFocus={() => setLabelFocused(true)}
+                onChange={(e) => setLabelDraft(e.target.value)}
+                onBlur={() => {
+                  setLabelFocused(false);
+                  handleCommitLabel();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    handleCommitLabel();
+                    e.currentTarget.blur();
+                  } else if (e.key === 'Escape') {
+                    setLabelDraft(selectedInstance.label);
+                    e.currentTarget.blur();
+                  }
+                }}
+                className="w-full rounded bg-transparent px-1 py-0.5 text-sm font-semibold text-[#E6E8EC] ring-1 ring-transparent transition-colors hover:bg-[#20242B] hover:ring-[#2E3440] focus:bg-[#20242B] focus:ring-[#E08E45] focus:outline-none"
+              />
+              <div className="mt-1 flex items-center gap-1.5 px-1 text-xs text-[#9AA2B1]">
+                <span>Instance of</span>
+                <button
+                  type="button"
+                  onClick={() => setMode('cut-editor')}
+                  title="Edit part in Cut Editor"
+                  className="cursor-pointer font-mono text-[#E08E45] hover:underline"
+                >
+                  {selectedInstance.partId}
+                </button>
+              </div>
+              {selectedIsOrphaned && (
+                <div
+                  data-testid="orphan-part-badge"
+                  className="mt-2.5 flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-medium text-amber-300"
+                >
+                  <span aria-hidden="true">⚠</span>
+                  <span>Part missing in Cut Editor</span>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div>
+              <h2 className="text-sm font-semibold text-[#E6E8EC]">Inspector</h2>
+              <p className="mt-1 text-xs text-[#9AA2B1]">
+                Select a part in the 3D viewport to edit its transform or align
+                faces.
+              </p>
+            </div>
+          )}
+        </div>
+
+        {/* Transform Section */}
+        {selectedInstance && (
+          <div className="border-b border-[#2E3440] px-4 py-3.5">
+            <h3 className="text-xs font-semibold tracking-wide text-[#E6E8EC]">
+              Transform
+            </h3>
+
+            <div className="mt-2.5">
+              <div className="mb-1.5 text-[11px] text-[#9AA2B1]">Position</div>
+              <div className="grid grid-cols-3 gap-1.5">
+                <AxisInputField
+                  axis="X"
+                  ariaLabel="Position X"
+                  formattedValue={formatInches(
+                    selectedInstance.position[0],
+                    16,
+                  )}
+                  onCommit={(raw) => handleCommitPosition(0, raw)}
+                />
+                <AxisInputField
+                  axis="Y"
+                  ariaLabel="Position Y"
+                  formattedValue={formatInches(
+                    selectedInstance.position[1],
+                    16,
+                  )}
+                  onCommit={(raw) => handleCommitPosition(1, raw)}
+                />
+                <AxisInputField
+                  axis="Z"
+                  ariaLabel="Position Z"
+                  formattedValue={formatInches(
+                    selectedInstance.position[2],
+                    16,
+                  )}
+                  onCommit={(raw) => handleCommitPosition(2, raw)}
+                />
+              </div>
+            </div>
+
+            <div className="mt-3">
+              <div className="mb-1.5 text-[11px] text-[#9AA2B1]">Rotation</div>
+              <div className="grid grid-cols-3 gap-1.5">
+                <AxisInputField
+                  axis="X"
+                  ariaLabel="Rotation X"
+                  formattedValue={formatAngle(selectedEulerDeg[0])}
+                  onCommit={(raw) => handleCommitRotation(0, raw)}
+                />
+                <AxisInputField
+                  axis="Y"
+                  ariaLabel="Rotation Y"
+                  formattedValue={formatAngle(selectedEulerDeg[1])}
+                  onCommit={(raw) => handleCommitRotation(1, raw)}
+                />
+                <AxisInputField
+                  axis="Z"
+                  ariaLabel="Rotation Z"
+                  formattedValue={formatAngle(selectedEulerDeg[2])}
+                  onCommit={(raw) => handleCommitRotation(2, raw)}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Snapping Section */}
+        <div className="border-b border-[#2E3440] px-4 py-3.5">
+          <h3 className="text-xs font-semibold tracking-wide text-[#E6E8EC]">
+            Snapping
+          </h3>
+
+          <div className="mt-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <SnapToggle
+                label="Grid Snap"
+                enabled={gridSnap.enabled}
+                ariaLabel="Toggle Grid Snap"
+                onToggle={() => setGridSnap({ enabled: !gridSnap.enabled })}
+              />
+              <select
+                aria-label="Grid snap step"
+                value={gridSnap.step}
+                onChange={(e) =>
+                  setGridSnap({ step: Number(e.target.value) })
+                }
+                className="cursor-pointer rounded bg-[#20242B] px-2 py-1 font-mono text-xs text-[#E6E8EC] ring-1 ring-[#2E3440] focus:ring-[#E08E45] focus:outline-none"
+              >
+                {GRID_SNAP_STEPS.map((opt) => (
+                  <option key={opt.label} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <SnapToggle
+                label="Angle Snap"
+                enabled={angleSnap.enabled}
+                ariaLabel="Toggle Angle Snap"
+                onToggle={() => setAngleSnap({ enabled: !angleSnap.enabled })}
+              />
+              <select
+                aria-label="Angle snap step"
+                value={angleSnap.stepDeg}
+                onChange={(e) =>
+                  setAngleSnap({ stepDeg: Number(e.target.value) })
+                }
+                className="cursor-pointer rounded bg-[#20242B] px-2 py-1 font-mono text-xs text-[#E6E8EC] ring-1 ring-[#2E3440] focus:ring-[#E08E45] focus:outline-none"
+              >
+                {ANGLE_SNAP_STEPS.map((opt) => (
+                  <option key={opt.label} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        </div>
+
+        {/* Actions Section */}
+        {selectedInstance && (
+          <div className="px-4 py-3.5">
+            <h3 className="text-xs font-semibold tracking-wide text-[#E6E8EC]">
+              Actions
+            </h3>
+            <div className="mt-2.5 flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={dropSelectedToFloor}
+                className="w-full cursor-pointer rounded-md bg-[#262B34] px-3 py-1.5 text-xs font-medium text-[#E6E8EC] ring-1 ring-[#2E3440] transition-colors hover:bg-[#2F3642] hover:ring-[#E08E45]"
+              >
+                Drop to Floor (Y=0)
+              </button>
+              <button
+                type="button"
+                onClick={() => duplicateSelectedInstance()}
+                className="w-full cursor-pointer rounded-md bg-[#262B34] px-3 py-1.5 text-xs font-medium text-[#E6E8EC] ring-1 ring-[#2E3440] transition-colors hover:bg-[#2F3642]"
+              >
+                Duplicate (Ctrl+D)
+              </button>
+              <button
+                type="button"
+                onClick={deleteSelectedInstance}
+                className="w-full cursor-pointer rounded-md bg-[#262B34] px-3 py-1.5 text-xs font-medium text-[#E6E8EC] ring-1 ring-[#2E3440] transition-colors hover:bg-rose-500/20 hover:text-rose-300 hover:ring-rose-500/50"
+              >
+                Delete Instance
+              </button>
+            </div>
+          </div>
+        )}
+      </aside>
+    </section>
+  );
+}

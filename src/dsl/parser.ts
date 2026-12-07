@@ -224,9 +224,6 @@ function parseTrimLine(tokens: string[], lineNumber: number): TrimStatement {
     throw new Error('Missing trim distance');
   }
   const distance = parseLength(distTokens.join(' '));
-  if (distance < 0) {
-    throw new Error(`Trim distance cannot be negative (got ${distance}")`);
-  }
 
   let miterDeg = 0;
   let bevelDeg = 0;
@@ -250,6 +247,10 @@ function parseTrimLine(tokens: string[], lineNumber: number): TrimStatement {
     } else {
       throw new Error(`Unexpected token "${tokens[idx]}" in trim command`);
     }
+  }
+
+  if (distance < 0 && Math.abs(miterDeg) < 1e-6 && Math.abs(bevelDeg) < 1e-6) {
+    throw new Error('Negative trim distance requires a non-zero miter or bevel angle');
   }
 
   return {

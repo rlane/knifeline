@@ -412,7 +412,15 @@ export function evaluateCutScript(
           continue;
         }
 
-        const planeCenter = projectPointToPlane(bbox.center, keepOutNormal, dKeep);
+        const cutFace =
+          keepRes.status === 'clipped'
+            ? keepRes.part.faces.find(
+                (f) => f.origin === 'cut' && f.cutMeta?.lineNumber === stmt.lineNumber,
+              )
+            : undefined;
+        const planeCenter = cutFace
+          ? cutFace.centroid
+          : projectPointToPlane(bbox.center, keepOutNormal, dKeep);
         const cutPlane: CutPlaneMeta = {
           lineNumber: stmt.lineNumber,
           stockIndex: active.stockIndex,
@@ -436,6 +444,13 @@ export function evaluateCutScript(
             : { status: 'empty' as const, part: null };
 
         if (keepRes.status === 'unchanged') {
+          if (stmt.distance < 0) {
+            diagnostics.push({
+              lineNumber: stmt.lineNumber,
+              severity: 'warning',
+              message: 'trim cut misses the piece (no material removed)',
+            });
+          }
           const leaf = leafNodes.get(active.key);
           if (leaf) {
             leaf.extraPlanes.push(cutPlane);

@@ -5,7 +5,14 @@ import {
   evaluateCutScript,
   SAWHORSE_DSL,
 } from './evaluator.ts';
-import { computeBoundingBox, vecDot, vecSub } from '../geometry/halfSpace.ts';
+import type { ConvexPart, Vec3 } from '../types.ts';
+import {
+  computeBoundingBox,
+  computePartVolume,
+  vecDistSq,
+  vecDot,
+  vecSub,
+} from '../geometry/halfSpace.ts';
 
 describe('Cut DSL parser & static checks', () => {
   it('supports explicit @ active-piece handoff in both output positions (-> leg, @ and -> @, x)', () => {
@@ -280,5 +287,179 @@ describe('Sawhorse worked example (Section 3.4)', () => {
     }
     const avgMs = (performance.now() - start) / iterations;
     expect(avgMs).toBeLessThan(5);
+  });
+});
+
+function computeEulerCharacteristic(part: ConvexPart, tol = 1e-4): {
+  V: number;
+  E: number;
+  F: number;
+  euler: number;
+} {
+  const uniqueVerts: Vec3[] = [];
+  const getVertIndex = (p: Vec3): number => {
+    const tolSq = tol * tol;
+    for (let i = 0; i < uniqueVerts.length; i++) {
+      if (vecDistSq(uniqueVerts[i], p) <= tolSq) return i;
+    }
+    uniqueVerts.push(p);
+    return uniqueVerts.length - 1;
+  };
+  const undirectedEdges = new Set<string>();
+  for (const face of part.faces) {
+    const indices = face.vertices.map(getVertIndex);
+    for (let i = 0; i < indices.length; i++) {
+      const a = indices[i];
+      const b = indices[(i + 1) % indices.length];
+      undirectedEdges.add(`${Math.min(a, b)}-${Math.max(a, b)}`);
+    }
+  }
+  const V = uniqueVerts.length;
+  const E = undirectedEdges.size;
+  const F = part.faces.length;
+  return { V, E, F, euler: V - E + F };
+}
+
+describe('Negative trim distances (corner chamfers & partial end bevels)', () => {
+  it('clips an exact 1" x 1" 45° dog-ear corner chamfer on trim left -2.5" miter 45 (2x4)', () => {
+    const script = `
+      stock 2x4 24" as board
+      trim left -2.5" miter 45
+    `;
+    const res = evaluateCutScript(script, 0.125);
+    expect(res.diagnostics).toEqual([]);
+
+    const board = res.parts.get('board')!;
+    const volOrig = 24 * 1.5 * 3.5;
+    const expectedVol = volOrig - 0.5 * 1 * 1 * 1.5;
+
+    // Watertight topology: Euler V - E + F = 2 (10 verts, 15 edges, 7 faces)
+    const topo = computeEulerCharacteristic(board);
+    expect(topo.euler).toBe(2);
+    expect(topo.F).toBe(7);
+
+    // Exact volume & preserved overall length
+    expect(computePartVolume(board)).toBeCloseTo(expectedVol, 6);
+    expect(board.dimensions.length).toBeCloseTo(24.0, 6);
+    expect(board.dimensions.width).toBeCloseTo(3.5, 6);
+    expect(board.dimensions.thickness).toBeCloseTo(1.5, 6);
+
+    // Both the remaining square left end face (-1, 0, 0) and the 45° cut face exist
+    const squareLeftEnd = board.faces.find(
+      (f) => f.origin === 'stock' && f.normal.x < -0.99,
+    );
+    const miterCutFace = board.faces.find(
+      (f) => f.origin === 'cut' && f.cutMeta?.kind === 'trim' && f.cutMeta.miterDeg === 45,
+    );
+    expect(squareLeftEnd).toBeDefined();
+    expect(miterCutFace).toBeDefined();
+    expect(miterCutFace!.normal.x).toBeCloseTo(-Math.SQRT1_2, 6);
+    expect(miterCutFace!.normal.z).toBeCloseTo(Math.SQRT1_2, 6);
+
+    // Cursor-synced cutPlane sits cleanly on the actual cut intersection (0.5, 0.75, 3.0)
+    expect(res.cutPlanes).toHaveLength(1);
+    const cp = res.cutPlanes[0];
+    expect(cp.center.x).toBeCloseTo(0.5, 5);
+    expect(cp.center.y).toBeCloseTo(0.75, 5);
+    expect(cp.center.z).toBeCloseTo(3.0, 5);
+    expect(vecDot(cp.normal, cp.center)).toBeCloseTo(cp.distance, 6);
+  });
+
+  it('clips an exact 0.5" partial end bevel on trim left -1" bevel 45 (2x4)', () => {
+    const script = `
+      stock 2x4 24" as board
+      trim left -1" bevel 45
+    `;
+    const res = evaluateCutScript(script, 0.125);
+    expect(res.diagnostics).toEqual([]);
+
+    const board = res.parts.get('board')!;
+    const volOrig = 24 * 1.5 * 3.5;
+    const expectedVol = volOrig - 0.5 * 0.5 * 0.5 * 3.5;
+
+    expect(computeEulerCharacteristic(board).euler).toBe(2);
+    expect(computePartVolume(board)).toBeCloseTo(expectedVol, 6);
+    expect(board.dimensions.length).toBeCloseTo(24.0, 6);
+    expect(
+      board.faces.some(
+        (f) => f.origin === 'cut' && f.cutMeta?.kind === 'trim' && f.cutMeta.bevelDeg === 45,
+      ),
+    ).toBe(true);
+    expect(
+      board.faces.some((f) => f.origin === 'stock' && f.normal.x < -0.99),
+    ).toBe(true);
+  });
+
+  it('clips a symmetric 1" x 1" corner chamfer on trim right -2.5" miter 45 (2x4)', () => {
+    const script = `
+      stock 2x4 24" as board
+      trim right -2.5" miter 45
+    `;
+    const res = evaluateCutScript(script, 0.125);
+    expect(res.diagnostics).toEqual([]);
+
+    const board = res.parts.get('board')!;
+    const volOrig = 24 * 1.5 * 3.5;
+    const expectedVol = volOrig - 0.5 * 1 * 1 * 1.5;
+
+    expect(computeEulerCharacteristic(board).euler).toBe(2);
+    expect(computePartVolume(board)).toBeCloseTo(expectedVol, 6);
+    expect(board.dimensions.length).toBeCloseTo(24.0, 6);
+    expect(
+      board.faces.some((f) => f.origin === 'stock' && f.normal.x > 0.99),
+    ).toBe(true);
+    expect(
+      board.faces.some(
+        (f) =>
+          f.origin === 'cut' &&
+          f.cutMeta?.kind === 'trim' &&
+          f.cutMeta.miterDeg === 45 &&
+          f.normal.x > 0.5,
+      ),
+    ).toBe(true);
+
+    // Cut plane centered on right-end chamfer intersection (23.5, 0.75, 0.5)
+    expect(res.cutPlanes).toHaveLength(1);
+    const cp = res.cutPlanes[0];
+    expect(cp.center.x).toBeCloseTo(23.5, 5);
+    expect(cp.center.y).toBeCloseTo(0.75, 5);
+    expect(cp.center.z).toBeCloseTo(0.5, 5);
+    expect(vecDot(cp.normal, cp.center)).toBeCloseTo(cp.distance, 6);
+  });
+
+  it('emits a warning and leaves the piece unchanged when a negative trim completely misses', () => {
+    const script = `
+      stock 2x4 24" as board
+      trim left -5" miter 45
+    `;
+    const res = evaluateCutScript(script, 0.125);
+    expect(res.diagnostics).toHaveLength(1);
+    expect(res.diagnostics[0].lineNumber).toBe(3);
+    expect(res.diagnostics[0].severity).toBe('warning');
+    expect(res.diagnostics[0].message).toMatch(/misses the piece/i);
+
+    const board = res.parts.get('board')!;
+    expect(board.faces).toHaveLength(6);
+    expect(computePartVolume(board)).toBeCloseTo(24 * 1.5 * 3.5, 6);
+    expect(board.dimensions.length).toBeCloseTo(24.0, 6);
+  });
+
+  it('rejects negative trim with 0° angles and still rejects <= 0 on stock, crosscut, and rip', () => {
+    const resZeroAngle = parseCutScript(`
+      stock 2x4 24" as board
+      trim left -1"
+    `);
+    expect(resZeroAngle.diagnostics).toHaveLength(1);
+    expect(resZeroAngle.diagnostics[0].lineNumber).toBe(3);
+    expect(resZeroAngle.diagnostics[0].severity).toBe('error');
+    expect(resZeroAngle.diagnostics[0].message).toMatch(/non-zero miter or bevel/i);
+
+    const resNonPos = parseCutScript(`
+      stock 2x4 0"
+      stock 2x4 24"
+      crosscut -2" -> a, @
+      rip 0" -> b, _
+    `);
+    expect(resNonPos.diagnostics.map((d) => d.lineNumber)).toEqual([2, 4, 5]);
   });
 });

@@ -145,9 +145,8 @@ export function DslHelpModal({ open, onClose }: DslHelpModalProps) {
                   </span>
                 </code>
                 <p className="mt-1 text-[#B0B7C5]">
-                  Cuts <code className="font-mono text-[#F2C97D]">&lt;dist&gt;</code> (
-                  <code className="font-mono text-[#E6E8EC]">&gt;= 0&quot;</code>) inward from the{' '}
-                  <code className="font-mono text-[#D9B07E]">left</code> or{' '}
+                  Cuts <code className="font-mono text-[#F2C97D]">&lt;dist&gt;</code> inward from
+                  the <code className="font-mono text-[#D9B07E]">left</code> or{' '}
                   <code className="font-mono text-[#D9B07E]">right</code> end by{' '}
                   <strong className="font-medium text-[#E6E8EC]">long-point</strong> extent,
                   discarding the waste sliver (with kerf) and{' '}
@@ -155,7 +154,17 @@ export function DslHelpModal({ open, onClose }: DslHelpModalProps) {
                     preserving the active piece
                   </strong>
                   . Use <code className="font-mono text-[#F2C97D]">0&quot;</code> to angle an end
-                  without shortening its long point.
+                  without shortening it, or a{' '}
+                  <strong className="font-medium text-[#E6E8EC]">negative</strong>{' '}
+                  <code className="font-mono text-[#F2C97D]">&lt;dist&gt;</code> with{' '}
+                  <code className="font-mono text-[#D9B07E]">miter</code>/
+                  <code className="font-mono text-[#D9B07E]">bevel</code> to cut corner chamfers /
+                  dog-ears / partial end bevels (e.g.,{' '}
+                  <code className="rounded bg-[#181B20] px-1 py-0.5 font-mono text-[#E6E8EC]">
+                    trim left -2.5&quot; miter 45
+                  </code>{' '}
+                  on a <code className="font-mono text-[#7DD3FC]">2x4</code> clips a{' '}
+                  <code className="font-mono text-[#F2C97D]">1&quot;</code> dog-ear).
                 </p>
               </div>
 

@@ -2,7 +2,7 @@
  * Cut DSL Tokenizer, AST Parser, and Static Active-Piece Checker (Section 3.3 & 3.5).
  *
  * Supported commands:
- *   stock <nominal | TxW> <length> [as <name>]
+ *   stock <nominal | TxW> [<length>] [as <name>]
  *   select <name>
  *   trim <left|right> <dist> [miter <deg>] [bevel <deg>]
  *   crosscut <dist> [from left|right] [miter <deg>] [bevel <deg>] -> <outA>, <outB>
@@ -165,10 +165,12 @@ function consumeAngleArg(tokens: string[], idx: number, clauseName: string): { d
   return { deg: parseAngle(raw), nextIdx };
 }
 
+export const DEFAULT_STOCK_LENGTH = 96; // 8'
+
 function parseStockLine(tokens: string[], lineNumber: number): StockStatement {
-  // stock <profile> <length...> [as <name>]
-  if (tokens.length < 3) {
-    throw new Error('Syntax: stock <profile> <length> [as <name>]');
+  // stock <profile> [<length...>] [as <name>]
+  if (tokens.length < 2) {
+    throw new Error('Syntax: stock <profile> [<length>] [as <name>]');
   }
 
   const profile = parseStockProfile(tokens[1]);
@@ -186,12 +188,14 @@ function parseStockLine(tokens: string[], lineNumber: number): StockStatement {
   }
 
   const lengthTokens = tokens.slice(2, endIdx);
+  let length: number;
   if (lengthTokens.length === 0) {
-    throw new Error('Missing stock length');
-  }
-  const length = parseLength(lengthTokens.join(' '));
-  if (length <= 0) {
-    throw new Error(`Stock length must be positive (got ${length}")`);
+    length = DEFAULT_STOCK_LENGTH;
+  } else {
+    length = parseLength(lengthTokens.join(' '));
+    if (length <= 0) {
+      throw new Error(`Stock length must be positive (got ${length}")`);
+    }
   }
 
   return {

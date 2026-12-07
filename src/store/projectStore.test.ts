@@ -5,21 +5,50 @@ import { computeAssemblyInterferences } from '../geometry/interference';
 import type { ConvexPart, PartInstance, ProjectFile } from '../types';
 import {
   createDefaultSawhorseInstances,
+  DEFAULT_SPAWN_CLEARANCE,
+  findClearFloorSpawnPosition,
   useProjectStore,
 } from './projectStore';
 
-function getWorldMinY(instance: PartInstance, part: ConvexPart): number {
+function getWorldBounds(instance: PartInstance, part: ConvexPart) {
   const q = new Quaternion(...instance.quaternion).normalize();
   const pos = new Vector3(...instance.position);
   const v = new Vector3();
+  let minX = Infinity;
+  let maxX = -Infinity;
   let minY = Infinity;
+  let maxY = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
   for (const face of part.faces) {
     for (const vertex of face.vertices) {
       v.set(vertex.x, vertex.y, vertex.z).applyQuaternion(q).add(pos);
+      if (v.x < minX) minX = v.x;
+      if (v.x > maxX) maxX = v.x;
       if (v.y < minY) minY = v.y;
+      if (v.y > maxY) maxY = v.y;
+      if (v.z < minZ) minZ = v.z;
+      if (v.z > maxZ) maxZ = v.z;
     }
   }
-  return minY;
+  return { minX, maxX, minY, maxY, minZ, maxZ };
+}
+
+function getWorldMinY(instance: PartInstance, part: ConvexPart): number {
+  return getWorldBounds(instance, part).minY;
+}
+
+function getHorizontalAabbClearance(
+  a: PartInstance,
+  partA: ConvexPart,
+  b: PartInstance,
+  partB: ConvexPart,
+): number {
+  const ba = getWorldBounds(a, partA);
+  const bb = getWorldBounds(b, partB);
+  const gapX = Math.max(0, ba.minX - bb.maxX, bb.minX - ba.maxX);
+  const gapZ = Math.max(0, ba.minZ - bb.maxZ, bb.minZ - ba.maxZ);
+  return Math.hypot(gapX, gapZ);
 }
 
 describe('projectStore', () => {
@@ -115,19 +144,19 @@ describe('projectStore', () => {
     const store = useProjectStore.getState();
     const initialCount = store.instances.length;
 
-    // Spawn a new brace
-    const spawned = store.spawnInstance('brace', [10, 25, -5]);
+    // Spawn a new brace onto clear open floor
+    const spawned = store.spawnInstance('brace', [40, 25, 30]);
     expect(spawned).not.toBeNull();
     const bracePart = useProjectStore.getState().evaluation.parts.get('brace')!;
     expect(getWorldMinY(spawned!, bracePart)).toBeCloseTo(0, 5);
-    expect(spawned!.position[0]).toBe(10);
-    expect(spawned!.position[2]).toBe(-5);
+    expect(spawned!.position[0]).toBe(40);
+    expect(spawned!.position[2]).toBe(30);
     expect(useProjectStore.getState().instances).toHaveLength(initialCount + 1);
     expect(useProjectStore.getState().selectedInstanceId).toBe(spawned!.id);
 
     // Move upward then Drop to Floor
     useProjectStore.getState().updateInstanceTransform(spawned!.id, {
-      position: [10, 18, -5],
+      position: [40, 18, 30],
     });
     expect(
       useProjectStore
@@ -458,9 +487,14 @@ describe('projectStore', () => {
     const brace = store.evaluation.parts.get('brace')!;
     const len = brace.dimensions.length; // 14"
 
-    // Spawn two braces: anchor at (0, 0.75, 40) and mover offset by 1/8" gap in X and 1/8" offset in Z
+    // Spawn two braces: anchor at (0, 0.75, 40), then position mover 1/8" away in X and 1/8" offset in Z
     const anchor = store.spawnInstance('brace', [0, 0, 40])!;
-    const mover = store.spawnInstance('brace', [len + 0.125, 0, 40.125])!;
+    const mover = store.spawnInstance('brace', [0, 0, 55])!;
+    useProjectStore.getState().updateInstanceTransform(
+      mover.id,
+      { position: [len + 0.125, mover.position[1], 40.125] },
+      false,
+    );
     useProjectStore.getState().selectInstance(mover.id);
 
     const pastBefore = useProjectStore.getState().past.length;
@@ -491,5 +525,113 @@ describe('projectStore', () => {
       .instances.find((i) => i.id === mover.id)!;
     expect(restored.position[0]).toBeCloseTo(len + 0.125, 5);
     expect(restored.position[2]).toBeCloseTo(40.125, 5);
+  });
+
+  it('spawns into an empty assembly at (0, yFloor, 0) with worldMinY === 0', () => {
+    const store = useProjectStore.getState();
+    store.newProject();
+    useProjectStore
+      .getState()
+      .setCutScript(`stock 2x4\ncrosscut 24" -> rail, _\n`);
+
+    const state = useProjectStore.getState();
+    expect(state.instances).toHaveLength(0);
+    const railPart = state.evaluation.parts.get('rail')!;
+
+    // Verify helper directly
+    const directPos = findClearFloorSpawnPosition(
+      railPart,
+      [],
+      state.evaluation.parts,
+    );
+    expect(directPos[0]).toBe(0);
+    expect(directPos[1]).toBeCloseTo(0.75, 6);
+    expect(directPos[2]).toBe(0);
+
+    const spawned = state.spawnInstance('rail');
+    expect(spawned).not.toBeNull();
+    expect(spawned!.position[0]).toBe(0);
+    expect(spawned!.position[2]).toBe(0);
+    expect(getWorldMinY(spawned!, railPart)).toBeCloseTo(0, 6);
+  });
+
+  it('spawns repeatedly (+ Add 5 times onto default Sawhorse) on Y=0 with >= 4" clearance and zero interferences', () => {
+    const partCycle = ['brace', 'leg', 'top_beam', 'gusset', 'brace'] as const;
+
+    for (const partId of partCycle) {
+      const before = useProjectStore.getState();
+      const prevInstances = before.instances.slice();
+      const spawned = before.spawnInstance(partId);
+      expect(spawned).not.toBeNull();
+
+      const after = useProjectStore.getState();
+      const spawnedPart = after.evaluation.parts.get(partId)!;
+
+      // Always rests cleanly on floor Y = 0
+      expect(getWorldMinY(spawned!, spawnedPart)).toBeCloseTo(0, 5);
+
+      // Every previously existing instance is >= 4" away in horizontal XZ AABB Euclidean distance
+      for (const existing of prevInstances) {
+        const existingPart = after.evaluation.parts.get(existing.partId)!;
+        const dist = getHorizontalAabbClearance(
+          spawned!,
+          spawnedPart,
+          existing,
+          existingPart,
+        );
+        expect(dist).toBeGreaterThanOrEqual(DEFAULT_SPAWN_CLEARANCE - 1e-5);
+      }
+
+      // Zero 3D geometric interferences across the entire assembly
+      expect(
+        computeAssemblyInterferences(after.evaluation.parts, after.instances),
+      ).toEqual([]);
+    }
+  });
+
+  it('shifts drag-drop spawns onto occupied spots to nearest clear floor spot >= 4" away while preserving open-floor drops', () => {
+    const state = useProjectStore.getState();
+    const bracePart = state.evaluation.parts.get('brace')!;
+
+    // 1. Open floor drop (>= 4" clear of the Sawhorse) lands at exact dropped (x, z)
+    const openPos: [number, number, number] = [45, 0, 28];
+    const openDrop = state.spawnInstance('brace', openPos);
+    expect(openDrop).not.toBeNull();
+    expect(openDrop!.position[0]).toBeCloseTo(45, 6);
+    expect(openDrop!.position[2]).toBeCloseTo(28, 6);
+    expect(getWorldMinY(openDrop!, bracePart)).toBeCloseTo(0, 6);
+
+    // 2. Drop onto an occupied spot right on top of the Sawhorse shifts to nearest clear floor spot >= 4" away
+    const beforeOccupied = useProjectStore.getState();
+    const prevInstances = beforeOccupied.instances.slice();
+    const occupiedDrop = beforeOccupied.spawnInstance('brace', [12, 0, 2]);
+    expect(occupiedDrop).not.toBeNull();
+
+    // Must have moved away from (12, *, 2)
+    expect(
+      Math.hypot(
+        occupiedDrop!.position[0] - 12,
+        occupiedDrop!.position[2] - 2,
+      ),
+    ).toBeGreaterThan(1);
+    expect(getWorldMinY(occupiedDrop!, bracePart)).toBeCloseTo(0, 6);
+
+    const afterOccupied = useProjectStore.getState();
+    for (const existing of prevInstances) {
+      const existingPart = afterOccupied.evaluation.parts.get(existing.partId)!;
+      const dist = getHorizontalAabbClearance(
+        occupiedDrop!,
+        bracePart,
+        existing,
+        existingPart,
+      );
+      expect(dist).toBeGreaterThanOrEqual(DEFAULT_SPAWN_CLEARANCE - 1e-5);
+    }
+    expect(
+      computeAssemblyInterferences(
+        afterOccupied.evaluation.parts,
+        afterOccupied.instances,
+      ),
+    ).toEqual([]);
   });
 });

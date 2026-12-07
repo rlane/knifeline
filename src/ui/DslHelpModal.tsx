@@ -107,15 +107,20 @@ export function DslHelpModal({ open, onClose }: DslHelpModalProps) {
                 <code className="block font-mono text-[12px] text-[#E6E8EC]">
                   <span className="font-semibold text-[#E08E45]">stock</span>{' '}
                   <span className="text-[#7DD3FC]">&lt;nominal | TxW&gt;</span>{' '}
-                  <span className="text-[#F2C97D]">&lt;length&gt;</span>{' '}
+                  <span className="text-[#9AA2B1]">
+                    [<span className="text-[#F2C97D]">&lt;length&gt;</span>]
+                  </span>{' '}
                   <span className="text-[#9AA2B1]">
                     [<span className="text-[#D9B07E]">as</span> &lt;name&gt;]
                   </span>
                 </code>
                 <p className="mt-1 text-[#B0B7C5]">
                   Creates a rectangular board (grain along{' '}
-                  <code className="font-mono text-[#E6E8EC]">+X</code>) and sets it as the
-                  active piece (anonymous if{' '}
+                  <code className="font-mono text-[#E6E8EC]">+X</code>; defaults to{' '}
+                  <code className="font-mono text-[#F2C97D]">8&apos;</code> /{' '}
+                  <code className="font-mono text-[#F2C97D]">96&quot;</code> when{' '}
+                  <code className="font-mono text-[#F2C97D]">&lt;length&gt;</code> is omitted) and
+                  sets it as the active piece (anonymous if{' '}
                   <code className="font-mono text-[#D9B07E]">as &lt;name&gt;</code> is omitted).
                   Multiple <code className="font-mono text-[#E08E45]">stock</code> lines lay out
                   side-by-side along <code className="font-mono text-[#E6E8EC]">+Z</code>.

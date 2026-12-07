@@ -35,6 +35,12 @@ const AUTO_MATE_MOVE_EPS = 1e-6;
 const AUTO_MATE_DELTA_TIE_EPS = 1e-9;
 const AUTO_MATE_PARALLEL_NORMAL_DOT = 0.999;
 const AUTO_MATE_TRIPLE_NORMAL_SIN = 0.05;
+export const DEFAULT_SPAWN_CLEARANCE = 4;
+const SPAWN_CLEARANCE_EPS = 1e-6;
+const SPAWN_DIST_TIE_EPS = 1e-4;
+const SPAWN_LINE_DEDUPE_EPS = 1e-3;
+const SPAWN_PAIRWISE_MAX_OBSTACLES = 30;
+const SPAWN_RING_DIRECTIONS = 16;
 
 function cleanZero(value: number): number {
   return value === 0 ? 0 : value;
@@ -343,6 +349,274 @@ export function dropInstanceToFloor(
       instance.quaternion[3],
     ],
   };
+}
+
+interface HorizontalAABB {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+interface LocalPartBounds extends HorizontalAABB {
+  minY: number;
+  maxY: number;
+}
+
+function computeLocalPartBounds(part: ConvexPart): LocalPartBounds {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+
+  for (const face of part.faces) {
+    for (const v of face.vertices) {
+      if (v.x < minX) minX = v.x;
+      if (v.x > maxX) maxX = v.x;
+      if (v.y < minY) minY = v.y;
+      if (v.y > maxY) maxY = v.y;
+      if (v.z < minZ) minZ = v.z;
+      if (v.z > maxZ) maxZ = v.z;
+    }
+  }
+
+  if (!Number.isFinite(minX)) {
+    return { minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0 };
+  }
+  return { minX, maxX, minY, maxY, minZ, maxZ };
+}
+
+function computeInstanceHorizontalBounds(
+  instance: PartInstance,
+  part: ConvexPart,
+): HorizontalAABB | null {
+  const q = toNormalizedQuaternion(instance.quaternion);
+  const pos = new Vector3(
+    instance.position[0],
+    instance.position[1],
+    instance.position[2],
+  );
+  const v = new Vector3();
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+
+  for (const face of part.faces) {
+    for (const vertex of face.vertices) {
+      v.set(vertex.x, vertex.y, vertex.z).applyQuaternion(q).add(pos);
+      if (v.x < minX) minX = v.x;
+      if (v.x > maxX) maxX = v.x;
+      if (v.z < minZ) minZ = v.z;
+      if (v.z > maxZ) maxZ = v.z;
+    }
+  }
+
+  if (!Number.isFinite(minX)) return null;
+  return { minX, maxX, minZ, maxZ };
+}
+
+function horizontalAabbDistance(a: HorizontalAABB, b: HorizontalAABB): number {
+  const gapX = Math.max(0, a.minX - b.maxX, b.minX - a.maxX);
+  const gapZ = Math.max(0, a.minZ - b.maxZ, b.minZ - a.maxZ);
+  return Math.hypot(gapX, gapZ);
+}
+
+function addUniqueCoord(coords: number[], value: number): void {
+  if (!Number.isFinite(value)) return;
+  for (let i = 0; i < coords.length; i++) {
+    if (Math.abs(coords[i] - value) <= SPAWN_LINE_DEDUPE_EPS) {
+      return;
+    }
+  }
+  coords.push(value);
+}
+
+/**
+ * Finds a deterministic floor-resting world position `[x, yFloor, z]` for a newly
+ * spawned part (with identity orientation `[0, 0, 0, 1]`) such that:
+ * - `worldMinY === 0` (matching `dropInstanceToFloor`), and
+ * - Every existing instance in `existingInstances` has horizontal `XZ` AABB Euclidean
+ *   clearance `Math.hypot(gapX, gapZ) >= minClearance` (default `4"`), guaranteeing
+ *   both `>= 4"` 3D Euclidean clearance and zero geometric overlap.
+ *
+ * Uses `preferredPos`'s `(x, z)` directly when already clear; otherwise selects the
+ * closest clear floor position around `preferredPos` (preferring `+Z` front, then `+X`
+ * on distance ties).
+ */
+export function findClearFloorSpawnPosition(
+  part: ConvexPart,
+  existingInstances: PartInstance[],
+  parts: Map<string, ConvexPart>,
+  preferredPos: [number, number, number] = [0, 0, 0],
+  minClearance = DEFAULT_SPAWN_CLEARANCE,
+): [number, number, number] {
+  const local = computeLocalPartBounds(part);
+  const floorY = cleanZero(-local.minY);
+  const prefX = cleanZero(Number.isFinite(preferredPos[0]) ? preferredPos[0] : 0);
+  const prefZ = cleanZero(Number.isFinite(preferredPos[2]) ? preferredPos[2] : 0);
+  const clearance =
+    Number.isFinite(minClearance) && minClearance > 0 ? minClearance : 0;
+
+  const obstacles: HorizontalAABB[] = [];
+  for (const inst of existingInstances) {
+    const instPart = parts.get(inst.partId);
+    if (!instPart || instPart.faces.length === 0) continue;
+    const bounds = computeInstanceHorizontalBounds(inst, instPart);
+    if (bounds) {
+      obstacles.push(bounds);
+    }
+  }
+
+  const threshold = clearance - SPAWN_CLEARANCE_EPS;
+  const isClear = (cx: number, cz: number): boolean => {
+    const candidate: HorizontalAABB = {
+      minX: cx + local.minX,
+      maxX: cx + local.maxX,
+      minZ: cz + local.minZ,
+      maxZ: cz + local.maxZ,
+    };
+    for (const obs of obstacles) {
+      if (horizontalAabbDistance(candidate, obs) < threshold) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  if (obstacles.length === 0 || isClear(prefX, prefZ)) {
+    return [prefX, floorY, prefZ];
+  }
+
+  let best: { x: number; z: number; dist: number; distSq: number } | null = null;
+
+  const tryCandidate = (cx: number, cz: number): void => {
+    const x = cleanZero(cx);
+    const z = cleanZero(cz);
+    const dx = x - prefX;
+    const dz = z - prefZ;
+    const distSq = dx * dx + dz * dz;
+    const dist = Math.sqrt(distSq);
+
+    if (best !== null && dist > best.dist + SPAWN_DIST_TIE_EPS) {
+      return;
+    }
+    if (!isClear(x, z)) {
+      return;
+    }
+
+    if (best === null || dist < best.dist - SPAWN_DIST_TIE_EPS) {
+      best = { x, z, dist, distSq };
+      return;
+    }
+
+    // Deterministic tie-breaker: prefer +Z (front toward camera), then +X (right)
+    const bestDz = best.z - prefZ;
+    if (dz > bestDz + SPAWN_DIST_TIE_EPS) {
+      best = { x, z, dist, distSq };
+    } else if (Math.abs(dz - bestDz) <= SPAWN_DIST_TIE_EPS) {
+      const bestDx = best.x - prefX;
+      if (dx > bestDx + SPAWN_DIST_TIE_EPS) {
+        best = { x, z, dist, distSq };
+      }
+    }
+  };
+
+  // Compute overall assembly union AABB so cardinal outside placements are always guaranteed valid
+  const union: HorizontalAABB = {
+    minX: Infinity,
+    maxX: -Infinity,
+    minZ: Infinity,
+    maxZ: -Infinity,
+  };
+  for (const obs of obstacles) {
+    if (obs.minX < union.minX) union.minX = obs.minX;
+    if (obs.maxX > union.maxX) union.maxX = obs.maxX;
+    if (obs.minZ < union.minZ) union.minZ = obs.minZ;
+    if (obs.maxZ > union.maxZ) union.maxZ = obs.maxZ;
+  }
+
+  const boxes: HorizontalAABB[] = [...obstacles, union];
+  const diagClearance = clearance / Math.SQRT2;
+  const xLines: number[] = [prefX];
+  const zLines: number[] = [prefZ];
+
+  for (const b of boxes) {
+    const xPos = b.maxX + clearance - local.minX;
+    const xNeg = b.minX - clearance - local.maxX;
+    const zPos = b.maxZ + clearance - local.minZ;
+    const zNeg = b.minZ - clearance - local.maxZ;
+    const centerX = (b.minX + b.maxX) / 2;
+    const centerZ = (b.minZ + b.maxZ) / 2;
+
+    // Cardinal candidates aligned with preferredPos
+    tryCandidate(prefX, zPos);
+    tryCandidate(prefX, zNeg);
+    tryCandidate(xPos, prefZ);
+    tryCandidate(xNeg, prefZ);
+
+    // Cardinal candidates aligned with obstacle center
+    tryCandidate(centerX, zPos);
+    tryCandidate(centerX, zNeg);
+    tryCandidate(xPos, centerZ);
+    tryCandidate(xNeg, centerZ);
+
+    // Corner / diagonal candidates right outside box corners
+    tryCandidate(xPos, zPos);
+    tryCandidate(xNeg, zPos);
+    tryCandidate(xPos, zNeg);
+    tryCandidate(xNeg, zNeg);
+
+    const xPosDiag = b.maxX + diagClearance - local.minX;
+    const xNegDiag = b.minX - diagClearance - local.maxX;
+    const zPosDiag = b.maxZ + diagClearance - local.minZ;
+    const zNegDiag = b.minZ - diagClearance - local.maxZ;
+    tryCandidate(xPosDiag, zPosDiag);
+    tryCandidate(xNegDiag, zPosDiag);
+    tryCandidate(xPosDiag, zNegDiag);
+    tryCandidate(xNegDiag, zNegDiag);
+
+    if (obstacles.length <= SPAWN_PAIRWISE_MAX_OBSTACLES) {
+      addUniqueCoord(xLines, xPos);
+      addUniqueCoord(xLines, xNeg);
+      addUniqueCoord(zLines, zPos);
+      addUniqueCoord(zLines, zNeg);
+    }
+  }
+
+  // Pairwise boundary intersections find tight L-shaped clear pockets
+  if (obstacles.length <= SPAWN_PAIRWISE_MAX_OBSTACLES) {
+    for (const x of xLines) {
+      for (const z of zLines) {
+        tryCandidate(x, z);
+      }
+    }
+  }
+
+  // Expanding concentric rings around preferredPos up to current best distance
+  const maxRingRadius = best !== null ? (best as { dist: number }).dist : 200;
+  const ringStep = Math.max(1, clearance / 2);
+  for (let r = ringStep; r < maxRingRadius - SPAWN_DIST_TIE_EPS; r += ringStep) {
+    for (let i = 0; i < SPAWN_RING_DIRECTIONS; i++) {
+      // Start at angle = pi/2 (+Z front) and sweep around
+      const theta = Math.PI / 2 - (2 * Math.PI * i) / SPAWN_RING_DIRECTIONS;
+      tryCandidate(prefX + r * Math.cos(theta), prefZ + r * Math.sin(theta));
+    }
+    if (best !== null && r >= (best as { dist: number }).dist) {
+      break;
+    }
+  }
+
+  if (best !== null) {
+    const chosen = best as { x: number; z: number };
+    return [chosen.x, floorY, chosen.z];
+  }
+
+  // Guaranteed fallback strictly in front of the entire assembly
+  return [prefX, floorY, cleanZero(union.maxZ + clearance - local.minZ)];
 }
 
 interface AutoMateCandidate {

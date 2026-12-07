@@ -401,12 +401,15 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await expect(page.getByTestId('tool-mate')).toHaveAttribute('aria-pressed', 'false');
     await page.getByRole('button', { name: 'Reset View (Home)' }).click();
 
-    // 3. Spawn a new `brace` part via Parts Library `+ Add`, test Always-On Interference Overlay & Auto-Mate in Move mode
+    // 3. Spawn a new `brace` part via Parts Library `+ Add`, verify clear floor spawn (0 interferences), then test Always-On Interference Overlay & Auto-Mate in Move mode
     const braceCard = page.getByTestId('library-part-brace');
     await expect(braceCard).toContainText('×2');
     await page.getByTestId('add-part-brace').click();
     await expect(braceCard).toContainText('×3');
     await expect(posYInput).toHaveValue('3/4"');
+    expect(
+      await page.evaluate(() => window.__knifelineAssemblyTest!.getInterferenceCount()),
+    ).toBe(0);
 
     // Activate Move (G) -> Auto-Mate button appears in Inspector
     await page.getByTestId('tool-move').click();
@@ -416,6 +419,9 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await expect(autoMateBtn).toBeEnabled();
 
     // Move `brace #3` so it visibly intersects `top_beam #1` (partial overlap for unmistakable red crosshatch) -> interference count > 0
+    await posXInput.click();
+    await posXInput.fill('0"');
+    await posXInput.press('Enter');
     await posYInput.click();
     await posYInput.fill(idleY);
     await posYInput.press('Enter');

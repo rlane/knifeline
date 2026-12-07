@@ -658,3 +658,99 @@ describe('Named active-piece shortcut (@name)', () => {
     }
   });
 });
+
+describe('Optional stock length (default 8\' / 96")', () => {
+  it('defaults nominal and custom TxW stock length to 96" (8\') when omitted, with or without `as <name>`', () => {
+    const script = `
+      stock 2x4
+      crosscut 32" -> leg_from_default, _
+      stock 2x4 as rail
+      stock 1.25"x4.5"
+      crosscut 20" -> custom_piece, _
+      stock 1.25"x4.5" as slab
+    `;
+    const parsed = parseCutScript(script);
+    expect(parsed.diagnostics).toEqual([]);
+    expect(parsed.statements).toHaveLength(6);
+
+    const stockStmts = parsed.statements.filter((s) => s.kind === 'stock');
+    expect(stockStmts).toHaveLength(4);
+    expect(stockStmts[0]).toMatchObject({
+      kind: 'stock',
+      length: 96,
+      name: undefined,
+      profile: { label: '2x4', thickness: 1.5, width: 3.5, isNominal: true },
+    });
+    expect(stockStmts[1]).toMatchObject({
+      kind: 'stock',
+      length: 96,
+      name: 'rail',
+      profile: { label: '2x4', thickness: 1.5, width: 3.5, isNominal: true },
+    });
+    expect(stockStmts[2]).toMatchObject({
+      kind: 'stock',
+      length: 96,
+      name: undefined,
+      profile: { label: '1.25"x4.5"', thickness: 1.25, width: 4.5, isNominal: false },
+    });
+    expect(stockStmts[3]).toMatchObject({
+      kind: 'stock',
+      length: 96,
+      name: 'slab',
+      profile: { label: '1.25"x4.5"', thickness: 1.25, width: 4.5, isNominal: false },
+    });
+
+    const res = evaluateCutScript(script, 0.125);
+    expect(res.diagnostics).toEqual([]);
+    expect(Array.from(res.parts.keys()).sort()).toEqual([
+      'custom_piece',
+      'leg_from_default',
+      'rail',
+      'slab',
+    ]);
+    expect(res.parts.get('rail')!.dimensions.length).toBeCloseTo(96, 6);
+    expect(res.parts.get('slab')!.dimensions.length).toBeCloseTo(96, 6);
+    expect(res.parts.get('slab')!.dimensions.thickness).toBeCloseTo(1.25, 6);
+    expect(res.parts.get('slab')!.dimensions.width).toBeCloseTo(4.5, 6);
+  });
+
+  it('preserves explicit single-token and multi-token imperial stock lengths with and without `as <name>`', () => {
+    const script = `
+      stock 2x4 8' 4 1/2" as beam
+      stock 2x4 4' as short_post
+      stock 2x4 36" as cleat
+    `;
+    const parsed = parseCutScript(script);
+    expect(parsed.diagnostics).toEqual([]);
+    expect(parsed.statements).toHaveLength(3);
+    expect(parsed.statements[0]).toMatchObject({ kind: 'stock', length: 100.5, name: 'beam' });
+    expect(parsed.statements[1]).toMatchObject({ kind: 'stock', length: 48, name: 'short_post' });
+    expect(parsed.statements[2]).toMatchObject({ kind: 'stock', length: 36, name: 'cleat' });
+
+    const res = evaluateCutScript(script, 0.125);
+    expect(res.diagnostics).toEqual([]);
+    expect(res.parts.get('beam')!.dimensions.length).toBeCloseTo(100.5, 6);
+    expect(res.parts.get('short_post')!.dimensions.length).toBeCloseTo(48, 6);
+    expect(res.parts.get('cleat')!.dimensions.length).toBeCloseTo(36, 6);
+  });
+
+  it('rejects invalid tokens, missing profile, malformed `as`, and non-positive lengths on stock lines', () => {
+    const badLines = [
+      `stock`,
+      `stock 2x4 0"`,
+      `stock 2x4 -2'`,
+      `stock 2x4 bogus`,
+      `stock 2x4 bogus as rail`,
+      `stock 2x4 as`,
+      `stock 2x4 as rail extra`,
+      `stock 2x4 as 123`,
+      `stock 2x4 as trim`,
+    ];
+    for (const line of badLines) {
+      const parsed = parseCutScript(line);
+      expect(parsed.diagnostics, `Expected diagnostic for "${line}"`).toHaveLength(1);
+      expect(parsed.diagnostics[0].lineNumber).toBe(1);
+      expect(parsed.diagnostics[0].severity).toBe('error');
+    }
+  });
+});

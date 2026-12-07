@@ -4,12 +4,15 @@ import { DEFAULT_KERF, evaluateCutScript, SAWHORSE_DSL } from '../dsl/evaluator'
 import {
   alignFacesParallel,
   autoMateInstance,
+  DEFAULT_SPAWN_CLEARANCE,
   dropInstanceToFloor,
+  findClearFloorSpawnPosition,
   flipParallelFace,
   flushFaces,
   mateFaces,
   type AutoMateResult,
 } from '../geometry/alignment';
+export { DEFAULT_SPAWN_CLEARANCE, findClearFloorSpawnPosition };
 import {
   openProjectFromDisk,
   PROJECT_FILE_EXTENSION,
@@ -739,11 +742,31 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       state.evaluation.parts.get(partId) ?? state.partCache.get(partId);
     if (!part) return null;
 
+    const resolvedParts = new Map<string, ConvexPart>();
+    for (const inst of state.instances) {
+      if (!resolvedParts.has(inst.partId)) {
+        const resolved =
+          state.evaluation.parts.get(inst.partId) ??
+          state.partCache.get(inst.partId);
+        if (resolved) {
+          resolvedParts.set(inst.partId, resolved);
+        }
+      }
+    }
+
+    const spawnPos = findClearFloorSpawnPosition(
+      part,
+      state.instances,
+      resolvedParts,
+      position ?? [0, 0, 0],
+      DEFAULT_SPAWN_CLEARANCE,
+    );
+
     const baseInstance: PartInstance = {
       id: generateInstanceId(),
       label: nextInstanceLabel(partId, state.instances),
       partId,
-      position: position ? [position[0], position[1], position[2]] : [0, 0, 0],
+      position: spawnPos,
       quaternion: [0, 0, 0, 1],
     };
 

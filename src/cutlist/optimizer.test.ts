@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { evaluateCutScript, SAWHORSE_DSL } from '../dsl/evaluator';
 import type { ConvexPart, CutListResult, Face, PartInstance, StockProfile, Vec3 } from '../types';
 import {
   FIT_EPSILON,
   computeProjectedKerf,
   extractEndCuts,
+  extractTopDownOutline,
   formatBoardLengthLabel,
   formatEndCutLabel,
   formatInchesFraction,
@@ -686,5 +688,135 @@ describe('optimizeCutList — core 1D kerf-aware packing', () => {
       instances.map((i) => i.id),
       0.125,
     );
+  });
+});
+
+describe('extractTopDownOutline — true 2D cut shapes & bevel creases', () => {
+  it('extracts a 4-vertex rectangle for a square-cut part', () => {
+    const evalRes = evaluateCutScript(SAWHORSE_DSL, 0.125);
+    expect(evalRes.diagnostics).toEqual([]);
+    const brace = evalRes.parts.get('brace')!;
+    const { outline, bevelLines } = extractTopDownOutline(brace);
+
+    expect(outline).toBeDefined();
+    expect(outline).toHaveLength(4);
+    expect(bevelLines).toBeUndefined();
+
+    const leftPts = outline!.filter((p) => Math.abs(p.x) < 1e-3).sort((a, b) => a.z - b.z);
+    const rightPts = outline!.filter((p) => Math.abs(p.x - 14) < 1e-3).sort((a, b) => a.z - b.z);
+    expect(leftPts).toHaveLength(2);
+    expect(rightPts).toHaveLength(2);
+    expect(leftPts[0].z).toBeCloseTo(0, 4);
+    expect(leftPts[1].z).toBeCloseTo(1, 4);
+    expect(rightPts[0].z).toBeCloseTo(0, 4);
+    expect(rightPts[1].z).toBeCloseTo(1, 4);
+  });
+
+  it('extracts a \\ \\ leaning 4-vertex parallelogram for the Sawhorse leg (+15° / +15° miter)', () => {
+    const evalRes = evaluateCutScript(SAWHORSE_DSL, 0.125);
+    expect(evalRes.diagnostics).toEqual([]);
+    const leg = evalRes.parts.get('leg')!;
+    const { outline, bevelLines } = extractTopDownOutline(leg);
+
+    expect(outline).toBeDefined();
+    expect(outline).toHaveLength(4);
+    expect(bevelLines).toBeUndefined();
+
+    const topPts = outline!.filter((p) => p.z < 0.1).sort((a, b) => a.x - b.x);
+    const botPts = outline!.filter((p) => p.z > 0.9).sort((a, b) => a.x - b.x);
+    expect(topPts).toHaveLength(2);
+    expect(botPts).toHaveLength(2);
+
+    // Both left and right edges lean `\` (topX < bottomX by width * tan(15°) ≈ 0.9378")
+    const expectedShift = 3.5 * Math.tan((15 * Math.PI) / 180);
+    expect(topPts[0].x).toBeCloseTo(0, 3);
+    expect(botPts[0].x).toBeCloseTo(expectedShift, 3);
+    expect(topPts[0].x).toBeLessThan(botPts[0].x);
+
+    expect(botPts[1].x).toBeCloseTo(leg.dimensions.length, 3);
+    expect(topPts[1].x).toBeCloseTo(leg.dimensions.length - expectedShift, 3);
+    expect(topPts[1].x).toBeLessThan(botPts[1].x);
+  });
+
+  it('extracts an upward-pointing / \\ triangle for the Sawhorse 1x6 gusset (-45° / +45° miter)', () => {
+    const evalRes = evaluateCutScript(SAWHORSE_DSL, 0.125);
+    expect(evalRes.diagnostics).toEqual([]);
+    const gusset = evalRes.parts.get('gusset')!;
+    const { outline, bevelLines } = extractTopDownOutline(gusset);
+
+    expect(outline).toBeDefined();
+    expect(outline).toHaveLength(3);
+    expect(bevelLines).toBeUndefined();
+
+    const sortedByZ = outline!.slice().sort((a, b) => a.z - b.z);
+    const apex = sortedByZ[0];
+    const base = sortedByZ.slice(1).sort((a, b) => a.x - b.x);
+
+    // Apex sits centered at x = 5", 0.5" below the top of the 5.5" 1x6 board
+    expect(apex.x).toBeCloseTo(5, 3);
+    expect(apex.z).toBeCloseTo(0.5 / 5.5, 3);
+
+    // Base sits flush on bottom edge (z = 1) from x = 0 to x = 10
+    expect(base[0].x).toBeCloseTo(0, 3);
+    expect(base[0].z).toBeCloseTo(1, 3);
+    expect(base[1].x).toBeCloseTo(10, 3);
+    expect(base[1].z).toBeCloseTo(1, 3);
+
+    // Left edge leans `/` (baseLeft.x < apex.x) and right edge leans `\` (apex.x < baseRight.x)
+    expect(base[0].x).toBeLessThan(apex.x);
+    expect(apex.x).toBeLessThan(base[1].x);
+  });
+
+  it('extracts a 5-vertex chamfered pentagon for a negative-trim dog-ear chamfer', () => {
+    const dsl = `
+stock 2x4 4'
+crosscut 24" -> ear, _
+select ear
+trim left -2.5" miter 45
+`;
+    const evalRes = evaluateCutScript(dsl, 0.125);
+    expect(evalRes.diagnostics).toEqual([]);
+    const ear = evalRes.parts.get('ear')!;
+    const { outline, bevelLines } = extractTopDownOutline(ear);
+
+    expect(outline).toBeDefined();
+    expect(outline).toHaveLength(5);
+    expect(bevelLines).toBeUndefined();
+
+    // Chamfer cuts 1" off one left corner of the 3.5" wide 2x4 while leaving a square stub on the left end
+    const leftEdgePts = outline!.filter((p) => p.x < 1e-3);
+    expect(leftEdgePts).toHaveLength(2);
+    const rightEdgePts = outline!.filter((p) => Math.abs(p.x - 24) < 1e-3);
+    expect(rightEdgePts).toHaveLength(2);
+  });
+
+  it('extracts a rectangular outline plus a vertical bevel crease line for a pure 45° bevel cut', () => {
+    const dsl = `
+stock 2x4 4'
+crosscut 24" bevel 45 -> beveled_rail, _
+`;
+    const evalRes = evaluateCutScript(dsl, 0.125);
+    expect(evalRes.diagnostics).toEqual([]);
+    const rail = evalRes.parts.get('beveled_rail')!;
+    const { outline, bevelLines } = extractTopDownOutline(rail);
+
+    expect(outline).toBeDefined();
+    expect(outline).toHaveLength(4);
+    expect(bevelLines).toBeDefined();
+    expect(bevelLines).toHaveLength(1);
+
+    // 2x4 thickness is 1.5"; 45° bevel creates a vertical inner crease at x = 24 - 1.5 = 22.5"
+    const crease = bevelLines![0];
+    expect(crease.x1).toBeCloseTo(22.5, 3);
+    expect(crease.x2).toBeCloseTo(22.5, 3);
+    expect(crease.z1).toBeCloseTo(0, 3);
+    expect(crease.z2).toBeCloseTo(1, 3);
+
+    // Also verify optimizeCutList attaches outline & bevelLines onto BoardCutSegment
+    const cutList = optimizeCutList(evalRes.parts, makeInstances('beveled_rail', 1), 0.125);
+    const seg = cutList.boards[0].segments[0];
+    expect(seg.outline).toHaveLength(4);
+    expect(seg.bevelLines).toHaveLength(1);
+    expect(seg.bevelLines![0].x1).toBeCloseTo(22.5, 3);
   });
 });

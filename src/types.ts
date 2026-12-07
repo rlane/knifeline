@@ -167,6 +167,20 @@ export interface EndCutSpec {
   label: string;
 }
 
+export interface OutlinePoint2D {
+  /** Longitudinal position in inches [0, cutLength] along the segment */
+  x: number;
+  /** Normalized board-width position [0, 1] (0 = top edge minZ, 1 = bottom edge maxZ) */
+  z: number;
+}
+
+export interface BevelLine2D {
+  x1: number;
+  z1: number;
+  x2: number;
+  z2: number;
+}
+
 export interface BoardCutSegment {
   partId: string;
   instanceId?: string;
@@ -180,6 +194,10 @@ export interface BoardCutSegment {
   kerfAfter: number;
   leftEnd: EndCutSpec;
   rightEnd: EndCutSpec;
+  /** Optional top-down 2D convex hull polygon of the cut piece (x in [0, cutLength], z in [0, 1]) */
+  outline?: OutlinePoint2D[];
+  /** Optional dashed inner crease lines for beveled end cuts (x in [0, cutLength], z in [0, 1]) */
+  bevelLines?: BevelLine2D[];
 }
 
 export interface BoardCutPlan {

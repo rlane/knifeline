@@ -12,6 +12,7 @@
  */
 
 import type {
+  BevelLine2D,
   BoardCutPlan,
   BoardCutSegment,
   BomEntry,
@@ -19,6 +20,7 @@ import type {
   CutListResult,
   EndCutSpec,
   Face,
+  OutlinePoint2D,
   PartInstance,
   PartsScheduleRow,
   StockProfile,
@@ -200,6 +202,221 @@ export function extractEndCuts(part: ConvexPart): { leftEnd: EndCutSpec; rightEn
   };
 }
 
+function clamp01(value: number): number {
+  return Math.max(0, Math.min(1, value));
+}
+
+function cross2D(o: OutlinePoint2D, a: OutlinePoint2D, b: OutlinePoint2D): number {
+  return (a.x - o.x) * (b.z - o.z) - (a.z - o.z) * (b.x - o.x);
+}
+
+/**
+ * Extracts the true top-down 2D convex hull outline (`+X` right in inches `[0, cutLength]`,
+ * `+Z` down normalized `[0, 1]` across the board bar height) and inner bevel crease lines
+ * for any beveled end cut face (`|bevelDeg| > 0.05°`).
+ */
+export function extractTopDownOutline(
+  part: ConvexPart,
+  isRipped?: boolean,
+): { outline?: OutlinePoint2D[]; bevelLines?: BevelLine2D[] } {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+
+  for (let fi = 0; fi < part.faces.length; fi++) {
+    const verts = part.faces[fi].vertices;
+    for (let vi = 0; vi < verts.length; vi++) {
+      const v = verts[vi];
+      if (v.x < minX) minX = v.x;
+      if (v.x > maxX) maxX = v.x;
+      if (v.z < minZ) minZ = v.z;
+      if (v.z > maxZ) maxZ = v.z;
+    }
+  }
+
+  const spanX = maxX - minX;
+  const spanZ = maxZ - minZ;
+  if (!Number.isFinite(minX) || spanX <= 1e-6 || spanZ <= 1e-6) {
+    return {};
+  }
+
+  const ripped =
+    isRipped ?? (hasRipCutFace(part) && part.stockProfile.width - part.dimensions.width > RIP_TOLERANCE);
+
+  let widthRefInches = spanZ;
+  let mapZ: (vz: number) => number;
+  if (!ripped && part.stockProfile.width > 1e-6) {
+    const stockW = part.stockProfile.width;
+    const scz = part.previewTransform?.stockCenter?.z;
+    const useStockSpace =
+      typeof scz === 'number' &&
+      Number.isFinite(scz) &&
+      minZ + scz >= -1e-3 &&
+      maxZ + scz <= stockW + 1e-3;
+    if (useStockSpace) {
+      widthRefInches = stockW;
+      mapZ = (vz: number) => clamp01((vz + scz) / stockW);
+    } else {
+      const denom = Math.max(spanZ, stockW);
+      widthRefInches = denom;
+      mapZ = (vz: number) => clamp01((vz - minZ) / denom);
+    }
+  } else {
+    widthRefInches = spanZ;
+    mapZ = (vz: number) => clamp01((vz - minZ) / spanZ);
+  }
+
+  const mapX = (vx: number): number => Math.max(0, Math.min(spanX, vx - minX));
+
+  // Project and deduplicate all 3D vertices onto top-down (X, Z)
+  const uniquePts: OutlinePoint2D[] = [];
+  for (let fi = 0; fi < part.faces.length; fi++) {
+    const verts = part.faces[fi].vertices;
+    for (let vi = 0; vi < verts.length; vi++) {
+      const px = mapX(verts[vi].x);
+      const pz = mapZ(verts[vi].z);
+      let dup = false;
+      for (let k = 0; k < uniquePts.length; k++) {
+        if (Math.abs(uniquePts[k].x - px) < 1e-4 && Math.abs(uniquePts[k].z - pz) < 1e-4) {
+          dup = true;
+          break;
+        }
+      }
+      if (!dup) {
+        uniquePts.push({ x: px, z: pz });
+      }
+    }
+  }
+
+  if (uniquePts.length < 3) {
+    return {};
+  }
+
+  // Andrew's monotone chain 2D convex hull (consistent clockwise winding in +X right, +Z down)
+  const sorted = uniquePts.slice().sort((a, b) => a.x - b.x || a.z - b.z);
+  const collinearEps = 1e-6 * Math.max(spanX, 1);
+
+  const lower: OutlinePoint2D[] = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const p = sorted[i];
+    while (
+      lower.length >= 2 &&
+      cross2D(lower[lower.length - 2], lower[lower.length - 1], p) <= collinearEps
+    ) {
+      lower.pop();
+    }
+    lower.push(p);
+  }
+
+  const upper: OutlinePoint2D[] = [];
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const p = sorted[i];
+    while (
+      upper.length >= 2 &&
+      cross2D(upper[upper.length - 2], upper[upper.length - 1], p) <= collinearEps
+    ) {
+      upper.pop();
+    }
+    upper.push(p);
+  }
+
+  const combined = lower.slice(0, -1).concat(upper.slice(0, -1));
+  if (combined.length < 3) {
+    return {};
+  }
+
+  // Remove any collinear seam vertices around the cyclic hull
+  const cleaned: OutlinePoint2D[] = [];
+  const m = combined.length;
+  for (let i = 0; i < m; i++) {
+    const prev = combined[(i + m - 1) % m];
+    const curr = combined[i];
+    const next = combined[(i + 1) % m];
+    if (cross2D(prev, curr, next) > collinearEps) {
+      cleaned.push({ x: round5(curr.x), z: round5(curr.z) });
+    }
+  }
+
+  if (cleaned.length < 3) {
+    return {};
+  }
+
+  // Extract inner bevel crease lines from end-cut faces with |bevelDeg| > 0.05°
+  const hullPhys = cleaned.map((p) => ({ x: p.x, y: p.z * widthRefInches }));
+  const isStrictlyInsideHull = (mx: number, mz: number): boolean => {
+    const my = mz * widthRefInches;
+    for (let i = 0; i < hullPhys.length; i++) {
+      const a = hullPhys[i];
+      const b = hullPhys[(i + 1) % hullPhys.length];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const edgeLen = Math.hypot(dx, dy);
+      if (edgeLen <= 1e-6) continue;
+      const signedInward = (dx * (my - a.y) - dy * (mx - a.x)) / edgeLen;
+      if (signedInward <= 1e-3) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const bevelLines: BevelLine2D[] = [];
+  for (let fi = 0; fi < part.faces.length; fi++) {
+    const face = part.faces[fi];
+    if (face.origin !== 'cut' || Math.abs(face.normal.x) <= 0.1 || face.vertices.length < 3) {
+      continue;
+    }
+    const bevelDeg = face.cutMeta
+      ? face.cutMeta.bevelDeg
+      : deriveAnglesFromNormal(face, face.normal.x > 0 ? 'right' : 'left').bevelDeg;
+    if (Math.abs(bevelDeg) <= ANGLE_ZERO_EPS) {
+      continue;
+    }
+
+    const verts = face.vertices;
+    for (let vi = 0; vi < verts.length; vi++) {
+      const va = verts[vi];
+      const vb = verts[(vi + 1) % verts.length];
+      const p1 = { x: mapX(va.x), z: mapZ(va.z) };
+      const p2 = { x: mapX(vb.x), z: mapZ(vb.z) };
+      const segLenPhys = Math.hypot(p2.x - p1.x, (p2.z - p1.z) * widthRefInches);
+      if (segLenPhys <= 1e-3) continue;
+
+      const midX = (p1.x + p2.x) * 0.5;
+      const midZ = (p1.z + p2.z) * 0.5;
+      if (!isStrictlyInsideHull(midX, midZ)) continue;
+
+      const swap =
+        p1.z > p2.z + 1e-4 || (Math.abs(p1.z - p2.z) <= 1e-4 && p1.x > p2.x);
+      const a = swap ? p2 : p1;
+      const b = swap ? p1 : p2;
+      const candidate: BevelLine2D = {
+        x1: round5(a.x),
+        z1: round5(a.z),
+        x2: round5(b.x),
+        z2: round5(b.z),
+      };
+
+      const dup = bevelLines.some(
+        (existing) =>
+          Math.abs(existing.x1 - candidate.x1) < 1e-3 &&
+          Math.abs(existing.z1 - candidate.z1) < 1e-3 &&
+          Math.abs(existing.x2 - candidate.x2) < 1e-3 &&
+          Math.abs(existing.z2 - candidate.z2) < 1e-3,
+      );
+      if (!dup) {
+        bevelLines.push(candidate);
+      }
+    }
+  }
+
+  return {
+    outline: cleaned,
+    ...(bevelLines.length > 0 ? { bevelLines } : {}),
+  };
+}
+
 /**
  * Conservative projected X-kerf along the grain for an angled cut:
  *   k_x(alpha, beta) = k / (cos(alpha) * cos(beta))
@@ -233,6 +450,8 @@ interface DemandItem {
   rightEnd: EndCutSpec;
   leftKx: number;
   rightKx: number;
+  outline?: OutlinePoint2D[];
+  bevelLines?: BevelLine2D[];
 }
 
 interface DemandGroup {
@@ -1006,6 +1225,8 @@ function buildBoardCutPlan(
       kerfAfter: round5(kerfAfter),
       leftEnd: item.leftEnd,
       rightEnd: item.rightEnd,
+      ...(item.outline ? { outline: item.outline } : {}),
+      ...(item.bevelLines && item.bevelLines.length > 0 ? { bevelLines: item.bevelLines } : {}),
     });
 
     cursor += item.cutLength + kerfAfter;
@@ -1076,6 +1297,7 @@ export function optimizeCutList(
   const groupsMap = new Map<string, DemandGroup>();
   const scheduleMap = new Map<string, PartsScheduleRow>();
   const endCutsCache = new Map<string, { leftEnd: EndCutSpec; rightEnd: EndCutSpec }>();
+  const outlineCache = new Map<string, { outline?: OutlinePoint2D[]; bevelLines?: BevelLine2D[] }>();
 
   for (let i = 0; i < instances.length; i++) {
     const inst = instances[i];
@@ -1102,6 +1324,11 @@ export function optimizeCutList(
 
     const isRipped =
       hasRipCutFace(part) && part.stockProfile.width - part.dimensions.width > RIP_TOLERANCE;
+    let shape = outlineCache.get(part.id);
+    if (!shape) {
+      shape = extractTopDownOutline(part, isRipped);
+      outlineCache.set(part.id, shape);
+    }
     const rippedWidth = isRipped
       ? Math.round(part.dimensions.width * RIP_BUCKET_SCALE) / RIP_BUCKET_SCALE
       : undefined;
@@ -1140,6 +1367,8 @@ export function optimizeCutList(
       rightEnd: endCuts.rightEnd,
       leftKx,
       rightKx,
+      outline: shape.outline,
+      bevelLines: shape.bevelLines,
     });
 
     const existingRow = scheduleMap.get(part.id);

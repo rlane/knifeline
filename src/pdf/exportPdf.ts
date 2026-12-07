@@ -50,6 +50,7 @@ const COLORS = {
   amberBg: [254, 243, 199] as Rgb,
   woodFill: [245, 230, 211] as Rgb,
   woodStroke: [120, 53, 15] as Rgb,
+  trackBg: [226, 232, 240] as Rgb,
   hatchStroke: [203, 213, 225] as Rgb,
   yieldGreen: [21, 128, 61] as Rgb,
   kerfDark: [15, 23, 42] as Rgb,
@@ -794,6 +795,79 @@ function renderShoppingListAndSchedulePages(doc: jsPDF, params: PlanPdfParams): 
 }
 
 /**
+ * Compute visual centroid and horizontal chord width at the centroid of a 2D convex polygon
+ * so segment labels stay neatly centered inside parallelograms, triangles, and pentagons.
+ */
+function computePdfPolygonLabelMetrics(
+  pts: ReadonlyArray<{ x: number; y: number }>,
+  fallbackCx: number,
+  fallbackCy: number,
+  fallbackW: number,
+  fallbackMinY: number,
+  fallbackMaxY: number,
+): { cx: number; cy: number; chordWidth: number; minY: number; maxY: number } {
+  if (pts.length < 3) {
+    return {
+      cx: fallbackCx,
+      cy: fallbackCy,
+      chordWidth: fallbackW,
+      minY: fallbackMinY,
+      maxY: fallbackMaxY,
+    };
+  }
+
+  let area2 = 0;
+  let cxSum = 0;
+  let cySum = 0;
+  let minY = Infinity;
+  let maxY = -Infinity;
+
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    const cross = a.x * b.y - b.x * a.y;
+    area2 += cross;
+    cxSum += (a.x + b.x) * cross;
+    cySum += (a.y + b.y) * cross;
+    if (a.y < minY) minY = a.y;
+    if (a.y > maxY) maxY = a.y;
+  }
+
+  const centroidX = Math.abs(area2) > 1e-6 ? cxSum / (3 * area2) : fallbackCx;
+  const centroidY = Math.abs(area2) > 1e-6 ? cySum / (3 * area2) : fallbackCy;
+
+  let chordMinX = Infinity;
+  let chordMaxX = -Infinity;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    if ((a.y <= centroidY && b.y >= centroidY) || (b.y <= centroidY && a.y >= centroidY)) {
+      const dy = b.y - a.y;
+      if (Math.abs(dy) < 1e-6) {
+        chordMinX = Math.min(chordMinX, a.x, b.x);
+        chordMaxX = Math.max(chordMaxX, a.x, b.x);
+      } else {
+        const t = (centroidY - a.y) / dy;
+        const ix = a.x + t * (b.x - a.x);
+        if (ix < chordMinX) chordMinX = ix;
+        if (ix > chordMaxX) chordMaxX = ix;
+      }
+    }
+  }
+
+  const hasChord =
+    Number.isFinite(chordMinX) && Number.isFinite(chordMaxX) && chordMaxX > chordMinX;
+
+  return {
+    cx: hasChord ? (chordMinX + chordMaxX) * 0.5 : centroidX,
+    cy: centroidY,
+    chordWidth: hasChord ? chordMaxX - chordMinX : fallbackW,
+    minY: Number.isFinite(minY) ? minY : fallbackMinY,
+    maxY: Number.isFinite(maxY) ? maxY : fallbackMaxY,
+  };
+}
+
+/**
  * Draw 45° diagonal hatch lines clipped mathematically inside rectangle (x0, y0, w, h).
  */
 function drawHatchedRect(
@@ -894,11 +968,15 @@ function drawBoardDiagramCard(
     doc.text(`${Math.round(safeBoardLen)}"`, endX, rulerBaseY - 0.085, { align: 'right' });
   }
 
-  // Outer board bar background
-  setFill(doc, COLORS.white);
+  // Recessed raw-board track background behind segments (exposes trimmed miter/triangle waste)
+  setFill(doc, COLORS.trackBg);
   setDraw(doc, COLORS.borderDark);
   doc.setLineWidth(0.01);
   doc.rect(barX, barY, barW, barH, 'FD');
+  const usedTrackW = Math.min(barW, Math.max(0, board.usedLength * pxPerInch));
+  if (usedTrackW > 0.02) {
+    drawHatchedRect(doc, barX, barY, usedTrackW, barH, 0.09);
+  }
 
   // Render each cut segment + kerf mark
   for (let i = 0; i < board.segments.length; i++) {
@@ -906,56 +984,93 @@ function drawBoardDiagramCard(
     const segX = barX + seg.start * pxPerInch;
     const segW = Math.max(0.015, seg.cutLength * pxPerInch);
 
+    const polyPts =
+      seg.outline && seg.outline.length >= 3
+        ? seg.outline.map((pt) => ({
+            x: segX + pt.x * pxPerInch,
+            y: barY + pt.z * barH,
+          }))
+        : null;
+
     setFill(doc, COLORS.woodFill);
     setDraw(doc, COLORS.woodStroke);
     doc.setLineWidth(0.008);
-    doc.rect(segX, barY, segW, barH, 'FD');
-
-    // Subtle angled slash markers at non-square miter/bevel ends
-    const slashDx = Math.min(0.08, segW * 0.22);
-    if (!seg.leftEnd.isSquare && segW > 0.14) {
-      setDraw(doc, COLORS.amberAccent);
-      doc.setLineWidth(0.01);
-      doc.line(segX + 0.015, barY + barH - 0.02, segX + 0.015 + slashDx, barY + 0.02);
-    }
-    if (!seg.rightEnd.isSquare && segW > 0.14) {
-      setDraw(doc, COLORS.amberAccent);
-      doc.setLineWidth(0.01);
-      doc.line(segX + segW - 0.015 - slashDx, barY + barH - 0.02, segX + segW - 0.015, barY + 0.02);
+    if (polyPts) {
+      const deltas: number[][] = [];
+      for (let k = 1; k < polyPts.length; k++) {
+        deltas.push([polyPts[k].x - polyPts[k - 1].x, polyPts[k].y - polyPts[k - 1].y]);
+      }
+      doc.lines(deltas, polyPts[0].x, polyPts[0].y, [1, 1], 'FD', true);
+    } else {
+      doc.rect(segX, barY, segW, barH, 'FD');
     }
 
-    // Segment internal text labels (adapt gracefully to narrow segments)
-    const cx = segX + segW * 0.5;
-    const innerMaxW = segW - 0.08;
+    // Subtle dashed inner crease lines for beveled end cuts
+    if (seg.bevelLines && seg.bevelLines.length > 0) {
+      setDraw(doc, COLORS.woodStroke);
+      doc.setLineWidth(0.008);
+      doc.setLineDashPattern([0.04, 0.03], 0);
+      for (const bl of seg.bevelLines) {
+        doc.line(
+          segX + bl.x1 * pxPerInch,
+          barY + bl.z1 * barH,
+          segX + bl.x2 * pxPerInch,
+          barY + bl.z2 * barH,
+        );
+      }
+      doc.setLineDashPattern([], 0);
+    }
+
+    // Segment internal text labels positioned at polygon centroid / widest horizontal band
+    const labelMetrics = computePdfPolygonLabelMetrics(
+      polyPts ?? [],
+      segX + segW * 0.5,
+      barY + barH * 0.5,
+      segW,
+      barY,
+      barY + barH,
+    );
+    const cx = labelMetrics.cx;
+    const cy = labelMetrics.cy;
+    const innerMaxW = labelMetrics.chordWidth - 0.06;
+    const polySpanY = labelMetrics.maxY - labelMetrics.minY;
     const angleBadge = formatSegmentAnglesBadge(seg);
     const lenLabel = formatInches(seg.cutLength);
 
-    if (innerMaxW >= 0.34) {
+    if (innerMaxW >= 0.30) {
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(7.8);
+      doc.setFontSize(innerMaxW >= 0.45 ? 7.8 : 7.0);
       setText(doc, COLORS.ink);
       const nameText = fitTextToWidth(doc, seg.partId, innerMaxW);
-      if (angleBadge && innerMaxW >= 0.62) {
-        doc.text(nameText, cx, barY + 0.2, { align: 'center' });
+      if (angleBadge && innerMaxW >= 0.62 && polySpanY >= 0.45) {
+        const y1 = Math.min(
+          Math.max(cy - 0.14, labelMetrics.minY + 0.16),
+          labelMetrics.maxY - 0.38,
+        );
+        doc.text(nameText, cx, y1, { align: 'center' });
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(7.2);
         setText(doc, COLORS.inkMuted);
-        doc.text(fitTextToWidth(doc, lenLabel, innerMaxW), cx, barY + 0.37, { align: 'center' });
+        doc.text(fitTextToWidth(doc, lenLabel, innerMaxW), cx, y1 + 0.165, { align: 'center' });
         doc.setFontSize(6.4);
         setText(doc, COLORS.amberAccent);
-        doc.text(fitTextToWidth(doc, angleBadge, innerMaxW), cx, barY + 0.53, { align: 'center' });
+        doc.text(fitTextToWidth(doc, angleBadge, innerMaxW), cx, y1 + 0.325, { align: 'center' });
       } else {
-        doc.text(nameText, cx, barY + 0.26, { align: 'center' });
+        const y1 = Math.min(
+          Math.max(cy - 0.06, labelMetrics.minY + 0.14),
+          labelMetrics.maxY - 0.22,
+        );
+        doc.text(nameText, cx, y1, { align: 'center' });
         doc.setFont('helvetica', 'normal');
-        doc.setFontSize(7.2);
+        doc.setFontSize(innerMaxW >= 0.45 ? 7.2 : 6.6);
         setText(doc, COLORS.inkMuted);
-        doc.text(fitTextToWidth(doc, lenLabel, innerMaxW), cx, barY + 0.46, { align: 'center' });
+        doc.text(fitTextToWidth(doc, lenLabel, innerMaxW), cx, y1 + 0.155, { align: 'center' });
       }
-    } else if (innerMaxW >= 0.16) {
+    } else if (innerMaxW >= 0.14) {
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(6.5);
       setText(doc, COLORS.ink);
-      doc.text(String(i + 1), cx, barY + 0.35, { align: 'center' });
+      doc.text(String(i + 1), cx, cy + 0.03, { align: 'center' });
     }
 
     // Kerf bar immediately following this segment

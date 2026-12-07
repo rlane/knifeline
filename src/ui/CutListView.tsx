@@ -59,6 +59,83 @@ function formatSegmentAngleBadge(seg: BoardCutSegment): string | null {
   return `${compactEndAngle(seg.leftEnd)}/${compactEndAngle(seg.rightEnd)}`;
 }
 
+interface PolygonLabelMetrics {
+  cx: number;
+  cy: number;
+  chordWidth: number;
+  minY: number;
+  maxY: number;
+}
+
+function computePolygonLabelMetrics(
+  pts: ReadonlyArray<{ x: number; y: number }>,
+  fallbackCx: number,
+  fallbackCy: number,
+  fallbackW: number,
+  fallbackMinY: number,
+  fallbackMaxY: number,
+): PolygonLabelMetrics {
+  if (pts.length < 3) {
+    return {
+      cx: fallbackCx,
+      cy: fallbackCy,
+      chordWidth: fallbackW,
+      minY: fallbackMinY,
+      maxY: fallbackMaxY,
+    };
+  }
+
+  let area2 = 0;
+  let cxSum = 0;
+  let cySum = 0;
+  let minY = Infinity;
+  let maxY = -Infinity;
+
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    const cross = a.x * b.y - b.x * a.y;
+    area2 += cross;
+    cxSum += (a.x + b.x) * cross;
+    cySum += (a.y + b.y) * cross;
+    if (a.y < minY) minY = a.y;
+    if (a.y > maxY) maxY = a.y;
+  }
+
+  const centroidX = Math.abs(area2) > 1e-6 ? cxSum / (3 * area2) : fallbackCx;
+  const centroidY = Math.abs(area2) > 1e-6 ? cySum / (3 * area2) : fallbackCy;
+
+  let chordMinX = Infinity;
+  let chordMaxX = -Infinity;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    if ((a.y <= centroidY && b.y >= centroidY) || (b.y <= centroidY && a.y >= centroidY)) {
+      const dy = b.y - a.y;
+      if (Math.abs(dy) < 1e-6) {
+        chordMinX = Math.min(chordMinX, a.x, b.x);
+        chordMaxX = Math.max(chordMaxX, a.x, b.x);
+      } else {
+        const t = (centroidY - a.y) / dy;
+        const ix = a.x + t * (b.x - a.x);
+        if (ix < chordMinX) chordMinX = ix;
+        if (ix > chordMaxX) chordMaxX = ix;
+      }
+    }
+  }
+
+  const hasChord =
+    Number.isFinite(chordMinX) && Number.isFinite(chordMaxX) && chordMaxX > chordMinX;
+
+  return {
+    cx: hasChord ? (chordMinX + chordMaxX) * 0.5 : centroidX,
+    cy: centroidY,
+    chordWidth: hasChord ? chordMaxX - chordMinX : fallbackW,
+    minY: Number.isFinite(minY) ? minY : fallbackMinY,
+    maxY: Number.isFinite(maxY) ? maxY : fallbackMaxY,
+  };
+}
+
 function BoardDiagramCard({ board }: { board: BoardCutPlan }) {
   const svgW = 800;
   const barX = 2;
@@ -89,6 +166,7 @@ function BoardDiagramCard({ board }: { board: BoardCutPlan }) {
   const offcutW = Math.max(0, (safeLen - offcutStart) * pxPerInch);
   const gradId = `wood-grad-${board.boardIndex}`;
   const hatchId = `offcut-hatch-${board.boardIndex}`;
+  const wasteHatchId = `waste-hatch-${board.boardIndex}`;
 
   return (
     <div
@@ -135,6 +213,16 @@ function BoardDiagramCard({ board }: { board: BoardCutPlan }) {
             <rect width="8" height="8" fill="#B6BDC9" />
             <line x1="0" y1="0" x2="0" y2="8" stroke="#8C95A6" strokeWidth="2" />
           </pattern>
+          <pattern
+            id={wasteHatchId}
+            width="6"
+            height="6"
+            patternUnits="userSpaceOnUse"
+            patternTransform="rotate(-45)"
+          >
+            <rect width="6" height="6" fill="#232730" />
+            <line x1="0" y1="0" x2="0" y2="6" stroke="#303746" strokeWidth="1.5" />
+          </pattern>
         </defs>
 
         {/* Flush 0" to boardLength tick ruler */}
@@ -169,14 +257,14 @@ function BoardDiagramCard({ board }: { board: BoardCutPlan }) {
           );
         })}
 
-        {/* Outer board backdrop */}
+        {/* Recessed dark-gray raw-board track behind segments (exposes trimmed miter/triangle waste) */}
         <rect
           x={barX}
           y={barY}
           width={barW}
           height={barH}
           rx={3}
-          fill="#181B20"
+          fill={`url(#${wasteHatchId})`}
           stroke="#454E5E"
           strokeWidth="1"
         />
@@ -191,7 +279,36 @@ function BoardDiagramCard({ board }: { board: BoardCutPlan }) {
             ? `${seg.partId} · ${lenStr} · ${angleBadge}`
             : `${seg.partId} · ${lenStr}`;
           const shortLabel = `${seg.partId} · ${lenStr}`;
-          const centerX = segX + segW / 2;
+
+          const polyPts =
+            seg.outline && seg.outline.length >= 3
+              ? seg.outline.map((pt) => ({
+                  x: segX + pt.x * pxPerInch,
+                  y: barY + pt.z * barH,
+                }))
+              : null;
+
+          const labelMetrics = computePolygonLabelMetrics(
+            polyPts ?? [],
+            segX + segW / 2,
+            barY + barH / 2,
+            segW,
+            barY,
+            barY + barH,
+          );
+          const centerX = labelMetrics.cx;
+          const centerY = labelMetrics.cy;
+          const availW = labelMetrics.chordWidth;
+          const twoLineY1 = Math.min(
+            Math.max(centerY - 2, labelMetrics.minY + 12),
+            labelMetrics.maxY - 15,
+          );
+          const twoLineY2 = twoLineY1 + 12;
+          const maxPartChars = Math.max(4, Math.floor((availW - 6) / 5.8));
+          const compactPartId =
+            seg.partId.length > maxPartChars
+              ? `${seg.partId.slice(0, Math.max(3, maxPartChars - 1))}…`
+              : seg.partId;
 
           const kerfX = barX + seg.end * pxPerInch;
           const kerfW =
@@ -199,82 +316,82 @@ function BoardDiagramCard({ board }: { board: BoardCutPlan }) {
               ? Math.min(Math.max(2.5, seg.kerfAfter * pxPerInch), barX + barW - kerfX)
               : 0;
 
-          const slashDx = Math.min(8, segW * 0.22);
-
           return (
             <g key={`${seg.partId}-${idx}`}>
               <title>
                 {`${seg.partId}: ${lenStr} (${formatInches(seg.start)}–${formatInches(seg.end)}) | Ends: ${seg.leftEnd.label} / ${seg.rightEnd.label}`}
               </title>
-              <rect
-                x={segX}
-                y={barY}
-                width={segW}
-                height={barH}
-                rx={2}
-                fill={`url(#${gradId})`}
-                stroke="#2B1D10"
-                strokeWidth="1.2"
-              />
-              {!seg.leftEnd.isSquare && segW > 18 && (
-                <line
-                  x1={segX + 2}
-                  y1={barY + barH - 2}
-                  x2={segX + 2 + slashDx}
-                  y2={barY + 2}
-                  stroke="#78350F"
-                  strokeWidth="1.4"
+              {polyPts ? (
+                <polygon
+                  points={polyPts.map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' ')}
+                  fill={`url(#${gradId})`}
+                  stroke="#2B1D10"
+                  strokeWidth="1.2"
+                  strokeLinejoin="round"
+                />
+              ) : (
+                <rect
+                  x={segX}
+                  y={barY}
+                  width={segW}
+                  height={barH}
+                  rx={2}
+                  fill={`url(#${gradId})`}
+                  stroke="#2B1D10"
+                  strokeWidth="1.2"
                 />
               )}
-              {!seg.rightEnd.isSquare && segW > 18 && (
+              {seg.bevelLines?.map((bl, bIdx) => (
                 <line
-                  x1={segX + segW - 2 - slashDx}
-                  y1={barY + barH - 2}
-                  x2={segX + segW - 2}
-                  y2={barY + 2}
+                  key={bIdx}
+                  x1={segX + bl.x1 * pxPerInch}
+                  y1={barY + bl.z1 * barH}
+                  x2={segX + bl.x2 * pxPerInch}
+                  y2={barY + bl.z2 * barH}
                   stroke="#78350F"
-                  strokeWidth="1.4"
+                  strokeWidth="1.2"
+                  strokeDasharray="3 2"
                 />
-              )}
+              ))}
 
-              {segW >= 120 ? (
+              {availW >= 115 ? (
                 <text
                   x={centerX}
-                  y={barY + barH / 2 + 4.5}
+                  y={centerY + 4.5}
                   textAnchor="middle"
                   fill="#181B20"
                   fontSize="12"
                   fontWeight="600"
                 >
-                  {fullLabel.length * 6.8 <= segW - 10 ? fullLabel : shortLabel}
+                  {fullLabel.length * 6.8 <= availW - 10 ? fullLabel : shortLabel}
                 </text>
-              ) : segW >= 58 ? (
+              ) : availW >= 44 ? (
                 <>
                   <text
                     x={centerX}
-                    y={barY + 19}
+                    y={twoLineY1}
                     textAnchor="middle"
                     fill="#181B20"
-                    fontSize="10.5"
+                    fontSize={availW >= 58 ? '10.5' : '9.5'}
                     fontWeight="600"
                   >
-                    {seg.partId.length > 9 ? `${seg.partId.slice(0, 8)}…` : seg.partId}
+                    {compactPartId}
                   </text>
                   <text
                     x={centerX}
-                    y={barY + 34}
+                    y={twoLineY2}
                     textAnchor="middle"
                     fill="#3F240D"
-                    fontSize="10"
+                    fontSize={availW >= 58 ? '10' : '9.5'}
                     fontWeight="500"
                   >
                     {lenStr}
                   </text>
                 </>
-              ) : segW >= 24 ? (
+              ) : availW >= 20 ? (
                 <text
                   x={centerX}
-                  y={barY + barH / 2 + 4}
+                  y={centerY + 4}
                   textAnchor="middle"
                   fill="#181B20"
                   fontSize="10"
@@ -362,6 +479,19 @@ function BoardDiagramCard({ board }: { board: BoardCutPlan }) {
             ) : null}
           </g>
         )}
+
+        {/* Crisp outer board frame */}
+        <rect
+          x={barX}
+          y={barY}
+          width={barW}
+          height={barH}
+          rx={3}
+          fill="none"
+          stroke="#454E5E"
+          strokeWidth="1"
+          pointerEvents="none"
+        />
       </svg>
     </div>
   );

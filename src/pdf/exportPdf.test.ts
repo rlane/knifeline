@@ -119,6 +119,53 @@ describe('generatePlanPdf', () => {
     expect(decodedPdf).toContain('1D BOARD CUTTING DIAGRAMS');
     expect(decodedPdf).toContain('Board #1');
     expect(decodedPdf).toContain(`Page 1 of ${doc.getNumberOfPages()}`);
+
+    // Verify optimizer populated true outlines (parallelogram leg & triangle gusset)
+    const allSegs = cutList.boards.flatMap((b) => b.segments);
+    const legSeg = allSegs.find((s) => s.partId === 'leg');
+    const gussetSeg = allSegs.find((s) => s.partId === 'gusset');
+    expect(legSeg?.outline).toHaveLength(4);
+    expect(gussetSeg?.outline).toHaveLength(3);
+  });
+
+  it('renders valid PDF diagrams with dog-ear pentagons and dashed bevel crease lines', () => {
+    const dsl = `
+stock 2x4 8'
+crosscut 24" bevel 45 -> beveled_rail, @
+crosscut 20" -> dog_ear, _
+select dog_ear
+trim left -2.5" miter 45
+`;
+    const evalResult = evaluateCutScript(dsl, 0.125);
+    expect(evalResult.diagnostics).toEqual([]);
+
+    const instances: PartInstance[] = [
+      makeInstance('b1', 'beveled_rail', 'beveled_rail #1'),
+      makeInstance('d1', 'dog_ear', 'dog_ear #1'),
+    ];
+    const cutList = optimizeCutList(evalResult.parts, instances, 0.125);
+    const segs = cutList.boards[0].segments;
+    const beveledSeg = segs.find((s) => s.partId === 'beveled_rail');
+    const dogEarSeg = segs.find((s) => s.partId === 'dog_ear');
+    expect(beveledSeg?.bevelLines).toHaveLength(1);
+    expect(dogEarSeg?.outline).toHaveLength(5);
+
+    const doc = generatePlanPdf({
+      projectName: 'Bevel & Dog-Ear Test',
+      kerf: 0.125,
+      cutList,
+      capturedViews: makeStubCapturedViews({ length: 24, width: 3.5, height: 1.5 }),
+      date: new Date('2026-12-07T12:00:00Z'),
+    });
+
+    const rawPdf = doc.output();
+    const decodedPdf = decodePdfStreams(rawPdf);
+    expect(rawPdf.startsWith('%PDF-')).toBe(true);
+    expect(decodedPdf).toContain('beveled_rail');
+    expect(decodedPdf).toContain('dog_ear');
+    // Confirm dashed line operator was emitted and cleanly reset (`[] 0. d`)
+    expect(rawPdf).toMatch(/\[[0-9.]+ [0-9.]+\] 0\.? d/);
+    expect(rawPdf).toMatch(/\[\] 0\.? d/);
   });
 
   it('paginates 12 boards cleanly across 3 diagram pages (5 boards per page -> 5 total pages)', () => {

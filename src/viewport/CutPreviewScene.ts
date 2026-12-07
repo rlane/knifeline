@@ -11,7 +11,14 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { computeStockLayoutOffsets } from '../dsl/evaluator';
 import { buildPartGeometry } from '../geometry/meshBuilder';
-import type { ConvexPart, CutPlaneMeta, EvaluationResult } from '../types';
+import type {
+  CameraViewPreset,
+  ConvexPart,
+  CutPlaneMeta,
+  EvaluationResult,
+  Vec3,
+} from '../types';
+import { computeCameraPresetFrame } from './cameraPresets';
 
 export interface SelectedPartInfo {
   partId: string;
@@ -36,6 +43,7 @@ export interface CutPreviewTestHelper {
     direction: { x: number; y: number; z: number };
     up: { x: number; y: number; z: number };
   };
+  getCameraDirection: () => Vec3;
   orbitBy: (dx: number, dy: number) => void;
 }
 
@@ -354,6 +362,7 @@ export class CutPreviewScene {
           },
         };
       },
+      getCameraDirection: () => this.getCameraDirection(),
       orbitBy: (dx: number, dy: number) => {
         const offset = this.camera.position.clone().sub(this.controls.target);
         const spherical = new THREE.Spherical().setFromVector3(offset);
@@ -422,9 +431,16 @@ export class CutPreviewScene {
   /**
    * Frame all rendered stock boards cleanly in a top-down (+Y looking down at XZ)
    * view with board length running left-to-right (+X) and board width top-to-bottom (+Z).
-   * Uses a tiny +Z offset so standard OrbitControls (world up = +Y) can still orbit smoothly.
    */
   public resetView(): void {
+    this.setCameraPreset('top');
+  }
+
+  /**
+   * Snap camera to Top (+Y), Front (+Z, showing bevel angles through thickness),
+   * or Right (+X, looking down the grain) framing all displayed stock boards cleanly.
+   */
+  public setCameraPreset(preset: CameraViewPreset): void {
     if (this.disposed) return;
 
     const box = new THREE.Box3();
@@ -443,52 +459,49 @@ export class CutPreviewScene {
       box.set(new THREE.Vector3(0, 0, 0), new THREE.Vector3(96, 1.5, 3.5));
     }
 
-    const center = box.getCenter(new THREE.Vector3());
-    this.gridHelper.position.set(center.x, -0.04, center.z);
+    const frame = computeCameraPresetFrame({
+      preset,
+      box,
+      aspect: this.camera.aspect,
+      fovDeg: this.camera.fov,
+      padding: 1.18,
+      minDistance: 24,
+      maxDistance: this.controls.maxDistance,
+    });
 
-    // Top-down view (+Y looking down at XZ) with a tiny +Z offset (polar angle ~0.001 rad)
-    // so camera.up = (0, 1, 0) yields screen-right = +X and screen-down = +Z while remaining
-    // fully compatible with OrbitControls for smooth subsequent orbiting.
-    const viewDir = new THREE.Vector3(0, 1, 1e-3).normalize();
-    const forward = viewDir.clone().negate();
-    const worldUp = new THREE.Vector3(0, 1, 0);
-    const camRight = new THREE.Vector3().crossVectors(forward, worldUp).normalize();
-    const camUp = new THREE.Vector3().crossVectors(camRight, forward).normalize();
+    this.gridHelper.position.set(frame.center.x, -0.04, frame.center.z);
 
-    // Project all 8 corners of the bounding box into camera view space for exact framing
-    const corners = [
-      new THREE.Vector3(box.min.x, box.min.y, box.min.z),
-      new THREE.Vector3(box.min.x, box.min.y, box.max.z),
-      new THREE.Vector3(box.min.x, box.max.y, box.min.z),
-      new THREE.Vector3(box.min.x, box.max.y, box.max.z),
-      new THREE.Vector3(box.max.x, box.min.y, box.min.z),
-      new THREE.Vector3(box.max.x, box.min.y, box.max.z),
-      new THREE.Vector3(box.max.x, box.max.y, box.min.z),
-      new THREE.Vector3(box.max.x, box.max.y, box.max.z),
-    ];
-
-    const vFovRad = THREE.MathUtils.degToRad(this.camera.fov);
-    const tanHalfV = Math.tan(vFovRad * 0.5);
-    const tanHalfH = tanHalfV * Math.max(0.25, this.camera.aspect);
-    const padding = 1.18;
-
-    let requiredDist = 24;
-    const rel = new THREE.Vector3();
-    for (const c of corners) {
-      rel.subVectors(c, center);
-      const u = Math.abs(rel.dot(camRight));
-      const v = Math.abs(rel.dot(camUp));
-      const w = rel.dot(viewDir); // positive when corner is closer to camera than center
-      const distForH = (u * padding) / tanHalfH + w;
-      const distForV = (v * padding) / tanHalfV + w;
-      requiredDist = Math.max(requiredDist, distForH, distForV);
-    }
+    // Flush any in-flight OrbitControls damping inertia before positioning camera
+    const prevDamping = this.controls.enableDamping;
+    this.controls.enableDamping = false;
+    this.controls.update();
 
     this.camera.up.set(0, 1, 0);
-    this.camera.position.copy(center).addScaledVector(viewDir, requiredDist);
-    this.controls.target.copy(center);
+    this.camera.position
+      .copy(frame.center)
+      .addScaledVector(frame.viewDir, frame.perspDistance);
+    this.controls.target.copy(frame.center);
     this.controls.update();
+    this.controls.enableDamping = prevDamping;
+
     this.camera.updateMatrixWorld(true);
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  /**
+   * Returns the unit vector pointing from OrbitControls.target toward the camera.
+   */
+  public getCameraDirection(): Vec3 {
+    const dir = this.camera.position.clone().sub(this.controls.target);
+    if (dir.lengthSq() < 1e-12) {
+      return { x: 0, y: 1, z: 0 };
+    }
+    dir.normalize();
+    return {
+      x: Object.is(dir.x, -0) || dir.x === 0 ? 0 : dir.x,
+      y: Object.is(dir.y, -0) || dir.y === 0 ? 0 : dir.y,
+      z: Object.is(dir.z, -0) || dir.z === 0 ? 0 : dir.z,
+    };
   }
 
   /**

@@ -1516,4 +1516,290 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
 
     await tracker.assertClean(page);
   });
+
+  test('Journey 8: Top / Front / Right Camera Views & 1/2/3 Shortcuts (Cut Editor & Assembly)', async ({
+    page,
+  }) => {
+    const tracker = await attachErrorTrackers(page);
+    await page.goto('/');
+
+    const assertAxis = (
+      dir: { x: number; y: number; z: number },
+      axis: 'x' | 'y' | 'z',
+    ) => {
+      const otherAxes = (['x', 'y', 'z'] as const).filter((a) => a !== axis);
+      expect(dir[axis]).toBeGreaterThan(0.999);
+      for (const other of otherAxes) {
+        expect(Math.abs(dir[other])).toBeLessThan(0.01);
+      }
+    };
+
+    // --- 1. Cut Editor: buttons, 1/2/3 shortcuts, CodeMirror & modal guards, and orbiting ---
+    await page.waitForFunction(() => Boolean(window.__knifelineCutPreviewTest));
+    const cutCanvas = page.locator('[data-testid="cut-preview-viewport"] canvas');
+    await assertCanvasHasRenderedPixels(page, cutCanvas);
+
+    const cutTopBtn = page.getByTestId('camera-view-top');
+    const cutFrontBtn = page.getByTestId('camera-view-front');
+    const cutRightBtn = page.getByTestId('camera-view-right');
+    await expect(cutTopBtn).toHaveAttribute('title', 'Top view (1)');
+    await expect(cutFrontBtn).toHaveAttribute('title', 'Front view (2)');
+    await expect(cutRightBtn).toHaveAttribute('title', 'Right view (3)');
+
+    // Click Front (+Z), Right (+X), Top (+Y)
+    await cutFrontBtn.click();
+    assertAxis(
+      await page.evaluate(() =>
+        window.__knifelineCutPreviewTest!.getCameraDirection(),
+      ),
+      'z',
+    );
+
+    await cutRightBtn.click();
+    assertAxis(
+      await page.evaluate(() =>
+        window.__knifelineCutPreviewTest!.getCameraDirection(),
+      ),
+      'x',
+    );
+
+    await cutTopBtn.click();
+    assertAxis(
+      await page.evaluate(() =>
+        window.__knifelineCutPreviewTest!.getCameraDirection(),
+      ),
+      'y',
+    );
+
+    // Typing digits 1/2/3 inside CodeMirror must insert text and NOT move the camera
+    const cmContent = page.locator('[data-testid="cut-dsl-editor"] .cm-content');
+    await cmContent.click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' # 231');
+    await expect(cmContent).toContainText('# 231');
+    assertAxis(
+      await page.evaluate(() =>
+        window.__knifelineCutPreviewTest!.getCameraDirection(),
+      ),
+      'y',
+    );
+    await page.keyboard.press('Control+z');
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+
+    // Pressing 2 while an aria-modal dialog is open must NOT move the camera
+    await page.getByTestId('dsl-help-button').click();
+    await expect(
+      page.getByRole('dialog', { name: 'Cut DSL Syntax Reference' }),
+    ).toBeVisible();
+    await page.keyboard.press('2');
+    assertAxis(
+      await page.evaluate(() =>
+        window.__knifelineCutPreviewTest!.getCameraDirection(),
+      ),
+      'y',
+    );
+    await page.keyboard.press('Escape');
+
+    // Pressing 2, 3, 1 outside CodeMirror snaps camera to +Z, +X, +Y
+    await page.keyboard.press('2');
+    assertAxis(
+      await page.evaluate(() =>
+        window.__knifelineCutPreviewTest!.getCameraDirection(),
+      ),
+      'z',
+    );
+    await page.keyboard.press('3');
+    assertAxis(
+      await page.evaluate(() =>
+        window.__knifelineCutPreviewTest!.getCameraDirection(),
+      ),
+      'x',
+    );
+    await page.keyboard.press('1');
+    assertAxis(
+      await page.evaluate(() =>
+        window.__knifelineCutPreviewTest!.getCameraDirection(),
+      ),
+      'y',
+    );
+
+    // Orbiting upward with real mouse drag smoothly leaves Top view (no gimbal lock)
+    const cutBox = await cutCanvas.boundingBox();
+    expect(cutBox).not.toBeNull();
+    const cutCx = cutBox!.x + cutBox!.width * 0.5;
+    const cutCy = cutBox!.y + cutBox!.height * 0.65;
+    await page.mouse.move(cutCx, cutCy);
+    await page.mouse.down();
+    await page.mouse.move(cutCx + 80, cutCy - 120, { steps: 6 });
+    await page.mouse.up();
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    const cutAfterOrbit = await page.evaluate(() =>
+      window.__knifelineCutPreviewTest!.getCameraDirection(),
+    );
+    expect(cutAfterOrbit.y).toBeLessThan(0.95);
+
+    // --- 2. Assembly View: Perspective + Orthographic buttons, 1/2/3 shortcuts, input guard & orbiting ---
+    await page.getByRole('button', { name: 'Assembly', exact: true }).click();
+    await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineAssemblyTest));
+    const assemblyCanvas = page.locator('[data-testid="assembly-viewport"] canvas');
+    await assertCanvasHasRenderedPixels(page, assemblyCanvas);
+
+    const assmTopBtn = page.getByTestId('camera-view-top');
+    const assmFrontBtn = page.getByTestId('camera-view-front');
+    const assmRightBtn = page.getByTestId('camera-view-right');
+    await expect(assmTopBtn).toHaveAttribute('title', 'Top view (1)');
+    await expect(assmFrontBtn).toHaveAttribute('title', 'Front view (2)');
+    await expect(assmRightBtn).toHaveAttribute('title', 'Right view (3)');
+
+    // Perspective mode: buttons Top (+Y), Front (+Z), Right (+X)
+    expect(
+      await page.evaluate(() => window.__knifelineAssemblyTest!.getProjectionMode()),
+    ).toBe('perspective');
+
+    await assmTopBtn.click();
+    assertAxis(
+      await page.evaluate(() =>
+        window.__knifelineAssemblyTest!.getCameraDirection(),
+      ),
+      'y',
+    );
+
+    // Verify smooth orbiting away from Top view in Perspective mode
+    const assmBox = await assemblyCanvas.boundingBox();
+    expect(assmBox).not.toBeNull();
+    const orbitX = assmBox!.x + 48;
+    const orbitY = assmBox!.y + assmBox!.height * 0.65;
+    await page.mouse.move(orbitX, orbitY);
+    await page.mouse.down();
+    await page.mouse.move(orbitX + 90, orbitY - 120, { steps: 6 });
+    await page.mouse.up();
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    const perspAfterOrbit = await page.evaluate(() =>
+      window.__knifelineAssemblyTest!.getCameraDirection(),
+    );
+    expect(perspAfterOrbit.y).toBeLessThan(0.95);
+
+    await assmFrontBtn.click();
+    assertAxis(
+      await page.evaluate(() =>
+        window.__knifelineAssemblyTest!.getCameraDirection(),
+      ),
+      'z',
+    );
+
+    await assmRightBtn.click();
+    assertAxis(
+      await page.evaluate(() =>
+        window.__knifelineAssemblyTest!.getCameraDirection(),
+      ),
+      'x',
+    );
+
+    // Shortcuts 1, 2, 3 in Perspective mode
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('1');
+    assertAxis(
+      await page.evaluate(() =>
+        window.__knifelineAssemblyTest!.getCameraDirection(),
+      ),
+      'y',
+    );
+    await page.keyboard.press('2');
+    assertAxis(
+      await page.evaluate(() =>
+        window.__knifelineAssemblyTest!.getCameraDirection(),
+      ),
+      'z',
+    );
+    await page.keyboard.press('3');
+    assertAxis(
+      await page.evaluate(() =>
+        window.__knifelineAssemblyTest!.getCameraDirection(),
+      ),
+      'x',
+    );
+
+    // Typing digits inside an <input> (project title) must NOT change Assembly camera
+    await page.getByTitle('Click to rename project').click();
+    const titleInput = page.getByLabel('Project title');
+    await expect(titleInput).toBeVisible();
+    await titleInput.type('12');
+    assertAxis(
+      await page.evaluate(() =>
+        window.__knifelineAssemblyTest!.getCameraDirection(),
+      ),
+      'x',
+    );
+    await titleInput.press('Escape');
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+
+    // Orthographic mode: Top (+Y), Right (+X), Front (+Z), orbiting, and clean Front Ortho screenshot
+    await page.getByTestId('projection-ortho').click();
+    expect(
+      await page.evaluate(() => window.__knifelineAssemblyTest!.getProjectionMode()),
+    ).toBe('orthographic');
+
+    await assmTopBtn.click();
+    assertAxis(
+      await page.evaluate(() =>
+        window.__knifelineAssemblyTest!.getCameraDirection(),
+      ),
+      'y',
+    );
+    // Smooth orbiting away from Top view in Orthographic mode
+    await page.mouse.move(orbitX, orbitY);
+    await page.mouse.down();
+    await page.mouse.move(orbitX + 85, orbitY - 120, { steps: 6 });
+    await page.mouse.up();
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    const orthoAfterOrbit = await page.evaluate(() =>
+      window.__knifelineAssemblyTest!.getCameraDirection(),
+    );
+    expect(orthoAfterOrbit.y).toBeLessThan(0.95);
+
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('3');
+    assertAxis(
+      await page.evaluate(() =>
+        window.__knifelineAssemblyTest!.getCameraDirection(),
+      ),
+      'x',
+    );
+
+    await page.keyboard.press('2');
+    assertAxis(
+      await page.evaluate(() =>
+        window.__knifelineAssemblyTest!.getCameraDirection(),
+      ),
+      'z',
+    );
+    await assertCanvasHasRenderedPixels(page, assemblyCanvas);
+    await maybeCaptureScreenshot(page, 'assembly-front-view.png');
+
+    await tracker.assertClean(page);
+  });
 });

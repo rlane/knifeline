@@ -44,12 +44,14 @@ function isEditableTarget(target: EventTarget | null): boolean {
   const tag = target.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
   if (target.isContentEditable) return true;
-  return Boolean(target.closest('[contenteditable="true"]'));
+  return Boolean(
+    target.closest('[contenteditable="true"], .cm-editor, .cm-content'),
+  );
 }
 
 function hasOpenModal(): boolean {
   if (typeof document === 'undefined') return false;
-  return Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'));
+  return Boolean(document.querySelector('[aria-modal="true"]'));
 }
 
 function formatAutoMateFeedback(result: AutoMateResult): string {
@@ -626,6 +628,7 @@ export function AssemblyView() {
       if (
         event.defaultPrevented ||
         isEditableTarget(event.target) ||
+        isEditableTarget(document.activeElement) ||
         hasOpenModal()
       ) {
         return;
@@ -699,6 +702,18 @@ export function AssemblyView() {
         case 'home':
           event.preventDefault();
           sceneRef.current?.resetView();
+          break;
+        case '1':
+          event.preventDefault();
+          sceneRef.current?.setCameraPreset('top');
+          break;
+        case '2':
+          event.preventDefault();
+          sceneRef.current?.setCameraPreset('front');
+          break;
+        case '3':
+          event.preventDefault();
+          sceneRef.current?.setCameraPreset('right');
           break;
         case 'escape': {
           const st = useProjectStore.getState();
@@ -1092,6 +1107,39 @@ export function AssemblyView() {
               }`}
             >
               Ortho
+            </button>
+          </div>
+          <div
+            role="group"
+            aria-label="Camera views"
+            className="flex items-center rounded-md border border-[#2E3440] bg-[#20242B]/90 p-0.5 shadow-lg backdrop-blur-sm"
+          >
+            <button
+              type="button"
+              data-testid="camera-view-top"
+              onClick={() => sceneRef.current?.setCameraPreset('top')}
+              title="Top view (1)"
+              className="cursor-pointer rounded px-2 py-1 text-xs font-medium text-[#E6E8EC] transition-colors hover:bg-[#262B34] hover:text-[#F8DFC2] active:bg-[#E08E45] active:text-[#181B20]"
+            >
+              Top
+            </button>
+            <button
+              type="button"
+              data-testid="camera-view-front"
+              onClick={() => sceneRef.current?.setCameraPreset('front')}
+              title="Front view (2)"
+              className="cursor-pointer rounded px-2 py-1 text-xs font-medium text-[#E6E8EC] transition-colors hover:bg-[#262B34] hover:text-[#F8DFC2] active:bg-[#E08E45] active:text-[#181B20]"
+            >
+              Front
+            </button>
+            <button
+              type="button"
+              data-testid="camera-view-right"
+              onClick={() => sceneRef.current?.setCameraPreset('right')}
+              title="Right view (3)"
+              className="cursor-pointer rounded px-2 py-1 text-xs font-medium text-[#E6E8EC] transition-colors hover:bg-[#262B34] hover:text-[#F8DFC2] active:bg-[#E08E45] active:text-[#181B20]"
+            >
+              Right
             </button>
           </div>
           <button

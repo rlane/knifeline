@@ -275,6 +275,21 @@ function formatCutPlaneCallout(plane: CutPlaneMeta): string {
   return `Line ${plane.lineNumber}: ${plane.kind} ${detail}`;
 }
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (target.isContentEditable) return true;
+  return Boolean(
+    target.closest('[contenteditable="true"], .cm-editor, .cm-content'),
+  );
+}
+
+function hasOpenModal(): boolean {
+  if (typeof document === 'undefined') return false;
+  return Boolean(document.querySelector('[aria-modal="true"]'));
+}
+
 export function CutEditorView() {
   const cutScript = useProjectStore((s) => s.cutScript);
   const evaluation = useProjectStore((s) => s.evaluation);
@@ -462,24 +477,39 @@ export function CutEditorView() {
     );
   }, [evaluation, activeCursorLine, cutPreviewExploded, effectiveSelectedId]);
 
-  // Home key resets 3D camera view when focus is outside text inputs / CodeMirror
+  // Camera view shortcuts (Home, 1=Top, 2=Front, 3=Right) outside text inputs / CodeMirror / modals
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Home' || event.ctrlKey || event.metaKey || event.altKey) {
-        return;
-      }
-      const target = event.target as HTMLElement | null;
       if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.isContentEditable ||
-          target.closest('.cm-editor') !== null)
+        event.defaultPrevented ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey ||
+        hasOpenModal() ||
+        isEditableTarget(event.target) ||
+        isEditableTarget(document.activeElement)
       ) {
         return;
       }
-      event.preventDefault();
-      sceneRef.current?.resetView();
+
+      switch (event.key) {
+        case 'Home':
+          event.preventDefault();
+          sceneRef.current?.resetView();
+          break;
+        case '1':
+          event.preventDefault();
+          sceneRef.current?.setCameraPreset('top');
+          break;
+        case '2':
+          event.preventDefault();
+          sceneRef.current?.setCameraPreset('front');
+          break;
+        case '3':
+          event.preventDefault();
+          sceneRef.current?.setCameraPreset('right');
+          break;
+      }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
@@ -671,6 +701,40 @@ export function CutEditorView() {
 
         {/* Top-right Viewport Controls */}
         <div className="pointer-events-none absolute top-3.5 right-4 z-10 flex items-center gap-2">
+          <div
+            role="group"
+            aria-label="Camera views"
+            className="pointer-events-auto flex items-center rounded-md border border-[#2E3440] bg-[#20242B]/90 p-0.5 shadow-md backdrop-blur-sm"
+          >
+            <button
+              type="button"
+              data-testid="camera-view-top"
+              onClick={() => sceneRef.current?.setCameraPreset('top')}
+              title="Top view (1)"
+              className="cursor-pointer rounded px-2 py-1 text-xs font-medium text-[#E6E8EC] transition-colors hover:bg-[#262B34] hover:text-[#F8DFC2] active:bg-[#E08E45] active:text-[#181B20]"
+            >
+              Top
+            </button>
+            <button
+              type="button"
+              data-testid="camera-view-front"
+              onClick={() => sceneRef.current?.setCameraPreset('front')}
+              title="Front view (2)"
+              className="cursor-pointer rounded px-2 py-1 text-xs font-medium text-[#E6E8EC] transition-colors hover:bg-[#262B34] hover:text-[#F8DFC2] active:bg-[#E08E45] active:text-[#181B20]"
+            >
+              Front
+            </button>
+            <button
+              type="button"
+              data-testid="camera-view-right"
+              onClick={() => sceneRef.current?.setCameraPreset('right')}
+              title="Right view (3)"
+              className="cursor-pointer rounded px-2 py-1 text-xs font-medium text-[#E6E8EC] transition-colors hover:bg-[#262B34] hover:text-[#F8DFC2] active:bg-[#E08E45] active:text-[#181B20]"
+            >
+              Right
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={() => sceneRef.current?.resetView()}

@@ -297,3 +297,5 @@ export type AssemblyTool =
   | 'measure';
 
 export type ProjectionMode = 'perspective' | 'orthographic';
+
+export type CameraViewPreset = 'top' | 'front' | 'right';

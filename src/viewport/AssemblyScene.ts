@@ -17,6 +17,7 @@ import type { EdgePick, FacePick } from '../store/projectStore';
 import type {
   AngleSnapSettings,
   AssemblyTool,
+  CameraViewPreset,
   ConvexPart,
   Face,
   GridSnapSettings,
@@ -25,6 +26,7 @@ import type {
   ProjectionMode,
   Vec3,
 } from '../types';
+import { computeCameraPresetFrame } from './cameraPresets';
 
 export interface AssemblySceneState {
   instances: PartInstance[];
@@ -97,6 +99,7 @@ export interface AssemblyTestHelper {
   getMeasurementHelperCount: () => number;
   getInterferenceCount: () => number;
   getProjectionMode: () => ProjectionMode;
+  getCameraDirection: () => Vec3;
   isExploded: () => boolean;
   getDisplayedPosition: (instanceId: string) => Vec3 | null;
 }
@@ -519,9 +522,9 @@ export class AssemblyScene {
     this.orbitControls.maxDistance = 600;
     this.orbitControls.minZoom = 0.05;
     this.orbitControls.maxZoom = 20;
-    // Allow orbiting below Y = 0 to pick underside faces!
-    this.orbitControls.minPolarAngle = 0.02;
-    this.orbitControls.maxPolarAngle = Math.PI - 0.02;
+    // Allow orbiting below Y = 0 to pick underside faces, and allow true top-down preset (phi ~1e-3 rad)
+    this.orbitControls.minPolarAngle = 1e-4;
+    this.orbitControls.maxPolarAngle = Math.PI - 1e-4;
     this.orbitControls.mouseButtons = {
       LEFT: THREE.MOUSE.ROTATE,
       MIDDLE: THREE.MOUSE.PAN,
@@ -559,6 +562,7 @@ export class AssemblyScene {
       getMeasurementHelperCount: () => this.measurementGroup.children.length,
       getInterferenceCount: () => this.interferenceCount,
       getProjectionMode: () => this.projectionMode,
+      getCameraDirection: this.getCameraDirection.bind(this),
       isExploded: () => Boolean(this.state?.exploded),
       getDisplayedPosition: this.getDisplayedPosition.bind(this),
     };
@@ -770,6 +774,11 @@ export class AssemblyScene {
     const dir = new THREE.Vector3(1.05, 0.72, 1.35).normalize();
     const camPos = center.clone().addScaledVector(dir, dist);
 
+    // Flush any in-flight OrbitControls damping inertia before positioning cameras
+    const prevDamping = this.orbitControls.enableDamping;
+    this.orbitControls.enableDamping = false;
+    this.orbitControls.update();
+
     // Sync PerspectiveCamera
     this.perspCamera.position.copy(camPos);
     this.perspCamera.aspect = aspect;
@@ -791,8 +800,100 @@ export class AssemblyScene {
 
     this.orbitControls.target.copy(center);
     this.orbitControls.update();
+    this.orbitControls.enableDamping = prevDamping;
     this.activeCamera.updateMatrixWorld(true);
+    this.renderer.render(this.scene, this.activeCamera);
     this.emitFaceBadges(true);
+  }
+
+  /**
+   * Snaps the camera cleanly to Top (+Y), Front (+Z), or Right (+X) framing the
+   * entire currently displayed assembly (including active Explode offsets) via
+   * 8-corner view-space projection in both Perspective and Orthographic modes.
+   */
+  public setCameraPreset(preset: CameraViewPreset): void {
+    if (this.disposed) return;
+
+    const width = Math.max(this.container.clientWidth, 1);
+    const height = Math.max(this.container.clientHeight, 1);
+    const aspect = width / height;
+
+    const box = new THREE.Box3();
+    let hasMesh = false;
+    for (const entry of this.entries.values()) {
+      entry.mesh.updateMatrixWorld(true);
+      box.expandByObject(entry.mesh);
+      hasMesh = true;
+    }
+
+    if (!hasMesh || box.isEmpty()) {
+      box.set(new THREE.Vector3(-24, 0, -18), new THREE.Vector3(24, 28, 18));
+    }
+
+    const frame = computeCameraPresetFrame({
+      preset,
+      box,
+      aspect,
+      fovDeg: this.perspCamera.fov,
+      padding: 1.24,
+      minDistance: Math.max(this.orbitControls.minDistance, 18),
+      maxDistance: this.orbitControls.maxDistance,
+      minOrthoHalfHeight: 6,
+    });
+
+    // Flush any in-flight OrbitControls damping inertia before positioning cameras
+    const prevDamping = this.orbitControls.enableDamping;
+    this.orbitControls.enableDamping = false;
+    this.orbitControls.update();
+
+    // Sync PerspectiveCamera
+    this.perspCamera.up.set(0, 1, 0);
+    this.perspCamera.position
+      .copy(frame.center)
+      .addScaledVector(frame.viewDir, frame.perspDistance);
+    this.perspCamera.aspect = aspect;
+    this.perspCamera.zoom = 1;
+    this.perspCamera.lookAt(frame.center);
+    this.perspCamera.updateProjectionMatrix();
+
+    // Sync OrthographicCamera (exact 8-corner ortho fit with zoom = 1)
+    this.orthoCamera.up.set(0, 1, 0);
+    this.orthoCamera.position
+      .copy(frame.center)
+      .addScaledVector(frame.viewDir, frame.orthoDistance);
+    this.orthoCamera.left = -frame.orthoHalfWidth;
+    this.orthoCamera.right = frame.orthoHalfWidth;
+    this.orthoCamera.top = frame.orthoHalfHeight;
+    this.orthoCamera.bottom = -frame.orthoHalfHeight;
+    this.orthoCamera.zoom = 1;
+    this.orthoCamera.lookAt(frame.center);
+    this.orthoCamera.updateProjectionMatrix();
+
+    this.orbitControls.target.copy(frame.center);
+    this.orbitControls.update();
+    this.orbitControls.enableDamping = prevDamping;
+
+    this.activeCamera.updateMatrixWorld(true);
+    this.renderer.render(this.scene, this.activeCamera);
+    this.emitFaceBadges(true);
+  }
+
+  /**
+   * Returns the unit vector pointing from OrbitControls.target toward the active camera.
+   */
+  public getCameraDirection(): Vec3 {
+    const dir = this.activeCamera.position
+      .clone()
+      .sub(this.orbitControls.target);
+    if (dir.lengthSq() < 1e-12) {
+      return { x: 0, y: 0, z: 1 };
+    }
+    dir.normalize();
+    return {
+      x: cleanZero(dir.x),
+      y: cleanZero(dir.y),
+      z: cleanZero(dir.z),
+    };
   }
 
   /**

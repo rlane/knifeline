@@ -1,0 +1,1313 @@
+/**
+ * Strictly 1D Kerf-Aware Cut-List Optimizer for Knifeline CAD.
+ *
+ * Implements Section 6 of docs/design-doc.md:
+ * - Demand aggregation from instantiated Assembly parts only
+ * - End-cut extraction with shop-readable formatting
+ * - Strictly 1D grouping by (stockProfile.label, rippedWidthBucket)
+ * - Conservative projected X-kerf: k_x(alpha, beta) = k / (cos alpha * cos beta)
+ * - 8' (96") default board policy with [10', 12', 14', 16'] stepping for > 96" parts
+ *   and Math.ceil(cutLength) custom-length fallback for > 192" parts
+ * - Pruned Branch-and-Bound (n <= 14, 50,000-node / 10 ms budget) + BFD + 2-opt fallback
+ */
+
+import type {
+  BoardCutPlan,
+  BoardCutSegment,
+  BomEntry,
+  ConvexPart,
+  CutListResult,
+  EndCutSpec,
+  Face,
+  PartInstance,
+  PartsScheduleRow,
+  StockProfile,
+} from '../types';
+
+export const DEFAULT_BOARD_LENGTH = 96;
+export const OVERSIZED_STANDARD_LENGTHS = [120, 144, 168, 192] as const;
+export const MAX_STANDARD_BOARD_LENGTH = 192;
+export const FIT_EPSILON = 1e-4;
+
+const LENGTH_QUANTIZE = 1e5;
+const RIP_TOLERANCE = 1e-3;
+const RIP_BUCKET_SCALE = 1000;
+const ANGLE_ZERO_EPS = 0.05;
+const MAX_CUT_ANGLE_DEG = 85;
+const BNB_MAX_ITEMS = 14;
+const BNB_MAX_NODES = 50_000;
+const BNB_MAX_MS = 10;
+const TWO_OPT_MAX_PASSES = 50;
+
+function round5(value: number): number {
+  const rounded = Math.round(value * LENGTH_QUANTIZE) / LENGTH_QUANTIZE;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+function gcd(a: number, b: number): number {
+  let x = Math.abs(a);
+  let y = Math.abs(b);
+  while (y !== 0) {
+    const t = x % y;
+    x = y;
+    y = t;
+  }
+  return x || 1;
+}
+
+/**
+ * Self-contained imperial inch formatter to nearest 1/16" (e.g. 1.5 -> '1 1/2"').
+ */
+export function formatInchesFraction(inches: number): string {
+  const sign = inches < -1e-6 ? '-' : '';
+  const abs = Math.abs(inches);
+  const sixteenths = Math.round(abs * 16);
+  const whole = Math.floor(sixteenths / 16);
+  const rem = sixteenths % 16;
+
+  if (rem === 0) {
+    return `${sign}${whole}"`;
+  }
+  const divisor = gcd(rem, 16);
+  const num = rem / divisor;
+  const den = 16 / divisor;
+  if (whole === 0) {
+    return `${sign}${num}/${den}"`;
+  }
+  return `${sign}${whole} ${num}/${den}"`;
+}
+
+/**
+ * Formats a raw board length in inches as feet-inches (e.g. 96 -> `8'-0"`).
+ */
+export function formatBoardLengthLabel(inches: number): string {
+  const safe = Math.max(0, inches);
+  const feet = Math.floor((safe + 1e-6) / 12);
+  const remInches = Math.max(0, safe - feet * 12);
+
+  if (remInches < 1e-4) {
+    return `${feet}'-0"`;
+  }
+  if (Math.abs(remInches - Math.round(remInches)) < 1e-4) {
+    const roundedRem = Math.round(remInches);
+    if (roundedRem === 12) {
+      return `${feet + 1}'-0"`;
+    }
+    return `${feet}'-${roundedRem}"`;
+  }
+  return `${feet}'-${formatInchesFraction(remInches)}`;
+}
+
+function formatAngleDeg(deg: number): string {
+  const rounded = Math.round(deg * 10) / 10;
+  const clean = Object.is(rounded, -0) ? 0 : rounded;
+  return Number.isInteger(clean) ? `${clean}°` : `${clean.toFixed(1)}°`;
+}
+
+/**
+ * Formats (miterDeg, bevelDeg) into a shop-readable EndCutSpec.
+ */
+export function formatEndCutLabel(miterDeg: number, bevelDeg: number): EndCutSpec {
+  const cleanMiter = Math.abs(miterDeg) < ANGLE_ZERO_EPS ? 0 : Math.round(miterDeg * 100) / 100;
+  const cleanBevel = Math.abs(bevelDeg) < ANGLE_ZERO_EPS ? 0 : Math.round(bevelDeg * 100) / 100;
+  const hasMiter = cleanMiter !== 0;
+  const hasBevel = cleanBevel !== 0;
+
+  if (!hasMiter && !hasBevel) {
+    return {
+      miterDeg: 0,
+      bevelDeg: 0,
+      isSquare: true,
+      label: 'Square',
+    };
+  }
+
+  const parts: string[] = [];
+  if (hasMiter) {
+    parts.push(`${formatAngleDeg(cleanMiter)} miter`);
+  }
+  if (hasBevel) {
+    parts.push(`${formatAngleDeg(cleanBevel)} bevel`);
+  }
+
+  return {
+    miterDeg: cleanMiter,
+    bevelDeg: cleanBevel,
+    isSquare: false,
+    label: parts.join(' / '),
+  };
+}
+
+function deriveAnglesFromNormal(face: Face, side: 'left' | 'right'): { miterDeg: number; bevelDeg: number } {
+  // Section 4.3 convention:
+  // Right-pointing cut normal: (cos(a)*cos(b), sin(b), -sin(a)*cos(b))
+  // Left-pointing cut normal is negated.
+  const sign = side === 'right' ? 1 : -1;
+  const nx = face.normal.x * sign;
+  const ny = face.normal.y * sign;
+  const nz = face.normal.z * sign;
+
+  const clampedNy = Math.max(-1, Math.min(1, ny));
+  const bevelDeg = (Math.asin(clampedNy) * 180) / Math.PI;
+  const miterDeg = (Math.atan2(-nz, nx) * 180) / Math.PI;
+  return { miterDeg, bevelDeg };
+}
+
+function selectEndFace(faces: Face[], side: 'left' | 'right'): Face | null {
+  const candidates = faces.filter((face) =>
+    side === 'left' ? face.normal.x < -0.1 : face.normal.x > 0.1,
+  );
+  if (candidates.length === 0) {
+    return null;
+  }
+
+  const cutCandidates = candidates.filter((face) => face.origin === 'cut');
+  const pool = cutCandidates.length > 0 ? cutCandidates : candidates;
+
+  let best = pool[0];
+  let bestAbsX = Math.abs(best.normal.x);
+  for (let i = 1; i < pool.length; i++) {
+    const absX = Math.abs(pool[i].normal.x);
+    if (absX > bestAbsX) {
+      best = pool[i];
+      bestAbsX = absX;
+    }
+  }
+  return best;
+}
+
+function faceToEndCutSpec(face: Face | null, side: 'left' | 'right'): EndCutSpec {
+  if (!face || face.origin !== 'cut') {
+    return formatEndCutLabel(0, 0);
+  }
+  if (face.cutMeta) {
+    return formatEndCutLabel(face.cutMeta.miterDeg, face.cutMeta.bevelDeg);
+  }
+  const derived = deriveAnglesFromNormal(face, side);
+  return formatEndCutLabel(derived.miterDeg, derived.bevelDeg);
+}
+
+/**
+ * Extracts left (`normal.x < -0.1`) and right (`normal.x > +0.1`) end-cut specs
+ * from a ConvexPart, preferring `origin === 'cut'` faces with largest `|normal.x|`.
+ */
+export function extractEndCuts(part: ConvexPart): { leftEnd: EndCutSpec; rightEnd: EndCutSpec } {
+  const leftFace = selectEndFace(part.faces, 'left');
+  const rightFace = selectEndFace(part.faces, 'right');
+  return {
+    leftEnd: faceToEndCutSpec(leftFace, 'left'),
+    rightEnd: faceToEndCutSpec(rightFace, 'right'),
+  };
+}
+
+/**
+ * Conservative projected X-kerf along the grain for an angled cut:
+ *   k_x(alpha, beta) = k / (cos(alpha) * cos(beta))
+ */
+export function computeProjectedKerf(
+  kerf: number,
+  end: Pick<EndCutSpec, 'miterDeg' | 'bevelDeg'>,
+): number {
+  if (!Number.isFinite(kerf) || kerf <= 0) {
+    return 0;
+  }
+  const alphaDeg = Math.min(Math.abs(end.miterDeg), MAX_CUT_ANGLE_DEG);
+  const betaDeg = Math.min(Math.abs(end.bevelDeg), MAX_CUT_ANGLE_DEG);
+  const cosAlpha = Math.cos((alphaDeg * Math.PI) / 180);
+  const cosBeta = Math.cos((betaDeg * Math.PI) / 180);
+  return kerf / (cosAlpha * cosBeta);
+}
+
+function formatEndCutsSummary(leftEnd: EndCutSpec, rightEnd: EndCutSpec): string {
+  if (leftEnd.isSquare && rightEnd.isSquare) {
+    return 'Square';
+  }
+  return `${leftEnd.label} / ${rightEnd.label}`;
+}
+
+interface DemandItem {
+  partId: string;
+  instanceId: string;
+  cutLength: number;
+  leftEnd: EndCutSpec;
+  rightEnd: EndCutSpec;
+  leftKx: number;
+  rightKx: number;
+}
+
+interface DemandGroup {
+  groupKey: string;
+  stockProfile: StockProfile;
+  rippedWidth?: number;
+  rippedNote?: string;
+  headerLabel: string;
+  items: DemandItem[];
+}
+
+interface SolverItem {
+  demand: DemandItem;
+  length: number;
+  leftKx: number;
+  rightKx: number;
+  isOversized: boolean;
+  signature: string;
+}
+
+interface BinState {
+  items: SolverItem[];
+  isOversized: boolean;
+  usedFit: number;
+  boardLength: number;
+}
+
+interface PackSolution {
+  bins: BinState[];
+  totalLinearInches: number;
+  boardCount: number;
+}
+
+function selectBoardLength(usedFit: number, isOversized: boolean): number | null {
+  if (!isOversized) {
+    return usedFit <= DEFAULT_BOARD_LENGTH + FIT_EPSILON ? DEFAULT_BOARD_LENGTH : null;
+  }
+  for (let i = 0; i < OVERSIZED_STANDARD_LENGTHS.length; i++) {
+    const len = OVERSIZED_STANDARD_LENGTHS[i];
+    if (usedFit <= len + FIT_EPSILON) {
+      return len;
+    }
+  }
+  return null;
+}
+
+function computeSequenceUsedFit(items: SolverItem[]): number {
+  if (items.length === 0) {
+    return 0;
+  }
+  let total = items[0].length;
+  for (let i = 1; i < items.length; i++) {
+    total += Math.max(items[i - 1].rightKx, items[i].leftKx) + items[i].length;
+  }
+  return total;
+}
+
+function bestInsertionInBin(
+  bin: BinState,
+  item: SolverItem,
+): { pos: number; newUsedFit: number; newBoardLength: number } | null {
+  const n = bin.items.length;
+  if (n === 0) {
+    const boardLen = selectBoardLength(item.length, item.isOversized);
+    return boardLen === null ? null : { pos: 0, newUsedFit: item.length, newBoardLength: boardLen };
+  }
+
+  let bestPos = -1;
+  let bestUsedFit = Infinity;
+
+  // Check appending at end first (default canonical position when kerfs tie)
+  const appendDelta = Math.max(bin.items[n - 1].rightKx, item.leftKx) + item.length;
+  bestPos = n;
+  bestUsedFit = bin.usedFit + appendDelta;
+
+  // Check prepending at start
+  const prependDelta = item.length + Math.max(item.rightKx, bin.items[0].leftKx);
+  if (bin.usedFit + prependDelta < bestUsedFit - 1e-9) {
+    bestUsedFit = bin.usedFit + prependDelta;
+    bestPos = 0;
+  }
+
+  // Check interior positions
+  for (let pos = 1; pos < n; pos++) {
+    const prev = bin.items[pos - 1];
+    const next = bin.items[pos];
+    const oldGap = Math.max(prev.rightKx, next.leftKx);
+    const newGap = Math.max(prev.rightKx, item.leftKx) + Math.max(item.rightKx, next.leftKx);
+    const candidateFit = bin.usedFit + item.length + newGap - oldGap;
+    if (candidateFit < bestUsedFit - 1e-9) {
+      bestUsedFit = candidateFit;
+      bestPos = pos;
+    }
+  }
+
+  const newBoardLength = selectBoardLength(bestUsedFit, bin.isOversized || item.isOversized);
+  if (newBoardLength === null) {
+    return null;
+  }
+  return { pos: bestPos, newUsedFit: bestUsedFit, newBoardLength };
+}
+
+function makeBinFromItems(items: SolverItem[]): BinState | null {
+  if (items.length === 0) {
+    return null;
+  }
+  let isOversized = false;
+  for (let i = 0; i < items.length; i++) {
+    if (items[i].isOversized) {
+      isOversized = true;
+      break;
+    }
+  }
+  const usedFit = computeSequenceUsedFit(items);
+  const boardLength = selectBoardLength(usedFit, isOversized);
+  if (boardLength === null) {
+    return null;
+  }
+  return { items, isOversized, usedFit, boardLength };
+}
+
+function evaluateSolution(bins: BinState[]): PackSolution {
+  let totalLinearInches = 0;
+  for (let i = 0; i < bins.length; i++) {
+    totalLinearInches += bins[i].boardLength;
+  }
+  return {
+    bins,
+    totalLinearInches,
+    boardCount: bins.length,
+  };
+}
+
+function cloneBins(bins: BinState[]): BinState[] {
+  return bins.map((b) => ({
+    items: b.items.slice(),
+    isOversized: b.isOversized,
+    usedFit: b.usedFit,
+    boardLength: b.boardLength,
+  }));
+}
+
+function sumSquaredUsed(bins: BinState[]): number {
+  let s = 0;
+  for (let i = 0; i < bins.length; i++) {
+    s += bins[i].usedFit * bins[i].usedFit;
+  }
+  return s;
+}
+
+/**
+ * Best-Fit Decreasing (BFD) adapted for 8' default + oversized [10', 12', 14', 16'] policy.
+ * Assumes `items` are sorted descending by length (oversized items first).
+ */
+function solveBfd(items: SolverItem[]): PackSolution {
+  const bins: BinState[] = [];
+
+  for (let idx = 0; idx < items.length; idx++) {
+    const item = items[idx];
+
+    // Oversized items (> 96") can never share a <= 192" board with another oversized item.
+    if (item.isOversized) {
+      const boardLength = selectBoardLength(item.length, true);
+      if (boardLength !== null) {
+        bins.push({
+          items: [item],
+          isOversized: true,
+          usedFit: item.length,
+          boardLength,
+        });
+      }
+      continue;
+    }
+
+    // Evaluate placing into each existing bin vs opening a new 8' bin
+    let bestBinIdx = -1;
+    let bestPos = 0;
+    let bestNewUsedFit = 0;
+    let bestNewBoardLength = DEFAULT_BOARD_LENGTH;
+    let bestDeltaPurchased = DEFAULT_BOARD_LENGTH; // cost of opening a new 8' bin
+    let bestNewSlack = DEFAULT_BOARD_LENGTH - item.length;
+
+    for (let b = 0; b < bins.length; b++) {
+      const bin = bins[b];
+      const fit = bestInsertionInBin(bin, item);
+      if (!fit) {
+        continue;
+      }
+      const deltaPurchased = fit.newBoardLength - bin.boardLength;
+      const newSlack = fit.newBoardLength - fit.newUsedFit;
+
+      if (
+        deltaPurchased < bestDeltaPurchased ||
+        (deltaPurchased === bestDeltaPurchased && newSlack < bestNewSlack - 1e-9)
+      ) {
+        bestBinIdx = b;
+        bestPos = fit.pos;
+        bestNewUsedFit = fit.newUsedFit;
+        bestNewBoardLength = fit.newBoardLength;
+        bestDeltaPurchased = deltaPurchased;
+        bestNewSlack = newSlack;
+      }
+    }
+
+    if (bestBinIdx >= 0) {
+      const target = bins[bestBinIdx];
+      target.items.splice(bestPos, 0, item);
+      target.usedFit = bestNewUsedFit;
+      target.boardLength = bestNewBoardLength;
+    } else {
+      bins.push({
+        items: [item],
+        isOversized: false,
+        usedFit: item.length,
+        boardLength: DEFAULT_BOARD_LENGTH,
+      });
+    }
+  }
+
+  return evaluateSolution(bins);
+}
+
+function isBetterPrimary(
+  linearA: number,
+  countA: number,
+  linearB: number,
+  countB: number,
+): boolean {
+  return linearA < linearB || (linearA === linearB && countA < countB);
+}
+
+/**
+ * Fast 2-opt local search (1-move consolidation + 1-for-1 swap + bounded 2-for-1 swap)
+ * minimizing (totalLinearInches, boardCount), using sum(usedFit^2) to break ties toward
+ * emptying under-utilized boards.
+ */
+function improveWithTwoOpt(initial: PackSolution): PackSolution {
+  const bins = cloneBins(initial.bins);
+  if (bins.length <= 1) {
+    return evaluateSolution(bins);
+  }
+
+  let totalLinear = initial.totalLinearInches;
+  let sqScore = sumSquaredUsed(bins);
+
+  for (let pass = 0; pass < TWO_OPT_MAX_PASSES; pass++) {
+    let improved = false;
+
+    // 1. Single-item relocation / consolidation
+    relocateLoop: for (let i = 0; i < bins.length; i++) {
+      const src = bins[i];
+      for (let a = 0; a < src.items.length; a++) {
+        const item = src.items[a];
+        const srcRemaining = src.items.slice(0, a).concat(src.items.slice(a + 1));
+        const newSrcBin = srcRemaining.length > 0 ? makeBinFromItems(srcRemaining) : null;
+        if (srcRemaining.length > 0 && !newSrcBin) {
+          continue;
+        }
+        const srcOldLen = src.boardLength;
+        const srcNewLen = newSrcBin ? newSrcBin.boardLength : 0;
+        const srcNewUsed = newSrcBin ? newSrcBin.usedFit : 0;
+        const countDelta = newSrcBin ? 0 : -1;
+
+        for (let j = 0; j < bins.length; j++) {
+          if (i === j) continue;
+          const dst = bins[j];
+          // Two oversized items cannot share a <= 192" board
+          if (item.isOversized && dst.isOversized) continue;
+
+          const fit = bestInsertionInBin(dst, item);
+          if (!fit) continue;
+
+          const newTotalLinear =
+            totalLinear - srcOldLen - dst.boardLength + srcNewLen + fit.newBoardLength;
+          const newCount = bins.length + countDelta;
+
+          const primaryBetter = isBetterPrimary(newTotalLinear, newCount, totalLinear, bins.length);
+          const primaryEqual = newTotalLinear === totalLinear && newCount === bins.length;
+          const newSqScore =
+            sqScore -
+            src.usedFit * src.usedFit -
+            dst.usedFit * dst.usedFit +
+            srcNewUsed * srcNewUsed +
+            fit.newUsedFit * fit.newUsedFit;
+
+          if (primaryBetter || (primaryEqual && newSqScore > sqScore + 1e-6)) {
+            dst.items.splice(fit.pos, 0, item);
+            dst.isOversized = dst.isOversized || item.isOversized;
+            dst.usedFit = fit.newUsedFit;
+            dst.boardLength = fit.newBoardLength;
+
+            if (newSrcBin) {
+              bins[i] = newSrcBin;
+            } else {
+              bins.splice(i, 1);
+            }
+            totalLinear = newTotalLinear;
+            sqScore = newSqScore;
+            improved = true;
+            break relocateLoop;
+          }
+        }
+      }
+    }
+
+    if (improved) {
+      continue;
+    }
+
+    // 2. 1-for-1 item swap between two bins
+    swapLoop: for (let i = 0; i < bins.length; i++) {
+      for (let j = i + 1; j < bins.length; j++) {
+        const binA = bins[i];
+        const binB = bins[j];
+
+        for (let a = 0; a < binA.items.length; a++) {
+          for (let b = 0; b < binB.items.length; b++) {
+            const itemA = binA.items[a];
+            const itemB = binB.items[b];
+            if (itemA.signature === itemB.signature) continue;
+
+            const baseA = binA.items.slice(0, a).concat(binA.items.slice(a + 1));
+            const baseB = binB.items.slice(0, b).concat(binB.items.slice(b + 1));
+
+            const tempA: BinState = {
+              items: baseA,
+              isOversized: baseA.some((x) => x.isOversized),
+              usedFit: computeSequenceUsedFit(baseA),
+              boardLength: 0,
+            };
+            const tempB: BinState = {
+              items: baseB,
+              isOversized: baseB.some((x) => x.isOversized),
+              usedFit: computeSequenceUsedFit(baseB),
+              boardLength: 0,
+            };
+
+            const fitA = bestInsertionInBin(tempA, itemB);
+            if (!fitA) continue;
+            const fitB = bestInsertionInBin(tempB, itemA);
+            if (!fitB) continue;
+
+            const newTotalLinear =
+              totalLinear - binA.boardLength - binB.boardLength + fitA.newBoardLength + fitB.newBoardLength;
+            const newSqScore =
+              sqScore -
+              binA.usedFit * binA.usedFit -
+              binB.usedFit * binB.usedFit +
+              fitA.newUsedFit * fitA.newUsedFit +
+              fitB.newUsedFit * fitB.newUsedFit;
+
+            if (
+              newTotalLinear < totalLinear ||
+              (newTotalLinear === totalLinear && newSqScore > sqScore + 1e-6)
+            ) {
+              tempA.items.splice(fitA.pos, 0, itemB);
+              tempA.isOversized = tempA.isOversized || itemB.isOversized;
+              tempA.usedFit = fitA.newUsedFit;
+              tempA.boardLength = fitA.newBoardLength;
+
+              tempB.items.splice(fitB.pos, 0, itemA);
+              tempB.isOversized = tempB.isOversized || itemA.isOversized;
+              tempB.usedFit = fitB.newUsedFit;
+              tempB.boardLength = fitB.newBoardLength;
+
+              bins[i] = tempA;
+              bins[j] = tempB;
+              totalLinear = newTotalLinear;
+              sqScore = newSqScore;
+              improved = true;
+              break swapLoop;
+            }
+          }
+        }
+      }
+    }
+
+    if (improved) {
+      continue;
+    }
+
+    // 3. Bounded 2-for-1 swap for moderate sizes to escape local minima
+    if (bins.length <= 24) {
+      twoForOneLoop: for (let i = 0; i < bins.length; i++) {
+        const binA = bins[i];
+        if (binA.items.length < 2) continue;
+
+        for (let j = 0; j < bins.length; j++) {
+          if (i === j) continue;
+          const binB = bins[j];
+
+          for (let a1 = 0; a1 < binA.items.length; a1++) {
+            for (let a2 = a1 + 1; a2 < binA.items.length; a2++) {
+              const itemA1 = binA.items[a1];
+              const itemA2 = binA.items[a2];
+              const baseA = binA.items.filter((_, idx) => idx !== a1 && idx !== a2);
+
+              for (let b = 0; b < binB.items.length; b++) {
+                const itemB = binB.items[b];
+                const baseB = binB.items.filter((_, idx) => idx !== b);
+
+                const nextAItems = baseA.concat([itemB]);
+                const nextBItems = baseB.concat([itemA1, itemA2]);
+                const nextA = makeBinFromItems(nextAItems);
+                if (!nextA) continue;
+                const nextB = makeBinFromItems(nextBItems);
+                if (!nextB) continue;
+
+                const newTotalLinear =
+                  totalLinear - binA.boardLength - binB.boardLength + nextA.boardLength + nextB.boardLength;
+                const newSqScore =
+                  sqScore -
+                  binA.usedFit * binA.usedFit -
+                  binB.usedFit * binB.usedFit +
+                  nextA.usedFit * nextA.usedFit +
+                  nextB.usedFit * nextB.usedFit;
+
+                if (
+                  newTotalLinear < totalLinear ||
+                  (newTotalLinear === totalLinear && newSqScore > sqScore + 1e-6)
+                ) {
+                  bins[i] = nextA;
+                  bins[j] = nextB;
+                  totalLinear = newTotalLinear;
+                  sqScore = newSqScore;
+                  improved = true;
+                  break twoForOneLoop;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (!improved) {
+      break;
+    }
+  }
+
+  return evaluateSolution(bins);
+}
+
+/**
+ * Pruned Branch-and-Bound for small groups (n <= 14) minimizing (totalLinearInches, boardCount)
+ * with symmetry breaking and a hard 50,000-node / 10 ms budget.
+ * Initialized with the BFD + 2-opt incumbent so cutoff always yields a strong fallback.
+ */
+function solveBranchAndBound(items: SolverItem[], baseKerf: number): PackSolution {
+  const incumbent = improveWithTwoOpt(solveBfd(items));
+  const n = items.length;
+  if (n <= 1) {
+    return incumbent;
+  }
+
+  // Precompute suffix sums of remaining item lengths
+  const suffixLength = new Float64Array(n + 1);
+  for (let i = n - 1; i >= 0; i--) {
+    suffixLength[i] = suffixLength[i + 1] + items[i].length;
+  }
+
+  let bestSolution = incumbent;
+  let bestLinear = incumbent.totalLinearInches;
+  let bestBoards = incumbent.boardCount;
+
+  // Check if all items share identical left/right kerfs (common case: fast O(1) append & symmetry check)
+  let uniformKerf = true;
+  const refKx = items[0].leftKx;
+  for (let i = 0; i < n; i++) {
+    if (
+      Math.abs(items[i].leftKx - refKx) > 1e-9 ||
+      Math.abs(items[i].rightKx - refKx) > 1e-9
+    ) {
+      uniformKerf = false;
+      break;
+    }
+  }
+
+  // All oversized items (> 96") are at the front and must occupy distinct bins
+  const openBins: BinState[] = [];
+  let startIdx = 0;
+  let initialLinear = 0;
+  while (startIdx < n && items[startIdx].isOversized) {
+    const item = items[startIdx];
+    const len = selectBoardLength(item.length, true)!;
+    openBins.push({
+      items: [item],
+      isOversized: true,
+      usedFit: item.length,
+      boardLength: len,
+    });
+    initialLinear += len;
+    startIdx++;
+  }
+
+  if (startIdx >= n) {
+    return bestSolution;
+  }
+
+  const lastBinChoice = new Int32Array(n).fill(-1);
+  let nodes = 0;
+  let aborted = false;
+  const startTime = performance.now();
+
+  function computeLowerBound(
+    idx: number,
+    currentLinear: number,
+  ): { lbLinear: number; lbBoards: number } {
+    const remainingCount = n - idx;
+    if (remainingCount === 0) {
+      return { lbLinear: currentLinear, lbBoards: openBins.length };
+    }
+
+    const remLen = suffixLength[idx];
+    let currentPaidFree = 0;
+    let oversizedGrowthCap = 0;
+
+    for (let b = 0; b < openBins.length; b++) {
+      const bin = openBins[b];
+      const free = bin.boardLength + FIT_EPSILON - bin.usedFit;
+      if (free > 0) {
+        currentPaidFree += free;
+      }
+      if (bin.isOversized) {
+        oversizedGrowthCap += MAX_STANDARD_BOARD_LENGTH - bin.boardLength;
+      }
+    }
+
+    // No oversized bin can grow further: every extra inch comes from new 8' (96") bins
+    if (oversizedGrowthCap === 0) {
+      let extraBins = 0;
+      while (true) {
+        // With `extraBins` new bins, at most `extraBins` remaining items start empty bins (0 kerf);
+        // the other `remainingCount - extraBins` items must pay at least `baseKerf`.
+        const minKerfJoints = Math.max(0, remainingCount - extraBins);
+        const minNeeded = remLen + minKerfJoints * baseKerf;
+        const capAvailable =
+          currentPaidFree + extraBins * (DEFAULT_BOARD_LENGTH + FIT_EPSILON);
+        if (minNeeded <= capAvailable + FIT_EPSILON) {
+          break;
+        }
+        extraBins++;
+        if (extraBins > remainingCount) {
+          break;
+        }
+      }
+      return {
+        lbLinear: currentLinear + extraBins * DEFAULT_BOARD_LENGTH,
+        lbBoards: openBins.length + extraBins,
+      };
+    }
+
+    // Oversized bins can still step up in 24" increments up to 192"
+    const overflow = remLen - currentPaidFree;
+    if (overflow <= FIT_EPSILON) {
+      return { lbLinear: currentLinear, lbBoards: openBins.length };
+    }
+
+    const minExtraBoards =
+      overflow <= oversizedGrowthCap + FIT_EPSILON
+        ? 0
+        : Math.ceil((overflow - oversizedGrowthCap - FIT_EPSILON) / DEFAULT_BOARD_LENGTH);
+    const remAfterNewBins = Math.max(0, overflow - minExtraBoards * DEFAULT_BOARD_LENGTH);
+    const step24 =
+      remAfterNewBins <= FIT_EPSILON
+        ? 0
+        : Math.ceil((remAfterNewBins - FIT_EPSILON) / 24) * 24;
+
+    return {
+      lbLinear: currentLinear + minExtraBoards * DEFAULT_BOARD_LENGTH + step24,
+      lbBoards: openBins.length + minExtraBoards,
+    };
+  }
+
+  function dfs(idx: number, currentLinear: number): void {
+    if (aborted) return;
+
+    nodes++;
+    if (nodes >= BNB_MAX_NODES) {
+      aborted = true;
+      return;
+    }
+    if ((nodes & 255) === 0 && performance.now() - startTime >= BNB_MAX_MS) {
+      aborted = true;
+      return;
+    }
+
+    if (idx === n) {
+      if (isBetterPrimary(currentLinear, openBins.length, bestLinear, bestBoards)) {
+        bestLinear = currentLinear;
+        bestBoards = openBins.length;
+        bestSolution = {
+          bins: cloneBins(openBins),
+          totalLinearInches: currentLinear,
+          boardCount: openBins.length,
+        };
+      }
+      return;
+    }
+
+    const lb = computeLowerBound(idx, currentLinear);
+    if (
+      lb.lbLinear > bestLinear ||
+      (lb.lbLinear === bestLinear && lb.lbBoards >= bestBoards)
+    ) {
+      return;
+    }
+
+    const item = items[idx];
+
+    // Identical-item symmetry breaking: if item matches previous item, enforce non-decreasing bin index
+    const minBinIndex =
+      idx > startIdx && item.signature === items[idx - 1].signature ? lastBinChoice[idx - 1] : 0;
+
+    // Collect feasible existing-bin placements (skipping isomorphic bin states)
+    const candidates: Array<{
+      binIdx: number;
+      pos: number;
+      newUsedFit: number;
+      newBoardLength: number;
+      deltaLinear: number;
+      newSlack: number;
+    }> = [];
+
+    for (let b = minBinIndex; b < openBins.length; b++) {
+      const bin = openBins[b];
+
+      // Bin-state symmetry breaking: skip if an earlier eligible bin has identical state
+      let duplicateState = false;
+      for (let prev = minBinIndex; prev < b; prev++) {
+        const prevBin = openBins[prev];
+        if (
+          prevBin.isOversized !== bin.isOversized ||
+          Math.abs(prevBin.usedFit - bin.usedFit) >= 1e-6
+        ) {
+          continue;
+        }
+        if (uniformKerf) {
+          duplicateState = true;
+          break;
+        }
+        if (prevBin.items.length === bin.items.length) {
+          let sameKerfs = true;
+          for (let k = 0; k < bin.items.length; k++) {
+            if (
+              Math.abs(prevBin.items[k].leftKx - bin.items[k].leftKx) >= 1e-6 ||
+              Math.abs(prevBin.items[k].rightKx - bin.items[k].rightKx) >= 1e-6
+            ) {
+              sameKerfs = false;
+              break;
+            }
+          }
+          if (sameKerfs) {
+            duplicateState = true;
+            break;
+          }
+        }
+      }
+      if (duplicateState) continue;
+
+      let fit: { pos: number; newUsedFit: number; newBoardLength: number } | null;
+      if (uniformKerf) {
+        const newUsedFit =
+          bin.items.length === 0 ? item.length : bin.usedFit + refKx + item.length;
+        const newBoardLength = selectBoardLength(newUsedFit, bin.isOversized);
+        fit =
+          newBoardLength === null
+            ? null
+            : { pos: bin.items.length, newUsedFit, newBoardLength };
+      } else {
+        fit = bestInsertionInBin(bin, item);
+      }
+      if (!fit) continue;
+
+      const deltaLinear = fit.newBoardLength - bin.boardLength;
+      if (currentLinear + deltaLinear > bestLinear) continue;
+
+      candidates.push({
+        binIdx: b,
+        pos: fit.pos,
+        newUsedFit: fit.newUsedFit,
+        newBoardLength: fit.newBoardLength,
+        deltaLinear,
+        newSlack: fit.newBoardLength - fit.newUsedFit,
+      });
+    }
+
+    // Branch ordering: smallest incremental cost first, then tightest slack
+    candidates.sort((a, b) => a.deltaLinear - b.deltaLinear || a.newSlack - b.newSlack);
+
+    for (let c = 0; c < candidates.length; c++) {
+      const cand = candidates[c];
+      const bin = openBins[cand.binIdx];
+      const oldUsedFit = bin.usedFit;
+      const oldBoardLength = bin.boardLength;
+
+      bin.items.splice(cand.pos, 0, item);
+      bin.usedFit = cand.newUsedFit;
+      bin.boardLength = cand.newBoardLength;
+      lastBinChoice[idx] = cand.binIdx;
+
+      dfs(idx + 1, currentLinear + cand.deltaLinear);
+
+      bin.items.splice(cand.pos, 1);
+      bin.usedFit = oldUsedFit;
+      bin.boardLength = oldBoardLength;
+      if (aborted) return;
+    }
+
+    // Try opening a new 8' bin
+    const newBinLinear = currentLinear + DEFAULT_BOARD_LENGTH;
+    const newBinCount = openBins.length + 1;
+    if (
+      newBinLinear < bestLinear ||
+      (newBinLinear === bestLinear && newBinCount < bestBoards)
+    ) {
+      const newBinIdx = openBins.length;
+      openBins.push({
+        items: [item],
+        isOversized: false,
+        usedFit: item.length,
+        boardLength: DEFAULT_BOARD_LENGTH,
+      });
+      lastBinChoice[idx] = newBinIdx;
+
+      dfs(idx + 1, newBinLinear);
+
+      openBins.pop();
+    }
+  }
+
+  dfs(startIdx, initialLinear);
+  return bestSolution;
+}
+
+function buildBoardCutPlan(
+  boardIndex: number,
+  group: DemandGroup,
+  items: DemandItem[],
+  boardLength: number,
+  isCustomLength: boolean,
+): BoardCutPlan {
+  const segments: BoardCutSegment[] = [];
+  let cursor = 0;
+  let partLengthSum = 0;
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const start = round5(cursor);
+    const end = round5(cursor + item.cutLength);
+    partLengthSum += item.cutLength;
+
+    let kerfAfter = 0;
+    if (i < items.length - 1) {
+      kerfAfter = Math.max(item.rightKx, items[i + 1].leftKx);
+    } else {
+      const rawRemaining = boardLength - (cursor + item.cutLength);
+      if (rawRemaining > FIT_EPSILON) {
+        kerfAfter = Math.min(item.rightKx, rawRemaining);
+      } else {
+        kerfAfter = 0;
+      }
+    }
+
+    segments.push({
+      partId: item.partId,
+      instanceId: item.instanceId,
+      start,
+      end,
+      cutLength: item.cutLength,
+      kerfAfter: round5(kerfAfter),
+      leftEnd: item.leftEnd,
+      rightEnd: item.rightEnd,
+    });
+
+    cursor += item.cutLength + kerfAfter;
+  }
+
+  const usedLength = Math.min(boardLength, round5(cursor));
+  const offcutLength = Math.max(0, round5(boardLength - usedLength));
+  const yieldPercent =
+    boardLength > 0 ? Math.min(100, Math.max(0, (partLengthSum / boardLength) * 100)) : 0;
+
+  return {
+    boardIndex,
+    groupKey: group.groupKey,
+    stockProfile: group.stockProfile,
+    ...(group.rippedWidth !== undefined ? { rippedWidth: group.rippedWidth } : {}),
+    headerLabel: group.headerLabel,
+    boardLength,
+    isCustomLength,
+    segments,
+    usedLength,
+    offcutLength,
+    yieldPercent,
+  };
+}
+
+function hasRipCutFace(part: ConvexPart): boolean {
+  return part.faces.some(
+    (f) =>
+      f.origin === 'cut' &&
+      (f.cutMeta?.kind === 'rip' ||
+        (!f.cutMeta && Math.abs(f.normal.x) < 0.1 && Math.abs(f.normal.z) > 0.1)),
+  );
+}
+
+/**
+ * Main entry point: generates a strictly 1D kerf-aware cut list, shopping BOM,
+ * and parts schedule from all instantiated Assembly parts.
+ */
+export function optimizeCutList(
+  parts: Map<string, ConvexPart>,
+  instances: PartInstance[],
+  kerf: number,
+): CutListResult {
+  const safeKerf = Number.isFinite(kerf) && kerf >= 0 ? kerf : 0.125;
+  const warnings: string[] = [];
+  const warningSet = new Set<string>();
+
+  const addWarning = (msg: string) => {
+    if (!warningSet.has(msg)) {
+      warningSet.add(msg);
+      warnings.push(msg);
+    }
+  };
+
+  if (instances.length === 0) {
+    return {
+      kerf: safeKerf,
+      boards: [],
+      bom: [],
+      schedule: [],
+      totalPartLength: 0,
+      totalBoardLength: 0,
+      overallYieldPercent: 0,
+      warnings,
+    };
+  }
+
+  const groupsMap = new Map<string, DemandGroup>();
+  const scheduleMap = new Map<string, PartsScheduleRow>();
+  const endCutsCache = new Map<string, { leftEnd: EndCutSpec; rightEnd: EndCutSpec }>();
+
+  for (let i = 0; i < instances.length; i++) {
+    const inst = instances[i];
+    const part = parts.get(inst.partId);
+    if (!part) {
+      addWarning(`Skipped missing part "${inst.partId}" not found in Cut Editor.`);
+      continue;
+    }
+    if (part.discarded) {
+      continue;
+    }
+
+    const cutLength = round5(part.dimensions.length);
+    if (!Number.isFinite(cutLength) || cutLength <= FIT_EPSILON) {
+      addWarning(`Skipped part "${part.id}" with non-positive length.`);
+      continue;
+    }
+
+    let endCuts = endCutsCache.get(part.id);
+    if (!endCuts) {
+      endCuts = extractEndCuts(part);
+      endCutsCache.set(part.id, endCuts);
+    }
+
+    const isRipped =
+      hasRipCutFace(part) && part.stockProfile.width - part.dimensions.width > RIP_TOLERANCE;
+    const rippedWidth = isRipped
+      ? Math.round(part.dimensions.width * RIP_BUCKET_SCALE) / RIP_BUCKET_SCALE
+      : undefined;
+    const rippedNote =
+      rippedWidth !== undefined ? `rip to ${formatInchesFraction(rippedWidth)}` : undefined;
+    const groupKey =
+      rippedWidth !== undefined
+        ? `${part.stockProfile.label}@${rippedWidth}`
+        : part.stockProfile.label;
+    const headerLabel =
+      rippedNote !== undefined
+        ? `${part.stockProfile.label} (${rippedNote})`
+        : part.stockProfile.label;
+
+    let group = groupsMap.get(groupKey);
+    if (!group) {
+      group = {
+        groupKey,
+        stockProfile: part.stockProfile,
+        rippedWidth,
+        rippedNote,
+        headerLabel,
+        items: [],
+      };
+      groupsMap.set(groupKey, group);
+    }
+
+    const leftKx = computeProjectedKerf(safeKerf, endCuts.leftEnd);
+    const rightKx = computeProjectedKerf(safeKerf, endCuts.rightEnd);
+
+    group.items.push({
+      partId: part.id,
+      instanceId: inst.id,
+      cutLength,
+      leftEnd: endCuts.leftEnd,
+      rightEnd: endCuts.rightEnd,
+      leftKx,
+      rightKx,
+    });
+
+    const existingRow = scheduleMap.get(part.id);
+    if (existingRow) {
+      existingRow.quantity += 1;
+    } else {
+      scheduleMap.set(part.id, {
+        partId: part.id,
+        quantity: 1,
+        stockLabel: part.stockProfile.label,
+        ...(rippedWidth !== undefined ? { rippedWidth } : {}),
+        cutLength,
+        leftEnd: endCuts.leftEnd,
+        rightEnd: endCuts.rightEnd,
+        endCutsLabel: formatEndCutsSummary(endCuts.leftEnd, endCuts.rightEnd),
+      });
+    }
+  }
+
+  // Sort groups deterministically: stockLabel asc, unripped before ripped, wider rips first
+  const sortedGroups = Array.from(groupsMap.values()).sort((a, b) => {
+    const labelCmp = a.stockProfile.label.localeCompare(b.stockProfile.label);
+    if (labelCmp !== 0) return labelCmp;
+    if (a.rippedWidth === undefined && b.rippedWidth !== undefined) return -1;
+    if (a.rippedWidth !== undefined && b.rippedWidth === undefined) return 1;
+    if (a.rippedWidth !== undefined && b.rippedWidth !== undefined) {
+      return b.rippedWidth - a.rippedWidth;
+    }
+    return 0;
+  });
+
+  const boards: BoardCutPlan[] = [];
+  let nextBoardIndex = 1;
+
+  for (let g = 0; g < sortedGroups.length; g++) {
+    const group = sortedGroups[g];
+    const standardItems: SolverItem[] = [];
+    const customItems: DemandItem[] = [];
+
+    for (let i = 0; i < group.items.length; i++) {
+      const d = group.items[i];
+      if (d.cutLength > MAX_STANDARD_BOARD_LENGTH + FIT_EPSILON) {
+        customItems.push(d);
+      } else {
+        const isOversized = d.cutLength > DEFAULT_BOARD_LENGTH + FIT_EPSILON;
+        standardItems.push({
+          demand: d,
+          length: d.cutLength,
+          leftKx: d.leftKx,
+          rightKx: d.rightKx,
+          isOversized,
+          signature: `${d.cutLength.toFixed(5)}|${d.leftKx.toFixed(5)}|${d.rightKx.toFixed(5)}|${isOversized ? 1 : 0}`,
+        });
+      }
+    }
+
+    // Sort descending by length, then max kerf descending, then partId
+    standardItems.sort((a, b) => {
+      if (b.length !== a.length) return b.length - a.length;
+      const maxKerfDiff = Math.max(b.leftKx, b.rightKx) - Math.max(a.leftKx, a.rightKx);
+      if (Math.abs(maxKerfDiff) > 1e-9) return maxKerfDiff;
+      return a.demand.partId.localeCompare(b.demand.partId);
+    });
+
+    if (standardItems.length > 0) {
+      const solution =
+        standardItems.length <= BNB_MAX_ITEMS
+          ? solveBranchAndBound(standardItems, safeKerf)
+          : improveWithTwoOpt(solveBfd(standardItems));
+
+      // Order boards within the group: longer boards first, then higher used length
+      const orderedBins = solution.bins
+        .slice()
+        .sort((a, b) => b.boardLength - a.boardLength || b.usedFit - a.usedFit);
+
+      for (let b = 0; b < orderedBins.length; b++) {
+        const bin = orderedBins[b];
+        boards.push(
+          buildBoardCutPlan(
+            nextBoardIndex++,
+            group,
+            bin.items.map((x) => x.demand),
+            bin.boardLength,
+            false,
+          ),
+        );
+      }
+    }
+
+    // Handle parts exceeding 192" (16') with custom-length boards & warning banner
+    customItems.sort((a, b) => b.cutLength - a.cutLength);
+    for (let i = 0; i < customItems.length; i++) {
+      const item = customItems[i];
+      const customLen = Math.ceil(item.cutLength - FIT_EPSILON);
+      addWarning(
+        `Part "${item.partId}" (${formatInchesFraction(item.cutLength)}) exceeds 16' (192") standard lumber; using custom ${formatBoardLengthLabel(customLen)} board.`,
+      );
+      boards.push(
+        buildBoardCutPlan(nextBoardIndex++, group, [item], customLen, true),
+      );
+    }
+  }
+
+  // Aggregate BOM entries
+  const bomMap = new Map<string, BomEntry>();
+  for (let i = 0; i < boards.length; i++) {
+    const board = boards[i];
+    const key = `${board.groupKey}|${board.boardLength}|${board.isCustomLength ? 1 : 0}`;
+    const existing = bomMap.get(key);
+    if (existing) {
+      existing.quantity += 1;
+    } else {
+      const group = groupsMap.get(board.groupKey);
+      bomMap.set(key, {
+        stockLabel: board.stockProfile.label,
+        boardLength: board.boardLength,
+        boardLengthLabel: formatBoardLengthLabel(board.boardLength),
+        quantity: 1,
+        ...(group?.rippedNote ? { rippedNote: group.rippedNote } : {}),
+        ...(board.isCustomLength ? { isCustomLength: true } : {}),
+      });
+    }
+  }
+
+  const bom = Array.from(bomMap.values()).sort((a, b) => {
+    const stockCmp = a.stockLabel.localeCompare(b.stockLabel);
+    if (stockCmp !== 0) return stockCmp;
+    if (!a.rippedNote && b.rippedNote) return -1;
+    if (a.rippedNote && !b.rippedNote) return 1;
+    if (a.rippedNote && b.rippedNote) {
+      const ripCmp = a.rippedNote.localeCompare(b.rippedNote);
+      if (ripCmp !== 0) return ripCmp;
+    }
+    return a.boardLength - b.boardLength;
+  });
+
+  // Sort parts schedule deterministically
+  const schedule = Array.from(scheduleMap.values()).sort((a, b) => {
+    const stockCmp = a.stockLabel.localeCompare(b.stockLabel);
+    if (stockCmp !== 0) return stockCmp;
+    if (b.cutLength !== a.cutLength) return b.cutLength - a.cutLength;
+    return a.partId.localeCompare(b.partId);
+  });
+
+  // Overall totals & yield
+  let totalPartLength = 0;
+  let totalBoardLength = 0;
+  for (let i = 0; i < boards.length; i++) {
+    const board = boards[i];
+    totalBoardLength += board.boardLength;
+    for (let s = 0; s < board.segments.length; s++) {
+      totalPartLength += board.segments[s].cutLength;
+    }
+  }
+  totalPartLength = round5(totalPartLength);
+  const overallYieldPercent =
+    totalBoardLength > 0
+      ? Math.min(100, Math.max(0, (totalPartLength / totalBoardLength) * 100))
+      : 0;
+
+  return {
+    kerf: safeKerf,
+    boards,
+    bom,
+    schedule,
+    totalPartLength,
+    totalBoardLength,
+    overallYieldPercent,
+    warnings,
+  };
+}

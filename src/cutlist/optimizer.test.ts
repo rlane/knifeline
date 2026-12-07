@@ -1,0 +1,690 @@
+import { describe, expect, it } from 'vitest';
+import type { ConvexPart, CutListResult, Face, PartInstance, StockProfile, Vec3 } from '../types';
+import {
+  FIT_EPSILON,
+  computeProjectedKerf,
+  extractEndCuts,
+  formatBoardLengthLabel,
+  formatEndCutLabel,
+  formatInchesFraction,
+  optimizeCutList,
+} from './optimizer';
+
+const STOCK_2X4: StockProfile = {
+  label: '2x4',
+  thickness: 1.5,
+  width: 3.5,
+  isNominal: true,
+};
+
+const STOCK_1X6: StockProfile = {
+  label: '1x6',
+  thickness: 0.75,
+  width: 5.5,
+  isNominal: true,
+};
+
+function cutNormal(miterDeg: number, bevelDeg: number, side: 'left' | 'right'): Vec3 {
+  const a = (miterDeg * Math.PI) / 180;
+  const b = (bevelDeg * Math.PI) / 180;
+  const sign = side === 'right' ? 1 : -1;
+  return {
+    x: sign * Math.cos(a) * Math.cos(b),
+    y: sign * Math.sin(b),
+    z: sign * -Math.sin(a) * Math.cos(b),
+  };
+}
+
+function makeFace(
+  id: string,
+  normal: Vec3,
+  origin: 'stock' | 'cut',
+  miterDeg = 0,
+  bevelDeg = 0,
+  kind: 'crosscut' | 'rip' | 'trim' = 'crosscut',
+): Face {
+  return {
+    id,
+    normal,
+    vertices: [
+      { x: 0, y: 0, z: 0 },
+      { x: 1, y: 0, z: 0 },
+      { x: 0, y: 1, z: 0 },
+    ],
+    centroid: { x: 0, y: 0, z: 0 },
+    origin,
+    ...(origin === 'cut'
+      ? {
+          cutMeta: {
+            lineNumber: 1,
+            kind,
+            miterDeg,
+            bevelDeg,
+          },
+        }
+      : {}),
+  };
+}
+
+interface MakePartOptions {
+  id: string;
+  length: number;
+  stock?: StockProfile;
+  width?: number;
+  thickness?: number;
+  left?: { miterDeg?: number; bevelDeg?: number; origin?: 'stock' | 'cut' };
+  right?: { miterDeg?: number; bevelDeg?: number; origin?: 'stock' | 'cut' };
+  discarded?: boolean;
+}
+
+function makePart(opts: MakePartOptions): ConvexPart {
+  const stock = opts.stock ?? STOCK_2X4;
+  const width = opts.width ?? stock.width;
+  const thickness = opts.thickness ?? stock.thickness;
+  const leftOrigin = opts.left?.origin ?? (opts.left?.miterDeg || opts.left?.bevelDeg ? 'cut' : 'stock');
+  const rightOrigin =
+    opts.right?.origin ?? (opts.right?.miterDeg || opts.right?.bevelDeg ? 'cut' : 'stock');
+
+  const leftMiter = opts.left?.miterDeg ?? 0;
+  const leftBevel = opts.left?.bevelDeg ?? 0;
+  const rightMiter = opts.right?.miterDeg ?? 0;
+  const rightBevel = opts.right?.bevelDeg ?? 0;
+
+  const faces: Face[] = [
+    makeFace('top', { x: 0, y: 1, z: 0 }, 'stock'),
+    makeFace('bottom', { x: 0, y: -1, z: 0 }, 'stock'),
+    makeFace('front', { x: 0, y: 0, z: 1 }, width < stock.width ? 'cut' : 'stock', 0, 0, 'rip'),
+    makeFace('back', { x: 0, y: 0, z: -1 }, 'stock'),
+    makeFace('left', cutNormal(leftMiter, leftBevel, 'left'), leftOrigin, leftMiter, leftBevel),
+    makeFace('right', cutNormal(rightMiter, rightBevel, 'right'), rightOrigin, rightMiter, rightBevel),
+  ];
+
+  return {
+    id: opts.id,
+    stockProfile: stock,
+    faces,
+    dimensions: {
+      length: opts.length,
+      thickness,
+      width,
+    },
+    previewTransform: {
+      stockCenter: { x: opts.length / 2, y: thickness / 2, z: width / 2 },
+      explodeOffset: { x: 0, y: 0, z: 0 },
+    },
+    discarded: opts.discarded,
+  };
+}
+
+function makeInstances(partId: string, count: number, startIdx = 1): PartInstance[] {
+  const result: PartInstance[] = [];
+  for (let i = 0; i < count; i++) {
+    result.push({
+      id: `${partId}-inst-${startIdx + i}`,
+      label: `${partId} #${startIdx + i}`,
+      partId,
+      position: [0, 0, 0],
+      quaternion: [0, 0, 0, 1],
+    });
+  }
+  return result;
+}
+
+function assertPackingInvariants(
+  result: CutListResult,
+  expectedInstanceIds: string[],
+  kerf: number,
+): void {
+  const seenInstanceIds: string[] = [];
+
+  for (let b = 0; b < result.boards.length; b++) {
+    const board = result.boards[b];
+    expect(board.boardIndex).toBe(b + 1);
+    expect(board.segments.length).toBeGreaterThan(0);
+    expect(board.usedLength).toBeGreaterThan(0);
+    expect(board.usedLength).toBeLessThanOrEqual(board.boardLength + FIT_EPSILON);
+    expect(board.offcutLength).toBeGreaterThanOrEqual(0);
+    expect(board.usedLength + board.offcutLength).toBeCloseTo(board.boardLength, 3);
+    expect(board.yieldPercent).toBeGreaterThan(0);
+    expect(board.yieldPercent).toBeLessThanOrEqual(100);
+
+    for (let i = 0; i < board.segments.length; i++) {
+      const seg = board.segments[i];
+      if (seg.instanceId) {
+        seenInstanceIds.push(seg.instanceId);
+      }
+      expect(seg.end - seg.start).toBeCloseTo(seg.cutLength, 4);
+      expect(seg.end).toBeLessThanOrEqual(board.boardLength + FIT_EPSILON);
+
+      if (i === 0) {
+        expect(seg.start).toBe(0);
+      } else {
+        const prev = board.segments[i - 1];
+        const expectedKerf = Math.max(
+          computeProjectedKerf(kerf, prev.rightEnd),
+          computeProjectedKerf(kerf, seg.leftEnd),
+        );
+        expect(prev.kerfAfter).toBeCloseTo(expectedKerf, 4);
+        expect(seg.start).toBeCloseTo(prev.end + prev.kerfAfter, 4);
+        expect(seg.start).toBeGreaterThanOrEqual(prev.end - 1e-5);
+      }
+    }
+  }
+
+  expect(seenInstanceIds.sort()).toEqual(expectedInstanceIds.slice().sort());
+}
+
+describe('cutlist formatting & kerf helpers', () => {
+  it('formats fractional inches and board lengths cleanly', () => {
+    expect(formatInchesFraction(1.5)).toBe('1 1/2"');
+    expect(formatInchesFraction(0.125)).toBe('1/8"');
+    expect(formatInchesFraction(3.5)).toBe('3 1/2"');
+    expect(formatInchesFraction(32)).toBe('32"');
+
+    expect(formatBoardLengthLabel(96)).toBe(`8'-0"`);
+    expect(formatBoardLengthLabel(120)).toBe(`10'-0"`);
+    expect(formatBoardLengthLabel(144)).toBe(`12'-0"`);
+    expect(formatBoardLengthLabel(168)).toBe(`14'-0"`);
+    expect(formatBoardLengthLabel(192)).toBe(`16'-0"`);
+    expect(formatBoardLengthLabel(200)).toBe(`16'-8"`);
+  });
+
+  it('computes conservative projected X-kerf k / (cos a * cos b)', () => {
+    expect(computeProjectedKerf(0.125, { miterDeg: 0, bevelDeg: 0 })).toBeCloseTo(0.125, 6);
+    // 45° miter with 1/8" kerf -> 0.125 / cos(45°) = 0.176777" (~0.177")
+    expect(computeProjectedKerf(0.125, { miterDeg: 45, bevelDeg: 0 })).toBeCloseTo(0.176777, 5);
+    // Compound 30° miter + 30° bevel -> 0.125 / (cos 30° * cos 30°) = 0.125 / 0.75 = 0.166667"
+    expect(computeProjectedKerf(0.125, { miterDeg: 30, bevelDeg: 30 })).toBeCloseTo(0.166667, 5);
+    expect(computeProjectedKerf(0, { miterDeg: 45, bevelDeg: 30 })).toBe(0);
+  });
+
+  it('formats shop-readable end-cut notation and prefers cut faces with largest |normal.x|', () => {
+    expect(formatEndCutLabel(0, 0)).toEqual({
+      miterDeg: 0,
+      bevelDeg: 0,
+      isSquare: true,
+      label: 'Square',
+    });
+    expect(formatEndCutLabel(15, 0).label).toBe('15° miter');
+    expect(formatEndCutLabel(0, 30).label).toBe('30° bevel');
+    expect(formatEndCutLabel(15, 10).label).toBe('15° miter / 10° bevel');
+
+    const part = makePart({
+      id: 'compound_leg',
+      length: 32,
+      left: { origin: 'stock' },
+      right: { miterDeg: 15, bevelDeg: 10, origin: 'cut' },
+    });
+    // Add a competing stock face with larger |normal.x| on the right to prove cut face is preferred,
+    // plus a second cut face with smaller |normal.x| to prove largest |normal.x| among cut faces wins.
+    part.faces.push(makeFace('stock-right', { x: 1, y: 0, z: 0 }, 'stock'));
+    part.faces.push(makeFace('shallow-cut-right', cutNormal(60, 0, 'right'), 'cut', 60, 0));
+
+    const { leftEnd, rightEnd } = extractEndCuts(part);
+    expect(leftEnd.isSquare).toBe(true);
+    expect(leftEnd.label).toBe('Square');
+    expect(rightEnd.miterDeg).toBe(15);
+    expect(rightEnd.bevelDeg).toBe(10);
+    expect(rightEnd.label).toBe('15° miter / 10° bevel');
+  });
+
+  it('derives end-cut angles from face normal if origin === cut lacks cutMeta', () => {
+    const part = makePart({ id: 'derived', length: 24 });
+    part.faces = part.faces.filter((f) => f.id !== 'right');
+    part.faces.push({
+      id: 'right-nometa',
+      normal: cutNormal(45, 0, 'right'),
+      vertices: [
+        { x: 0, y: 0, z: 0 },
+        { x: 1, y: 0, z: 0 },
+        { x: 0, y: 1, z: 0 },
+      ],
+      centroid: { x: 0, y: 0, z: 0 },
+      origin: 'cut',
+    });
+
+    const { rightEnd } = extractEndCuts(part);
+    expect(rightEnd.miterDeg).toBeCloseTo(45, 1);
+    expect(rightEnd.bevelDeg).toBeCloseTo(0, 1);
+    expect(rightEnd.label).toBe('45° miter');
+  });
+});
+
+describe('optimizeCutList — core 1D kerf-aware packing', () => {
+  it('handles empty assembly cleanly', () => {
+    const parts = new Map<string, ConvexPart>([
+      ['unused_leg', makePart({ id: 'unused_leg', length: 32 })],
+    ]);
+    const result = optimizeCutList(parts, [], 0.125);
+
+    expect(result.boards).toEqual([]);
+    expect(result.bom).toEqual([]);
+    expect(result.schedule).toEqual([]);
+    expect(result.totalPartLength).toBe(0);
+    expect(result.totalBoardLength).toBe(0);
+    expect(result.overallYieldPercent).toBe(0);
+    expect(result.warnings).toEqual([]);
+  });
+
+  it('ignores uninstantiated parts and warns gracefully on orphaned instances', () => {
+    const parts = new Map<string, ConvexPart>([
+      ['used', makePart({ id: 'used', length: 30 })],
+      ['unused', makePart({ id: 'unused', length: 40 })],
+    ]);
+    const instances: PartInstance[] = [
+      ...makeInstances('used', 2),
+      ...makeInstances('missing_part', 2),
+    ];
+
+    const result = optimizeCutList(parts, instances, 0.125);
+    expect(result.boards).toHaveLength(1);
+    expect(result.schedule).toHaveLength(1);
+    expect(result.schedule[0].partId).toBe('used');
+    expect(result.schedule[0].quantity).toBe(2);
+    expect(result.warnings).toHaveLength(1);
+    expect(result.warnings[0]).toContain('missing_part');
+  });
+
+  it('proves 8-foot Branch-and-Bound optimality on a BFD-suboptimal instance', () => {
+    // Greedy BFD puts [40, 39] on board 1 and [36, 28, 27] on board 2, spilling 20 onto board 3.
+    // Optimal packing uses exactly 2 boards: [40, 28, 27] = 95.25" and [39, 36, 20] = 95.25".
+    const lengths = [40, 39, 36, 28, 27, 20];
+    const parts = new Map<string, ConvexPart>();
+    const instances: PartInstance[] = [];
+    for (const len of lengths) {
+      const id = `p${len}`;
+      parts.set(id, makePart({ id, length: len }));
+      instances.push(...makeInstances(id, 1));
+    }
+
+    const result = optimizeCutList(parts, instances, 0.125);
+
+    expect(result.boards).toHaveLength(2);
+    expect(result.totalBoardLength).toBe(192);
+    expect(result.boards.every((b) => b.boardLength === 96)).toBe(true);
+    assertPackingInvariants(
+      result,
+      instances.map((i) => i.id),
+      0.125,
+    );
+  });
+
+  it('spills 3 x 32" + 2 x 1/8" kerf = 96.25" onto 2 eight-foot boards with exact coordinates', () => {
+    const parts = new Map<string, ConvexPart>([['leg', makePart({ id: 'leg', length: 32 })]]);
+    const instances = makeInstances('leg', 3);
+
+    const result = optimizeCutList(parts, instances, 0.125);
+
+    expect(result.boards).toHaveLength(2);
+    expect(result.totalBoardLength).toBe(192);
+    expect(result.totalPartLength).toBe(96);
+    expect(result.overallYieldPercent).toBeCloseTo(50, 4);
+    expect(result.bom).toEqual([
+      {
+        stockLabel: '2x4',
+        boardLength: 96,
+        boardLengthLabel: `8'-0"`,
+        quantity: 2,
+      },
+    ]);
+
+    // Board 1: two 32" segments + two 0.125" kerfs (inter-piece + trailing) = 64.25" used, 31.75" offcut
+    const b1 = result.boards[0];
+    expect(b1.segments).toHaveLength(2);
+    expect(b1.segments[0].start).toBe(0);
+    expect(b1.segments[0].end).toBe(32);
+    expect(b1.segments[0].kerfAfter).toBe(0.125);
+    expect(b1.segments[1].start).toBe(32.125);
+    expect(b1.segments[1].end).toBe(64.125);
+    expect(b1.segments[1].kerfAfter).toBe(0.125);
+    expect(b1.usedLength).toBe(64.25);
+    expect(b1.offcutLength).toBe(31.75);
+
+    // Board 2: one 32" segment + trailing 0.125" kerf = 32.125" used, 63.875" offcut
+    const b2 = result.boards[1];
+    expect(b2.segments).toHaveLength(1);
+    expect(b2.segments[0].start).toBe(0);
+    expect(b2.segments[0].end).toBe(32);
+    expect(b2.segments[0].kerfAfter).toBe(0.125);
+    expect(b2.usedLength).toBe(32.125);
+    expect(b2.offcutLength).toBe(63.875);
+
+    assertPackingInvariants(
+      result,
+      instances.map((i) => i.id),
+      0.125,
+    );
+  });
+
+  it('enforces 45-degree projected kerf (0.177") when square kerf would have fit', () => {
+    // 2 x 47.92" + 0.125" = 95.965" (fits 1 board if square)
+    // 2 x 47.92" + 0.17678" = 96.01678" (spills to 2 boards at 45° miter!)
+    const squareParts = new Map<string, ConvexPart>([
+      ['sq', makePart({ id: 'sq', length: 47.92 })],
+    ]);
+    const squareRes = optimizeCutList(squareParts, makeInstances('sq', 2), 0.125);
+    expect(squareRes.boards).toHaveLength(1);
+
+    const miterParts = new Map<string, ConvexPart>([
+      [
+        'miter45',
+        makePart({
+          id: 'miter45',
+          length: 47.92,
+          left: { miterDeg: 45, origin: 'cut' },
+          right: { miterDeg: 45, origin: 'cut' },
+        }),
+      ],
+    ]);
+    const miterInstances = makeInstances('miter45', 2);
+    const miterRes = optimizeCutList(miterParts, miterInstances, 0.125);
+
+    expect(miterRes.boards).toHaveLength(2);
+    // Trailing kerf on each 45° cut is 0.17678"
+    expect(miterRes.boards[0].segments[0].kerfAfter).toBeCloseTo(0.17678, 4);
+    assertPackingInvariants(
+      miterRes,
+      miterInstances.map((i) => i.id),
+      0.125,
+    );
+  });
+
+  it('packs [100", 40"] onto a single 12-foot (144") board instead of 10\' + 8\'', () => {
+    const parts = new Map<string, ConvexPart>([
+      ['long_beam', makePart({ id: 'long_beam', length: 100 })],
+      ['short_rail', makePart({ id: 'short_rail', length: 40 })],
+    ]);
+    const instances = [...makeInstances('long_beam', 1), ...makeInstances('short_rail', 1)];
+
+    const result = optimizeCutList(parts, instances, 0.125);
+
+    expect(result.boards).toHaveLength(1);
+    expect(result.boards[0].boardLength).toBe(144);
+    expect(result.boards[0].isCustomLength).toBe(false);
+    expect(result.totalBoardLength).toBe(144);
+    expect(result.bom).toEqual([
+      {
+        stockLabel: '2x4',
+        boardLength: 144,
+        boardLengthLabel: `12'-0"`,
+        quantity: 1,
+      },
+    ]);
+    assertPackingInvariants(
+      result,
+      instances.map((i) => i.id),
+      0.125,
+    );
+  });
+
+  it('minimizes total linear inches across mixed oversized + 8-foot boards', () => {
+    // [100", 90", 30"]:
+    // Optimal: [100", 30"] on 12' (144") + [90"] on 8' (96") = 240" (2 boards)
+    // Worse:   [100", 90"] on 16' (192") + [30"] on 8' (96") = 288" (2 boards)
+    const parts = new Map<string, ConvexPart>([
+      ['p100', makePart({ id: 'p100', length: 100 })],
+      ['p90', makePart({ id: 'p90', length: 90 })],
+      ['p30', makePart({ id: 'p30', length: 30 })],
+    ]);
+    const instances = [
+      ...makeInstances('p100', 1),
+      ...makeInstances('p90', 1),
+      ...makeInstances('p30', 1),
+    ];
+
+    const result = optimizeCutList(parts, instances, 0.125);
+    expect(result.boards).toHaveLength(2);
+    expect(result.totalBoardLength).toBe(240);
+    expect(result.boards.map((b) => b.boardLength).sort((a, b) => a - b)).toEqual([96, 144]);
+    assertPackingInvariants(
+      result,
+      instances.map((i) => i.id),
+      0.125,
+    );
+  });
+
+  it('handles > 192" parts with Math.ceil(cutLength) custom-length board and warning', () => {
+    const parts = new Map<string, ConvexPart>([
+      ['ridge_beam', makePart({ id: 'ridge_beam', length: 200.5 })],
+    ]);
+    const instances = makeInstances('ridge_beam', 1);
+
+    const result = optimizeCutList(parts, instances, 0.125);
+    expect(result.boards).toHaveLength(1);
+    expect(result.boards[0].boardLength).toBe(201);
+    expect(result.boards[0].isCustomLength).toBe(true);
+    expect(result.warnings.length).toBeGreaterThan(0);
+    expect(result.warnings[0]).toContain('ridge_beam');
+    expect(result.bom[0].isCustomLength).toBe(true);
+  });
+
+  it('honors epsilon = 1e-4" exact-fit tolerance without false spill or trailing kerf', () => {
+    // 2 x 47.93752 + 0.125 = 96.00004" <= 96 + 1e-4 -> fits 1 board, 0 offcut, 0 trailing kerf
+    const exactParts = new Map<string, ConvexPart>([
+      ['exact', makePart({ id: 'exact', length: 47.93752 })],
+    ]);
+    const exactRes = optimizeCutList(exactParts, makeInstances('exact', 2), 0.125);
+    expect(exactRes.boards).toHaveLength(1);
+    expect(exactRes.boards[0].boardLength).toBe(96);
+    expect(exactRes.boards[0].offcutLength).toBe(0);
+    expect(exactRes.boards[0].segments[1].kerfAfter).toBe(0);
+
+    // 2 x 47.9376 + 0.125 = 96.0002" > 96 + 1e-4 -> spills to 2 boards
+    const overParts = new Map<string, ConvexPart>([
+      ['over', makePart({ id: 'over', length: 47.9376 })],
+    ]);
+    const overRes = optimizeCutList(overParts, makeInstances('over', 2), 0.125);
+    expect(overRes.boards).toHaveLength(2);
+  });
+
+  it('strictly separates ripped groups from full-width stock (no multi-lane rip nesting)', () => {
+    const parts = new Map<string, ConvexPart>([
+      ['full_rail', makePart({ id: 'full_rail', length: 30, stock: STOCK_2X4, width: 3.5 })],
+      ['ripped_strip', makePart({ id: 'ripped_strip', length: 30, stock: STOCK_2X4, width: 1.5 })],
+      ['gusset', makePart({ id: 'gusset', length: 10, stock: STOCK_1X6, width: 5.5 })],
+    ]);
+    const instances = [
+      ...makeInstances('full_rail', 2),
+      ...makeInstances('ripped_strip', 2),
+      ...makeInstances('gusset', 2),
+    ];
+
+    const result = optimizeCutList(parts, instances, 0.125);
+
+    expect(result.boards).toHaveLength(3);
+    const headers = result.boards.map((b) => b.headerLabel);
+    expect(headers).toContain('2x4');
+    expect(headers).toContain('2x4 (rip to 1 1/2")');
+    expect(headers).toContain('1x6');
+
+    const rippedBoard = result.boards.find((b) => b.rippedWidth === 1.5)!;
+    expect(rippedBoard.groupKey).toBe('2x4@1.5');
+    expect(rippedBoard.segments.every((s) => s.partId === 'ripped_strip')).toBe(true);
+
+    const rippedBom = result.bom.find((e) => e.rippedNote === 'rip to 1 1/2"');
+    expect(rippedBom).toBeDefined();
+    expect(rippedBom?.quantity).toBe(1);
+    expect(rippedBom?.stockLabel).toBe('2x4');
+
+    assertPackingInvariants(
+      result,
+      instances.map((i) => i.id),
+      0.125,
+    );
+  });
+
+  it('keeps a double-mitered triangle narrower than stock width in the unripped group when no rip cut exists', () => {
+    // Mirrors SAWHORSE_DSL 1x6 gusset: crosscut 10" miter 45 + trim left 0" miter -45.
+    // The two 45° miters meet at a 5.0" apex (< 5.5" 1x6 stock width) without any rip cut.
+    const triangleGusset: ConvexPart = {
+      id: 'gusset',
+      stockProfile: STOCK_1X6,
+      faces: [
+        makeFace('top', { x: 0, y: 1, z: 0 }, 'stock'),
+        makeFace('bottom', { x: 0, y: -1, z: 0 }, 'stock'),
+        makeFace('back', { x: 0, y: 0, z: -1 }, 'stock'),
+        makeFace('left', cutNormal(-45, 0, 'left'), 'cut', -45, 0, 'trim'),
+        makeFace('right', cutNormal(45, 0, 'right'), 'cut', 45, 0, 'crosscut'),
+      ],
+      dimensions: {
+        length: 10,
+        thickness: 0.75,
+        width: 5.0,
+      },
+      previewTransform: {
+        stockCenter: { x: 5, y: 0.375, z: 2.5 },
+        explodeOffset: { x: 0, y: 0, z: 0 },
+      },
+    };
+    const fullWidth1x6 = makePart({ id: 'apron', length: 24, stock: STOCK_1X6, width: 5.5 });
+
+    const parts = new Map<string, ConvexPart>([
+      ['gusset', triangleGusset],
+      ['apron', fullWidth1x6],
+    ]);
+    const instances = [...makeInstances('gusset', 2), ...makeInstances('apron', 1)];
+
+    const result = optimizeCutList(parts, instances, 0.125);
+
+    // Both gussets and apron must pack onto a single unripped 1x6 8' board
+    expect(result.boards).toHaveLength(1);
+    expect(result.boards[0].groupKey).toBe('1x6');
+    expect(result.boards[0].headerLabel).toBe('1x6');
+    expect(result.boards[0].rippedWidth).toBeUndefined();
+    expect(result.bom).toEqual([
+      {
+        stockLabel: '1x6',
+        boardLength: 96,
+        boardLengthLabel: `8'-0"`,
+        quantity: 1,
+      },
+    ]);
+
+    const gussetRow = result.schedule.find((r) => r.partId === 'gusset')!;
+    expect(gussetRow.rippedWidth).toBeUndefined();
+    expect(gussetRow.endCutsLabel).toBe('-45° miter / 45° miter');
+
+    assertPackingInvariants(
+      result,
+      instances.map((i) => i.id),
+      0.125,
+    );
+  });
+
+  it('completes adversarial n = 14 B&B within cutoff (< 50 ms) and handles n = 30 via BFD+2-opt', () => {
+    // 14 distinct lengths designed to force deep branching in Branch-and-Bound
+    const hardLengths = [
+      31.1, 30.7, 29.9, 28.3, 27.7, 26.1, 25.3, 24.7, 23.9, 22.3, 21.7, 20.9, 19.3, 18.7,
+    ];
+    const parts14 = new Map<string, ConvexPart>();
+    const instances14: PartInstance[] = [];
+    for (let i = 0; i < hardLengths.length; i++) {
+      const id = `h${i}`;
+      parts14.set(id, makePart({ id, length: hardLengths[i] }));
+      instances14.push(...makeInstances(id, 1));
+    }
+
+    const t0 = performance.now();
+    const res14 = optimizeCutList(parts14, instances14, 0.125);
+    const elapsed14 = performance.now() - t0;
+
+    expect(elapsed14).toBeLessThan(50);
+    // Sum = 350.6" -> at least 4 boards (4 * 96 = 384"), should pack tightly in 4 boards
+    expect(res14.boards.length).toBeLessThanOrEqual(4);
+    assertPackingInvariants(
+      res14,
+      instances14.map((i) => i.id),
+      0.125,
+    );
+
+    // Larger group (n = 30 > 14): directly uses BFD + 2-opt
+    const parts30 = new Map<string, ConvexPart>();
+    const instances30: PartInstance[] = [];
+    for (let i = 0; i < 30; i++) {
+      const id = `b${i}`;
+      const len = 15 + ((i * 17) % 45);
+      parts30.set(id, makePart({ id, length: len }));
+      instances30.push(...makeInstances(id, 1));
+    }
+
+    const t1 = performance.now();
+    const res30 = optimizeCutList(parts30, instances30, 0.125);
+    const elapsed30 = performance.now() - t1;
+
+    expect(elapsed30).toBeLessThan(50);
+    assertPackingInvariants(
+      res30,
+      instances30.map((i) => i.id),
+      0.125,
+    );
+  });
+
+  it('produces accurate BOM and Parts Schedule for the worked Sawhorse assembly', () => {
+    const parts = new Map<string, ConvexPart>([
+      [
+        'leg',
+        makePart({
+          id: 'leg',
+          length: 32,
+          stock: STOCK_2X4,
+          left: { miterDeg: 15, origin: 'cut' },
+          right: { miterDeg: 15, origin: 'cut' },
+        }),
+      ],
+      ['top_beam', makePart({ id: 'top_beam', length: 36, stock: STOCK_2X4 })],
+      ['brace', makePart({ id: 'brace', length: 14, stock: STOCK_2X4 })],
+      [
+        'gusset',
+        makePart({
+          id: 'gusset',
+          length: 10,
+          stock: STOCK_1X6,
+          left: { miterDeg: -45, origin: 'cut' },
+          right: { miterDeg: 45, origin: 'cut' },
+        }),
+      ],
+    ]);
+
+    const instances = [
+      ...makeInstances('leg', 4),
+      ...makeInstances('top_beam', 1),
+      ...makeInstances('brace', 2),
+      ...makeInstances('gusset', 2),
+    ];
+
+    const result = optimizeCutList(parts, instances, 0.125);
+
+    // 2x4 total part length = 4*32 + 36 + 2*14 = 192" -> with kerfs, needs 3 x 8' 2x4 boards
+    // 1x6 total part length = 2*10 = 20" -> 1 x 8' 1x6 board
+    expect(result.bom).toEqual([
+      {
+        stockLabel: '1x6',
+        boardLength: 96,
+        boardLengthLabel: `8'-0"`,
+        quantity: 1,
+      },
+      {
+        stockLabel: '2x4',
+        boardLength: 96,
+        boardLengthLabel: `8'-0"`,
+        quantity: 3,
+      },
+    ]);
+
+    const legRow = result.schedule.find((r) => r.partId === 'leg')!;
+    expect(legRow.quantity).toBe(4);
+    expect(legRow.endCutsLabel).toBe('15° miter / 15° miter');
+
+    const topRow = result.schedule.find((r) => r.partId === 'top_beam')!;
+    expect(topRow.endCutsLabel).toBe('Square');
+
+    const gussetRow = result.schedule.find((r) => r.partId === 'gusset')!;
+    expect(gussetRow.endCutsLabel).toBe('-45° miter / 45° miter');
+
+    assertPackingInvariants(
+      result,
+      instances.map((i) => i.id),
+      0.125,
+    );
+  });
+});

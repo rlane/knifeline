@@ -1,0 +1,243 @@
+/**
+ * Canonical shared TypeScript interfaces for Knifeline CAD.
+ * Derived directly from docs/design-doc.md (Sections 3, 4, 5, 6, 8).
+ */
+
+export interface Vec3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface StockProfile {
+  /** Nominal label (e.g. "2x4") or custom dimension label (e.g. '1.25"x4.5"') */
+  label: string;
+  /** Actual thickness along stock +Y in inches (e.g. 1.5 for 2x4) */
+  thickness: number;
+  /** Actual width along stock +Z in inches (e.g. 3.5 for 2x4) */
+  width: number;
+  /** True when matched from the US S4S nominal dimensional lumber table */
+  isNominal?: boolean;
+}
+
+export interface CutMeta {
+  /** 1-based line number in the DSL script */
+  lineNumber: number;
+  kind: 'crosscut' | 'rip' | 'trim';
+  miterDeg: number;
+  bevelDeg: number;
+}
+
+export interface Face {
+  /** Ephemeral logical face ID per evaluation (not persisted) */
+  id: string;
+  /** Unit outward normal in part-local coordinates */
+  normal: Vec3;
+  /** Counter-clockwise ordered coplanar polygon vertices */
+  vertices: Vec3[];
+  /** Area-weighted polygon centroid */
+  centroid: Vec3;
+  origin: 'stock' | 'cut';
+  cutMeta?: CutMeta;
+}
+
+export interface ConvexPart {
+  /** Part name from DSL (or internal preview ID for discarded/anonymous pieces) */
+  id: string;
+  /** Source lumber cross-section profile */
+  stockProfile: StockProfile;
+  /** Guaranteed watertight convex polyhedron, centered around (0, 0, 0) */
+  faces: Face[];
+  /** Exact dimensions in original stock grain frame (X=length, Y=thickness, Z=width) */
+  dimensions: {
+    length: number;
+    thickness: number;
+    width: number;
+  };
+  /** Stock-space placement & exploded vector used strictly by CutPreviewScene */
+  previewTransform: {
+    stockCenter: Vec3;
+    explodeOffset: Vec3;
+  };
+  /** 1-based DSL line number that produced/named this piece */
+  sourceLine?: number;
+  /** 0-based stock board index for multi-stock Cut Editor layout */
+  stockIndex?: number;
+  /** True for `_`, `_name`, or anonymous pieces shown only in Cut Editor preview */
+  discarded?: boolean;
+}
+
+export interface PartInstance {
+  /** Stable instance UUID */
+  id: string;
+  /** User-facing instance label (e.g. "leg #4") */
+  label: string;
+  /** References ConvexPart.id from the Cut Editor */
+  partId: string;
+  /** World-space position of the part bounding-box center in inches */
+  position: [number, number, number];
+  /** Unit orientation quaternion [x, y, z, w] */
+  quaternion: [number, number, number, number];
+}
+
+export interface GridSnapSettings {
+  enabled: boolean;
+  /** Snap step in inches (e.g. 0.0625, 0.125, 0.25, 0.5, 1) */
+  step: number;
+}
+
+export interface AngleSnapSettings {
+  enabled: boolean;
+  /** Snap increment in degrees (e.g. 15, 5, 1) */
+  stepDeg: number;
+}
+
+export interface ProjectSettings {
+  units: 'imperial';
+  /** Saw blade kerf width in inches (default 0.125) */
+  kerf: number;
+  gridSnap: GridSnapSettings;
+  angleSnap: AngleSnapSettings;
+}
+
+export interface ProjectFile {
+  schemaVersion: 1;
+  name: string;
+  settings: ProjectSettings;
+  cutScript: string;
+  assembly: {
+    instances: PartInstance[];
+  };
+}
+
+export interface Diagnostic {
+  /** 1-based line number in the DSL script */
+  lineNumber: number;
+  message: string;
+  severity: 'error' | 'warning';
+  /** Optional 1-based start column */
+  column?: number;
+  /** Optional 1-based end column */
+  endColumn?: number;
+}
+
+export interface CutPlaneMeta {
+  /** 1-based DSL line number */
+  lineNumber: number;
+  /** 0-based stock board index for multi-stock +Z layout */
+  stockIndex: number;
+  kind: 'crosscut' | 'rip' | 'trim';
+  /** Unit normal of the cut plane in stock-local coordinates */
+  normal: Vec3;
+  /** Plane constant d in (normal · p = d), stock-local coordinates */
+  distance: number;
+  /** Visual anchor point on the cut plane in stock-local coordinates */
+  center: Vec3;
+  /** Cumulative explode offset matching the cut gap in Exploded view */
+  explodeOffset: Vec3;
+  /** Suggested visual plane quad dimensions in inches */
+  size: {
+    width: number;
+    height: number;
+  };
+  /** User-requested distance in inches for callout display */
+  measuredDistance: number;
+  miterDeg: number;
+  bevelDeg: number;
+  /** Optional formatted callout label, e.g. '32" · 15° miter' */
+  label?: string;
+}
+
+export interface EvaluationResult {
+  /** Surviving named non-discarded parts exposed to the Assembly Parts Library */
+  parts: Map<string, ConvexPart>;
+  /** All final leaf pieces (kept + discarded + anonymous) for Cut Editor 3D preview */
+  previewParts: ConvexPart[];
+  /** Cut plane overlays keyed by DSL line number for cursor-synced preview */
+  cutPlanes: CutPlaneMeta[];
+  /** Static and runtime diagnostics with 1-based line numbers */
+  diagnostics: Diagnostic[];
+}
+
+export interface EndCutSpec {
+  miterDeg: number;
+  bevelDeg: number;
+  isSquare: boolean;
+  /** Shop-readable description, e.g. "Square", "15° miter", "30° bevel" */
+  label: string;
+}
+
+export interface BoardCutSegment {
+  partId: string;
+  instanceId?: string;
+  /** Tape-measure start coordinate from board 0" end in inches */
+  start: number;
+  /** Tape-measure end coordinate from board 0" end in inches */
+  end: number;
+  /** Exact long-point length along grain in inches */
+  cutLength: number;
+  /** Projected kerf width k_x consumed immediately after this cut in inches */
+  kerfAfter: number;
+  leftEnd: EndCutSpec;
+  rightEnd: EndCutSpec;
+}
+
+export interface BoardCutPlan {
+  /** 1-based board display index */
+  boardIndex: number;
+  /** Demand group key (e.g. "2x4" or "2x4@1.5") */
+  groupKey: string;
+  stockProfile: StockProfile;
+  /** Present when parts on this board are ripped narrower than stockProfile.width */
+  rippedWidth?: number;
+  /** Human-readable header label (e.g. '2x4' or '2x4 (rip to 1 1/2")') */
+  headerLabel: string;
+  /** Purchased raw board length in inches (96, 120, 144, 168, 192, or custom) */
+  boardLength: number;
+  /** True if part length exceeded 192" and required a custom length fallback */
+  isCustomLength: boolean;
+  segments: BoardCutSegment[];
+  /** Total linear inches consumed by segments and kerfs */
+  usedLength: number;
+  /** Remaining usable offcut tail length in inches */
+  offcutLength: number;
+  /** Material yield percentage (0–100) for this board */
+  yieldPercent: number;
+}
+
+export interface BomEntry {
+  stockLabel: string;
+  boardLength: number;
+  /** Formatted feet-inches label, e.g. "8'-0\"" */
+  boardLengthLabel: string;
+  quantity: number;
+  rippedNote?: string;
+  isCustomLength?: boolean;
+}
+
+export interface PartsScheduleRow {
+  partId: string;
+  quantity: number;
+  stockLabel: string;
+  rippedWidth?: number;
+  cutLength: number;
+  leftEnd: EndCutSpec;
+  rightEnd: EndCutSpec;
+  /** Combined shop-readable end-cut summary, e.g. "Square / 15° miter" */
+  endCutsLabel: string;
+}
+
+export interface CutListResult {
+  kerf: number;
+  boards: BoardCutPlan[];
+  bom: BomEntry[];
+  schedule: PartsScheduleRow[];
+  totalPartLength: number;
+  totalBoardLength: number;
+  overallYieldPercent: number;
+  warnings: string[];
+}
+
+export type AppMode = 'cut-editor' | 'assembly' | 'cut-list';
+
+export type AssemblyTool = 'move' | 'rotate' | 'parallel' | 'mate' | 'flush';

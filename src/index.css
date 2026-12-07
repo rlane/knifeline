@@ -1,0 +1,57 @@
+@import "tailwindcss";
+
+@theme {
+  --color-cad-bg: #181B20;
+  --color-cad-surface: #20242B;
+  --color-cad-surface-elevated: #262B34;
+  --color-cad-border: #2E3440;
+  --color-cad-text: #E6E8EC;
+  --color-cad-muted: #9AA2B1;
+  --color-cad-accent: #E08E45;
+  --color-cad-accent-hover: #EA9E59;
+  --color-cad-cyan: #38BDF8;
+  --font-mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+}
+
+:root {
+  color-scheme: dark;
+  --cad-bg: #181B20;
+  --cad-surface: #20242B;
+  --cad-surface-elevated: #262B34;
+  --cad-border: #2E3440;
+  --cad-text: #E6E8EC;
+  --cad-muted: #9AA2B1;
+  --cad-accent: #E08E45;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--cad-bg);
+  color: var(--cad-text);
+  overflow: hidden;
+  font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+}
+
+/* Subtle CAD scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--cad-bg);
+}
+
+::-webkit-scrollbar-thumb {
+  background: #333A46;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #454E5E;
+}

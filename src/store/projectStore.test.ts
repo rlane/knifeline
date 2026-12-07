@@ -380,6 +380,79 @@ describe('projectStore', () => {
     expect(useProjectStore.getState().selectedInstanceId).toBeNull();
   });
 
+  it('restarts Measure cleanly via setActiveTool("measure") and toggleTool("measure") when face picks exist', () => {
+    const store = useProjectStore.getState();
+    const beam = store.instances.find((i) => i.partId === 'top_beam')!;
+    const leg = store.instances.find((i) => i.partId === 'leg')!;
+    const beamPart = store.evaluation.parts.get('top_beam')!;
+    const legPart = store.evaluation.parts.get('leg')!;
+
+    // Activate Measure and pick 2 faces so results are displayed
+    store.setActiveTool('measure');
+    useProjectStore.getState().pickFace(beam.id, beamPart.faces[0].id);
+    useProjectStore.getState().pickFace(leg.id, legPart.faces[0].id);
+    expect(useProjectStore.getState().activeTool).toBe('measure');
+    expect(useProjectStore.getState().facePickA).not.toBeNull();
+    expect(useProjectStore.getState().facePickB).not.toBeNull();
+
+    // Pressing D again (setActiveTool('measure')) clears both picks and keeps activeTool === 'measure'
+    useProjectStore.getState().setActiveTool('measure');
+    expect(useProjectStore.getState().activeTool).toBe('measure');
+    expect(useProjectStore.getState().facePickA).toBeNull();
+    expect(useProjectStore.getState().facePickB).toBeNull();
+
+    // Pressing D again when only Face A is picked also clears Face A and keeps Measure active
+    useProjectStore.getState().pickFace(beam.id, beamPart.faces[1].id);
+    expect(useProjectStore.getState().facePickA).toEqual({
+      instanceId: beam.id,
+      faceId: beamPart.faces[1].id,
+    });
+    expect(useProjectStore.getState().facePickB).toBeNull();
+    useProjectStore.getState().setActiveTool('measure');
+    expect(useProjectStore.getState().activeTool).toBe('measure');
+    expect(useProjectStore.getState().facePickA).toBeNull();
+    expect(useProjectStore.getState().facePickB).toBeNull();
+
+    // Immediately picking 2 fresh faces produces a new measurement
+    useProjectStore.getState().pickFace(beam.id, beamPart.faces[0].id);
+    useProjectStore.getState().pickFace(beam.id, beamPart.faces[1].id);
+    expect(useProjectStore.getState().facePickA).toEqual({
+      instanceId: beam.id,
+      faceId: beamPart.faces[0].id,
+    });
+    expect(useProjectStore.getState().facePickB).toEqual({
+      instanceId: beam.id,
+      faceId: beamPart.faces[1].id,
+    });
+
+    // Clicking the Measure (D) toolbar button (toggleTool('measure')) with results displayed
+    // clears picks and keeps activeTool === 'measure' instead of toggling off
+    useProjectStore.getState().toggleTool('measure');
+    expect(useProjectStore.getState().activeTool).toBe('measure');
+    expect(useProjectStore.getState().facePickA).toBeNull();
+    expect(useProjectStore.getState().facePickB).toBeNull();
+
+    // Clicking Measure (D) toolbar button with only Face A picked also restarts Measure
+    useProjectStore.getState().pickFace(leg.id, legPart.faces[0].id);
+    expect(useProjectStore.getState().facePickA).not.toBeNull();
+    useProjectStore.getState().toggleTool('measure');
+    expect(useProjectStore.getState().activeTool).toBe('measure');
+    expect(useProjectStore.getState().facePickA).toBeNull();
+    expect(useProjectStore.getState().facePickB).toBeNull();
+
+    // Clicking Measure (D) toolbar button when NO faces are picked toggles Measure off to null
+    useProjectStore.getState().toggleTool('measure');
+    expect(useProjectStore.getState().activeTool).toBeNull();
+    expect(useProjectStore.getState().facePickA).toBeNull();
+    expect(useProjectStore.getState().facePickB).toBeNull();
+
+    // Other tools still toggle on and off cleanly via toggleTool
+    useProjectStore.getState().toggleTool('move');
+    expect(useProjectStore.getState().activeTool).toBe('move');
+    useProjectStore.getState().toggleTool('move');
+    expect(useProjectStore.getState().activeTool).toBeNull();
+  });
+
   it('autoMateSelectedInstance snaps parallel faces within 1/4" with a single undo snapshot', () => {
     const store = useProjectStore.getState();
     const brace = store.evaluation.parts.get('brace')!;

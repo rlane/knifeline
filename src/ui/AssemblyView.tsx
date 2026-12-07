@@ -392,6 +392,7 @@ export function AssemblyView() {
     (s) => s.autoMateSelectedInstance,
   );
   const setActiveTool = useProjectStore((s) => s.setActiveTool);
+  const toggleTool = useProjectStore((s) => s.toggleTool);
   const clearFacePicks = useProjectStore((s) => s.clearFacePicks);
   const flipLastParallel = useProjectStore((s) => s.flipLastParallel);
   const clearLastParallelPair = useProjectStore((s) => s.clearLastParallelPair);
@@ -1175,7 +1176,7 @@ export function AssemblyView() {
                 <button
                   key={tool.id}
                   type="button"
-                  onClick={() => setActiveTool(active ? null : tool.id)}
+                  onClick={() => toggleTool(tool.id)}
                   aria-pressed={active}
                   data-testid={`tool-${tool.id}`}
                   className={`cursor-pointer rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors ${

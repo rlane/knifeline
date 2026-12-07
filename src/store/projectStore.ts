@@ -113,6 +113,7 @@ export interface ProjectStoreState {
 
   // Tool & face-alignment actions
   setActiveTool: (tool: AssemblyTool | null) => void;
+  toggleTool: (tool: AssemblyTool) => void;
   cancelActiveCommand: (deselectInstance?: boolean) => void;
   pickFace: (instanceId: string, faceId: string) => void;
   clearFacePicks: () => void;
@@ -944,7 +945,44 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
   setActiveTool: (tool: AssemblyTool | null) => {
     set((state) => {
       if (tool === state.activeTool) {
+        if (
+          tool === 'measure' &&
+          (state.facePickA !== null || state.facePickB !== null)
+        ) {
+          return {
+            facePickA: null,
+            facePickB: null,
+          };
+        }
         return state;
+      }
+      return {
+        activeTool: tool,
+        facePickA: null,
+        facePickB: null,
+        lastParallelPair: null,
+      };
+    });
+  },
+
+  toggleTool: (tool: AssemblyTool) => {
+    set((state) => {
+      if (state.activeTool === tool) {
+        if (
+          tool === 'measure' &&
+          (state.facePickA !== null || state.facePickB !== null)
+        ) {
+          return {
+            facePickA: null,
+            facePickB: null,
+          };
+        }
+        return {
+          activeTool: null,
+          facePickA: null,
+          facePickB: null,
+          lastParallelPair: null,
+        };
       }
       return {
         activeTool: tool,

@@ -866,6 +866,12 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await expect(measureBtn).toBeVisible();
     await expect(measureBtn).toHaveAttribute('aria-pressed', 'true');
 
+    // Clicking Measure (D) when no faces are picked toggles it off, then clicking again re-activates
+    await measureBtn.click();
+    await expect(measureBtn).toHaveAttribute('aria-pressed', 'false');
+    await measureBtn.click();
+    await expect(measureBtn).toHaveAttribute('aria-pressed', 'true');
+
     const pickVisibleFace = async (
       instanceId: string,
       prefer: 'top' | 'front' | 'right',
@@ -978,6 +984,64 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
         ),
     );
     await maybeCaptureScreenshot(page, 'assembly-measure.png');
+
+    // 4b. Pressing `D` while Measure results are displayed restarts Measure cleanly (keeps active, clears popover & 3D line)
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('d');
+    await expect(measureBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(popover).toHaveCount(0);
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          window.__knifelineAssemblyTest!.getMeasurementHelperCount(),
+        ),
+      )
+      .toBe(0);
+
+    // Immediately pick 2 new faces -> produces fresh measurement
+    await page.mouse.click(leg2Front.x, leg2Front.y);
+    await page.mouse.click(leg4Front.x, leg4Front.y);
+    await expect(popover).toBeVisible();
+    await expect(page.getByTestId('measurement-distance')).toContainText('27"');
+    await expect(page.getByTestId('measurement-angle')).toContainText(
+      '0° (Parallel · co-directional)',
+    );
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          window.__knifelineAssemblyTest!.getMeasurementHelperCount(),
+        ),
+      )
+      .toBe(3);
+
+    // 4c. Clicking `Measure (D)` toolbar button while Measure results are displayed ALSO restarts Measure cleanly
+    await measureBtn.click();
+    await expect(measureBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(popover).toHaveCount(0);
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          window.__knifelineAssemblyTest!.getMeasurementHelperCount(),
+        ),
+      )
+      .toBe(0);
+
+    // Immediately pick 2 new faces -> produces fresh measurement
+    await page.mouse.click(beamFront.x, beamFront.y);
+    await page.mouse.click(leg4Front.x, leg4Front.y);
+    await expect(popover).toBeVisible();
+    await expect(page.getByTestId('measurement-angle')).toContainText(
+      '15.0° (165.0° suppl.)',
+    );
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          window.__knifelineAssemblyTest!.getMeasurementHelperCount(),
+        ),
+      )
+      .toBe(3);
 
     // 5. Make project dirty and verify `New` confirmation dialog (Cancel via Escape, then confirm)
     await page.getByTestId('add-part-brace').click();

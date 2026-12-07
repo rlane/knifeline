@@ -1,5 +1,6 @@
 import { Quaternion, Vector3 } from 'three';
 import type { ConvexPart, Face, PartInstance, Vec3 } from '../types';
+import { measureFaces } from './measurement';
 
 export interface WorldFaceFrame {
   normal: Vec3;
@@ -8,11 +9,32 @@ export interface WorldFaceFrame {
 
 export type ParallelMode = 'opposing' | 'codirectional';
 
+export interface AutoMateResult {
+  instance: PartInstance;
+  applied: boolean;
+  matesApplied: number;
+  flushesApplied: number;
+  totalMoveDistance: number;
+  matchedConstraints: Array<{
+    kind: 'mate' | 'flush';
+    targetInstanceId: string;
+    faceIdA: string;
+    faceIdB: string;
+    delta: number;
+  }>;
+}
+
 const PARALLEL_DOT_THRESHOLD = 1 - 1e-6;
 const ANTIPARALLEL_DOT_THRESHOLD = -1 + 1e-6;
 const HORIZONTAL_FACE_Y_THRESHOLD = 0.1;
 const UP_REF_FALLBACK_THRESHOLD = 0.9;
 const EPSILON = 1e-12;
+const AUTO_MATE_PARALLEL_COS = Math.cos((0.5 * Math.PI) / 180);
+const AUTO_MATE_LOCKED_EPS = 1e-5;
+const AUTO_MATE_MOVE_EPS = 1e-6;
+const AUTO_MATE_DELTA_TIE_EPS = 1e-9;
+const AUTO_MATE_PARALLEL_NORMAL_DOT = 0.999;
+const AUTO_MATE_TRIPLE_NORMAL_SIN = 0.05;
 
 function cleanZero(value: number): number {
   return value === 0 ? 0 : value;
@@ -320,5 +342,256 @@ export function dropInstanceToFloor(
       instance.quaternion[2],
       instance.quaternion[3],
     ],
+  };
+}
+
+interface AutoMateCandidate {
+  kind: 'mate' | 'flush';
+  targetInstanceId: string;
+  faceIdA: string;
+  faceIdB: string;
+  normal: Vector3;
+  delta: number;
+  faceDist: number;
+}
+
+function cloneInstance(instance: PartInstance): PartInstance {
+  return {
+    ...instance,
+    position: [
+      instance.position[0],
+      instance.position[1],
+      instance.position[2],
+    ],
+    quaternion: [
+      instance.quaternion[0],
+      instance.quaternion[1],
+      instance.quaternion[2],
+      instance.quaternion[3],
+    ],
+  };
+}
+
+function isLinearlyIndependentNormal(
+  candidate: Vector3,
+  locked: Vector3[],
+): boolean {
+  if (locked.length === 0) return true;
+  if (locked.length === 1) {
+    return Math.abs(candidate.dot(locked[0])) <= AUTO_MATE_PARALLEL_NORMAL_DOT;
+  }
+  if (locked.length === 2) {
+    const cross = new Vector3().crossVectors(locked[0], locked[1]);
+    const crossLen = cross.length();
+    if (crossLen <= EPSILON) return false;
+    cross.divideScalar(crossLen);
+    return Math.abs(candidate.dot(cross)) >= AUTO_MATE_TRIPLE_NORMAL_SIN;
+  }
+  return false;
+}
+
+/**
+ * Solves `normals[i] · ΔP = rhs[i]` for the minimum-norm translation `ΔP`
+ * across 1, 2, or 3 linearly independent unit normals.
+ */
+function solveMinimumNormTranslation(
+  normals: Vector3[],
+  rhs: number[],
+): Vector3 | null {
+  const k = normals.length;
+  if (k === 1) {
+    return normals[0].clone().multiplyScalar(rhs[0]);
+  }
+  if (k === 2) {
+    const c = normals[0].dot(normals[1]);
+    const det = 1 - c * c;
+    if (Math.abs(det) <= EPSILON) return null;
+    const alpha = (rhs[0] - c * rhs[1]) / det;
+    const beta = (rhs[1] - c * rhs[0]) / det;
+    return new Vector3()
+      .addScaledVector(normals[0], alpha)
+      .addScaledVector(normals[1], beta);
+  }
+  if (k === 3) {
+    const [n0, n1, n2] = normals;
+    const c12 = new Vector3().crossVectors(n1, n2);
+    const c20 = new Vector3().crossVectors(n2, n0);
+    const c01 = new Vector3().crossVectors(n0, n1);
+    const det = n0.dot(c12);
+    if (Math.abs(det) <= EPSILON) return null;
+    return new Vector3()
+      .addScaledVector(c12, rhs[0])
+      .addScaledVector(c20, rhs[1])
+      .addScaledVector(c01, rhs[2])
+      .divideScalar(det);
+  }
+  return null;
+}
+
+/**
+ * Translation-only multi-axis Auto-Mate snap: finds already-parallel nearby faces
+ * on other instances (strictly within `maxDistance` in both plane offset and 3D face
+ * proximity) and solves up to 3 linearly independent mate/flush constraints without
+ * rotating the moving part or exceeding `maxDistance` total displacement.
+ */
+export function autoMateInstance(
+  moving: PartInstance,
+  parts: Map<string, ConvexPart>,
+  allInstances: PartInstance[],
+  maxDistance = 0.25,
+): AutoMateResult {
+  const noop = (): AutoMateResult => ({
+    instance: cloneInstance(moving),
+    applied: false,
+    matesApplied: 0,
+    flushesApplied: 0,
+    totalMoveDistance: 0,
+    matchedConstraints: [],
+  });
+
+  if (!Number.isFinite(maxDistance) || maxDistance <= 0) {
+    return noop();
+  }
+
+  const movingPart = parts.get(moving.partId);
+  if (!movingPart || movingPart.faces.length === 0) {
+    return noop();
+  }
+
+  const movingFrames = movingPart.faces.map((face) => ({
+    face,
+    frame: getWorldFaceFrame(face, moving),
+  }));
+
+  const candidates: AutoMateCandidate[] = [];
+
+  for (const other of allInstances) {
+    if (other.id === moving.id) continue;
+    const otherPart = parts.get(other.partId);
+    if (!otherPart || otherPart.faces.length === 0) continue;
+
+    const otherFrames = otherPart.faces.map((face) => ({
+      face,
+      frame: getWorldFaceFrame(face, other),
+    }));
+
+    for (const a of movingFrames) {
+      const nA = a.frame.normal;
+      const cA = a.frame.centroid;
+
+      for (const b of otherFrames) {
+        const nB = b.frame.normal;
+        const cB = b.frame.centroid;
+
+        const dot = nA.x * nB.x + nA.y * nB.y + nA.z * nB.z;
+        if (Math.abs(dot) < AUTO_MATE_PARALLEL_COS) continue;
+
+        const delta =
+          (cB.x - cA.x) * nB.x + (cB.y - cA.y) * nB.y + (cB.z - cA.z) * nB.z;
+        if (Math.abs(delta) >= maxDistance) continue;
+
+        const faceDist = measureFaces(a.face, moving, b.face, other).distance;
+        if (faceDist >= maxDistance) continue;
+
+        candidates.push({
+          kind: dot < 0 ? 'mate' : 'flush',
+          targetInstanceId: other.id,
+          faceIdA: a.face.id,
+          faceIdB: b.face.id,
+          normal: new Vector3(nB.x, nB.y, nB.z).normalize(),
+          delta,
+          faceDist,
+        });
+      }
+    }
+  }
+
+  if (candidates.length === 0) {
+    return noop();
+  }
+
+  candidates.sort((a, b) => {
+    const absA = Math.abs(a.delta);
+    const absB = Math.abs(b.delta);
+    if (Math.abs(absA - absB) > AUTO_MATE_DELTA_TIE_EPS) {
+      return absA - absB;
+    }
+    if (a.kind !== b.kind) {
+      return a.kind === 'mate' ? -1 : 1;
+    }
+    return a.faceDist - b.faceDist;
+  });
+
+  const lockedNormals: Vector3[] = [];
+  const lockedRhs: number[] = [];
+  const accepted: AutoMateCandidate[] = [];
+  let bestDeltaP = new Vector3(0, 0, 0);
+
+  for (const candidate of candidates) {
+    if (lockedNormals.length >= 3) break;
+    if (!isLinearlyIndependentNormal(candidate.normal, lockedNormals)) continue;
+
+    const rhsVal =
+      Math.abs(candidate.delta) <= AUTO_MATE_LOCKED_EPS ? 0 : candidate.delta;
+    const nextNormals = [...lockedNormals, candidate.normal];
+    const nextRhs = [...lockedRhs, rhsVal];
+    const solved = solveMinimumNormTranslation(nextNormals, nextRhs);
+    if (!solved) continue;
+
+    if (solved.length() >= maxDistance) continue;
+
+    lockedNormals.push(candidate.normal);
+    lockedRhs.push(rhsVal);
+    accepted.push(candidate);
+    bestDeltaP = solved;
+  }
+
+  const totalMoveDistance = bestDeltaP.length();
+  if (totalMoveDistance <= AUTO_MATE_MOVE_EPS) {
+    return noop();
+  }
+
+  const nonTrivial = accepted.filter(
+    (c) => Math.abs(c.delta) > AUTO_MATE_LOCKED_EPS,
+  );
+  let matesApplied = 0;
+  let flushesApplied = 0;
+  const matchedConstraints: AutoMateResult['matchedConstraints'] = [];
+
+  for (const c of nonTrivial) {
+    if (c.kind === 'mate') {
+      matesApplied++;
+    } else {
+      flushesApplied++;
+    }
+    matchedConstraints.push({
+      kind: c.kind,
+      targetInstanceId: c.targetInstanceId,
+      faceIdA: c.faceIdA,
+      faceIdB: c.faceIdB,
+      delta: cleanZero(c.delta),
+    });
+  }
+
+  return {
+    instance: {
+      ...moving,
+      position: [
+        cleanZero(moving.position[0] + bestDeltaP.x),
+        cleanZero(moving.position[1] + bestDeltaP.y),
+        cleanZero(moving.position[2] + bestDeltaP.z),
+      ],
+      quaternion: [
+        moving.quaternion[0],
+        moving.quaternion[1],
+        moving.quaternion[2],
+        moving.quaternion[3],
+      ],
+    },
+    applied: true,
+    matesApplied,
+    flushesApplied,
+    totalMoveDistance: cleanZero(totalMoveDistance),
+    matchedConstraints,
   };
 }

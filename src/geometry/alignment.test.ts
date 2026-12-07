@@ -3,6 +3,7 @@ import { Euler, Quaternion, Vector3 } from 'three';
 import type { ConvexPart, Face, PartInstance, Vec3 } from '../types';
 import {
   alignFacesParallel,
+  autoMateInstance,
   computeShortestArcRotation,
   dropInstanceToFloor,
   flipParallelFace,
@@ -595,5 +596,313 @@ describe('dropInstanceToFloor', () => {
     expect(droppedTilted.position[2]).toBe(9);
     expect(droppedTilted.quaternion).toEqual(tilted.quaternion);
     expect(computeWorldMinY(droppedTilted, board)).toBeCloseTo(0, 12);
+  });
+});
+
+describe('autoMateInstance', () => {
+  it('simultaneously snaps a mate (0.15" gap) and a flush (0.10" proud) in one call with zero rotation', () => {
+    const boardA = makeBoxPart('boardA', 10, 1.5, 3.5);
+    const boardB = makeBoxPart('boardB', 10, 1.5, 3.5);
+    const parts = new Map<string, ConvexPart>([
+      ['boardA', boardA],
+      ['boardB', boardB],
+    ]);
+
+    const target = makeInstance('b-1', 'boardB', [0, 0, 0], [0, 0, 0, 1]);
+    // 0.15" gap between moving.left (5.15) and target.right (5.0),
+    // and 0.10" proud between moving.top (0.85) and target.top (0.75)
+    const moving = makeInstance('a-1', 'boardA', [10.15, 0.1, 0], [0, 0, 0, 1]);
+
+    const result = autoMateInstance(moving, parts, [target, moving]);
+
+    expect(result.applied).toBe(true);
+    expect(result.matesApplied).toBe(1);
+    expect(result.flushesApplied).toBe(1);
+    expect(result.matchedConstraints).toHaveLength(2);
+    expect(result.totalMoveDistance).toBeCloseTo(Math.hypot(0.15, 0.1), 10);
+    expect(result.totalMoveDistance).toBeLessThan(0.25);
+
+    // Exact snapped position, strictly zero rotation, original not mutated
+    expect(result.instance.position[0]).toBeCloseTo(10, 10);
+    expect(result.instance.position[1]).toBeCloseTo(0, 10);
+    expect(result.instance.position[2]).toBeCloseTo(0, 10);
+    expect(result.instance.quaternion).toEqual(moving.quaternion);
+    expect(moving.position).toEqual([10.15, 0.1, 0]);
+
+    // Idempotent once already snapped
+    const second = autoMateInstance(result.instance, parts, [
+      target,
+      result.instance,
+    ]);
+    expect(second.applied).toBe(false);
+    expect(second.matesApplied).toBe(0);
+    expect(second.flushesApplied).toBe(0);
+    expect(second.totalMoveDistance).toBe(0);
+    expect(second.matchedConstraints).toEqual([]);
+  });
+
+  it('rejects faces at or beyond the 0.25" threshold (0.26" gap and exact 0.25" boundary)', () => {
+    const board = makeBoxPart('board', 10, 1.5, 3.5);
+    const parts = new Map<string, ConvexPart>([['board', board]]);
+
+    const target = makeInstance('b-1', 'board', [0, 0, 0], [0, 0, 0, 1]);
+    const gap026 = makeInstance('a-1', 'board', [10.26, 0, 0], [0, 0, 0, 1]);
+    const gap025 = makeInstance('a-2', 'board', [10.25, 0, 0], [0, 0, 0, 1]);
+
+    const res026 = autoMateInstance(gap026, parts, [target, gap026]);
+    expect(res026.applied).toBe(false);
+    expect(res026.matesApplied).toBe(0);
+    expect(res026.flushesApplied).toBe(0);
+    expect(res026.totalMoveDistance).toBe(0);
+    expect(res026.matchedConstraints).toEqual([]);
+    expect(res026.instance.position).toEqual([10.26, 0, 0]);
+
+    const res025 = autoMateInstance(gap025, parts, [target, gap025]);
+    expect(res025.applied).toBe(false);
+    expect(res025.totalMoveDistance).toBe(0);
+    expect(res025.instance.position).toEqual([10.25, 0, 0]);
+  });
+
+  it('rejects rotated faces (5° and 0.6° off parallel) and never rotates the moving part', () => {
+    const board = makeBoxPart('board', 10, 1.5, 3.5);
+    const parts = new Map<string, ConvexPart>([['board', board]]);
+
+    const target = makeInstance('b-1', 'board', [0, 0, 0], [0, 0, 0, 1]);
+
+    const rotated5 = makeInstance(
+      'a-1',
+      'board',
+      [10.1, 0, 0],
+      quatFromEulerDeg(0, 5, 0),
+    );
+    const res5 = autoMateInstance(rotated5, parts, [target, rotated5]);
+    expect(res5.applied).toBe(false);
+    expect(res5.matesApplied).toBe(0);
+    expect(res5.flushesApplied).toBe(0);
+    expect(res5.instance.quaternion).toEqual(rotated5.quaternion);
+    expect(res5.instance.position).toEqual(rotated5.position);
+
+    const rotated06 = makeInstance(
+      'a-2',
+      'board',
+      [10.1, 0, 0],
+      quatFromEulerDeg(0, 0.6, 0),
+    );
+    const res06 = autoMateInstance(rotated06, parts, [target, rotated06]);
+    expect(res06.applied).toBe(false);
+    expect(res06.instance.quaternion).toEqual(rotated06.quaternion);
+  });
+
+  it('rejects distant parts on the same plane (30" lateral separation)', () => {
+    const board = makeBoxPart('board', 10, 1.5, 3.5);
+    const parts = new Map<string, ConvexPart>([['board', board]]);
+
+    const target = makeInstance('b-1', 'board', [0, 0, 0], [0, 0, 0, 1]);
+    // Top face is only 0.10" off coplanar, but 30" away laterally along X
+    const far = makeInstance('a-1', 'board', [40, 0.1, 0], [0, 0, 0, 1]);
+
+    const result = autoMateInstance(far, parts, [target, far]);
+    expect(result.applied).toBe(false);
+    expect(result.matesApplied).toBe(0);
+    expect(result.flushesApplied).toBe(0);
+    expect(result.matchedConstraints).toEqual([]);
+    expect(result.instance.position).toEqual([40, 0.1, 0]);
+  });
+
+  it('pulls a slight < 0.25" overlap (0.10" penetration) cleanly back out to exact contact', () => {
+    const board = makeBoxPart('board', 10, 1.5, 3.5);
+    const parts = new Map<string, ConvexPart>([['board', board]]);
+
+    const target = makeInstance('b-1', 'board', [0, 0, 0], [0, 0, 0, 1]);
+    // moving.left is at x = 4.9 while target.right is at x = 5.0 (0.10" penetration)
+    const overlapping = makeInstance('a-1', 'board', [9.9, 0, 0], [0, 0, 0, 1]);
+
+    const result = autoMateInstance(overlapping, parts, [target, overlapping]);
+
+    expect(result.applied).toBe(true);
+    expect(result.matesApplied).toBe(1);
+    expect(result.flushesApplied).toBe(0);
+    expect(result.totalMoveDistance).toBeCloseTo(0.1, 10);
+    expect(result.instance.position[0]).toBeCloseTo(10, 10);
+    expect(result.instance.position[1]).toBeCloseTo(0, 10);
+    expect(result.instance.position[2]).toBeCloseTo(0, 10);
+    expect(result.instance.quaternion).toEqual(overlapping.quaternion);
+
+    const frameA = getWorldFaceFrame(faceById(board, 'left'), result.instance);
+    const frameB = getWorldFaceFrame(faceById(board, 'right'), target);
+    const residualDelta = dot(sub(frameB.centroid, frameA.centroid), frameB.normal);
+    expect(Math.abs(residualDelta)).toBeLessThan(1e-10);
+  });
+
+  it('solves a 3-axis corner snap within budget and skips constraints that would push ||ΔP|| >= 0.25"', () => {
+    const wall = makeBoxPart('wall', 10, 10, 3.5);
+    const floor = makeBoxPart('floor', 10, 1.5, 3.5);
+    const block = makeBoxPart('block', 4, 4, 3.5);
+    const parts = new Map<string, ConvexPart>([
+      ['wall', wall],
+      ['floor', floor],
+      ['block', block],
+    ]);
+
+    // wall.right at x = 0, wall.front at z = 1.75
+    const wallInst = makeInstance('wall-1', 'wall', [-5, 5, 0], [0, 0, 0, 1]);
+    // floor.top at y = 0, floor.front at z = 1.75
+    const floorInst = makeInstance('floor-1', 'floor', [5, -0.75, 0], [0, 0, 0, 1]);
+
+    // Case 1: All 3 axes within combined budget: hypot(0.10, 0.08, 0.09) ≈ 0.1565 < 0.25
+    const cornerNear = makeInstance(
+      'block-1',
+      'block',
+      [2.1, 2.08, 0.09],
+      [0, 0, 0, 1],
+    );
+    const res3 = autoMateInstance(cornerNear, parts, [
+      wallInst,
+      floorInst,
+      cornerNear,
+    ]);
+
+    expect(res3.applied).toBe(true);
+    expect(res3.matesApplied).toBe(2);
+    expect(res3.flushesApplied).toBe(1);
+    expect(res3.matchedConstraints).toHaveLength(3);
+    expect(res3.totalMoveDistance).toBeCloseTo(Math.hypot(0.1, 0.08, 0.09), 10);
+    expect(res3.instance.position[0]).toBeCloseTo(2, 10);
+    expect(res3.instance.position[1]).toBeCloseTo(2, 10);
+    expect(res3.instance.position[2]).toBeCloseTo(0, 10);
+    expect(res3.instance.quaternion).toEqual(cornerNear.quaternion);
+
+    // Case 2: 2nd constraint pushes combined ||ΔP|| >= 0.25" (hypot(0.18, 0.19) ≈ 0.2617 >= 0.25)
+    // Z is already flush (delta = 0); X mate (0.18) applies, Y mate (0.19) must be skipped!
+    const cornerOver2 = makeInstance(
+      'block-2',
+      'block',
+      [2.18, 2.19, 0],
+      [0, 0, 0, 1],
+    );
+    const resOver2 = autoMateInstance(cornerOver2, parts, [
+      wallInst,
+      floorInst,
+      cornerOver2,
+    ]);
+
+    expect(resOver2.applied).toBe(true);
+    expect(resOver2.matesApplied).toBe(1);
+    expect(resOver2.flushesApplied).toBe(0);
+    expect(resOver2.totalMoveDistance).toBeCloseTo(0.18, 10);
+    expect(resOver2.instance.position[0]).toBeCloseTo(2, 10);
+    expect(resOver2.instance.position[1]).toBeCloseTo(2.19, 10);
+    expect(resOver2.instance.position[2]).toBeCloseTo(0, 10);
+
+    // Case 3: 3rd constraint pushes combined ||ΔP|| >= 0.25":
+    // Z flush (0.10) + X mate (0.18) => hypot(0.10, 0.18) ≈ 0.2059 < 0.25 (accepted),
+    // Y mate (0.19) => hypot(0.10, 0.18, 0.19) ≈ 0.2802 >= 0.25 (skipped!)
+    const cornerOver3 = makeInstance(
+      'block-3',
+      'block',
+      [2.18, 2.19, 0.1],
+      [0, 0, 0, 1],
+    );
+    const resOver3 = autoMateInstance(cornerOver3, parts, [
+      wallInst,
+      floorInst,
+      cornerOver3,
+    ]);
+
+    expect(resOver3.applied).toBe(true);
+    expect(resOver3.matesApplied).toBe(1);
+    expect(resOver3.flushesApplied).toBe(1);
+    expect(resOver3.totalMoveDistance).toBeCloseTo(Math.hypot(0.1, 0.18), 10);
+    expect(resOver3.instance.position[0]).toBeCloseTo(2, 10);
+    expect(resOver3.instance.position[1]).toBeCloseTo(2.19, 10);
+    expect(resOver3.instance.position[2]).toBeCloseTo(0, 10);
+  });
+
+  it('preserves an already-mated delta = 0 contact when flushing an orthogonal or angled face', () => {
+    const board = makeBoxPart('board', 10, 1.5, 3.5);
+    const parts = new Map<string, ConvexPart>([['board', board]]);
+
+    const target = makeInstance('b-1', 'board', [0, 0, 0], [0, 0, 0, 1]);
+    // Already mated on X (moving.left === target.right === 5.0), 0.12" proud on Y
+    const moving = makeInstance('a-1', 'board', [10, 0.12, 0], [0, 0, 0, 1]);
+
+    const result = autoMateInstance(moving, parts, [target, moving]);
+
+    expect(result.applied).toBe(true);
+    expect(result.matesApplied).toBe(0);
+    expect(result.flushesApplied).toBe(1);
+    expect(result.totalMoveDistance).toBeCloseTo(0.12, 10);
+    expect(result.instance.position[0]).toBeCloseTo(10, 10);
+    expect(result.instance.position[1]).toBeCloseTo(0, 10);
+    expect(result.instance.position[2]).toBeCloseTo(0, 10);
+
+    // Non-orthogonal 2x2 test: already mated on X (n = +X, delta = 0) while a 45° face
+    // is 0.10" off — must slide strictly along Y by 0.10 * sqrt(2) so X mate stays delta = 0!
+    const invSqrt2 = Math.SQRT1_2;
+    const slopedPart: ConvexPart = {
+      ...makeBoxPart('sloped', 2, 2, 2),
+      faces: [
+        faceById(makeBoxPart('sloped', 2, 2, 2), 'left'),
+        {
+          id: 'miter45',
+          normal: { x: -invSqrt2, y: -invSqrt2, z: 0 },
+          centroid: { x: 0, y: 0, z: 0 },
+          vertices: [
+            { x: -1, y: 1, z: -1 },
+            { x: 1, y: -1, z: -1 },
+            { x: 1, y: -1, z: 1 },
+            { x: -1, y: 1, z: 1 },
+          ],
+          origin: 'cut',
+        },
+      ],
+    };
+    const rampTarget: ConvexPart = {
+      ...makeBoxPart('ramp', 2, 2, 2),
+      faces: [
+        {
+          id: 'ramp45',
+          normal: { x: invSqrt2, y: invSqrt2, z: 0 },
+          centroid: { x: 0, y: 0, z: 0 },
+          vertices: [
+            { x: -1, y: 1, z: 1 },
+            { x: 1, y: -1, z: 1 },
+            { x: 1, y: -1, z: -1 },
+            { x: -1, y: 1, z: -1 },
+          ],
+          origin: 'cut',
+        },
+      ],
+    };
+    const wallPart = makeBoxPart('guideWall', 2, 6, 2);
+
+    const angledParts = new Map<string, ConvexPart>([
+      ['sloped', slopedPart],
+      ['ramp', rampTarget],
+      ['guideWall', wallPart],
+    ]);
+
+    // guideWall.right is at x = -1, mating sloped.left (local x = -1 -> world x = -1 when pos.x = 0)
+    const guideInst = makeInstance('guide-1', 'guideWall', [-2, 0, 0], [0, 0, 0, 1]);
+    // ramp45 passes through (0, 0, 0) with normal (+1/√2, +1/√2, 0)
+    const rampInst = makeInstance('ramp-1', 'ramp', [0, 0, 0], [0, 0, 0, 1]);
+    // sloped is at (0, 0.10 * sqrt(2), 0): X mate has delta = 0, miter45 has delta = -0.10
+    const shiftY = 0.1 * Math.SQRT2;
+    const slopedInst = makeInstance('sloped-1', 'sloped', [0, shiftY, 0], [0, 0, 0, 1]);
+
+    const angledRes = autoMateInstance(slopedInst, angledParts, [
+      guideInst,
+      rampInst,
+      slopedInst,
+    ]);
+
+    expect(angledRes.applied).toBe(true);
+    expect(angledRes.matesApplied).toBe(1);
+    expect(angledRes.flushesApplied).toBe(0);
+    // Preserved X = 0 mate strictly while sliding along Y by -0.10 * sqrt(2)
+    expect(angledRes.instance.position[0]).toBeCloseTo(0, 10);
+    expect(angledRes.instance.position[1]).toBeCloseTo(0, 10);
+    expect(angledRes.instance.position[2]).toBeCloseTo(0, 10);
+    expect(angledRes.totalMoveDistance).toBeCloseTo(shiftY, 10);
   });
 });

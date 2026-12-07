@@ -1,9 +1,9 @@
 # Knifeline — Web-Based Woodworking CAD Design Document
 
-- **Status:** Draft (v1 Design — Post-Review Revision)
+- **Status:** v1 Design Specification
 - **Target Browser:** Google Chrome (Desktop)
 - **Architecture:** Pure client-side SPA (React + TypeScript + Three.js), zero backend
-- **Deployment:** Self-hosted Docker (multi-stage Nginx static container) via Docker Compose
+- **Deployment:** Self-hosted Docker (multi-stage Nginx static container on port `8000`) via Docker Compose
 
 ---
 
@@ -11,26 +11,26 @@
 
 **Knifeline** is a lightweight, browser-based woodworking CAD tool designed for turning dimensional lumber into buildable workshop plans. Rather than replicating full parametric mechanical CAD (sketches, constraint solvers, BREP kernels), Knifeline mirrors how woodworkers actually think in the shop:
 
-1. **Cut Stock into Parts (Textual DSL):** Start with a piece of lumber (e.g., an 8' `2x4`), write short line-by-line cutting instructions (crosscuts, rip cuts, miters, bevels), and immediately visualize the resulting 3D parts.
-2. **Assemble in 3D:** Instantiate as many copies of those parts as needed, drag them around (`Shift` to move vertically), rotate them, and snap faces parallel, mated (face-to-face), or flush (coplanar) with two clicks — no constraint graph or solver required.
-3. **Generate Shop Plans (Cut List + PDF):** Automatically pack all assembled parts onto standard 8' dimensional lumber (stepping up to longer boards only when a part exceeds 8'), minimizing raw lumber waste while accounting for saw kerf, and export a printable multi-view PDF plan.
+1. **Cut Stock into Parts (Textual DSL):** Start with a piece of lumber (e.g., an 8' `2x4`), write short line-by-line cutting instructions (crosscuts, rip cuts, miters, bevels, and negative-offset corner chamfers/dog-ears), and immediately visualize the resulting 3D parts from a crisp top-down view (with full 3D orbiting).
+2. **Assemble in 3D:** Instantiate as many copies of those parts as needed, switch seamlessly between Perspective and Orthographic cameras, move parts freely (`XZ` drag, `Shift` to move vertically, plus zero-rotation `Auto-Mate` snapping), rotate them, align faces with a command-first 2-click workflow (`Parallel`, `Mate`, `Flush`), inspect distances and angles with `Measure (D)`, and see exact 3D overlaps continuously highlighted in red crosshatching — no constraint graph or solver required.
+3. **Generate Shop Plans (Cut List + PDF):** Group pieces originating from each `stock` command into indivisible Stock Units that preserve shared angled cuts, pack those units onto standard 8' dimensional lumber (stepping up to `10'`–`16'` only when a unit exceeds 8') with true top-down cut-shape board diagrams, and export a printable multi-view PDF plan with a checkboxed per-cut shop checklist.
 
 ### Guiding Principles
 
-- **Simplicity in feature set and code:** Prefer clean, self-contained math (~150 lines of convex half-space splitting) over heavy WASM CAD kernels or fragile CSG libraries.
-- **Instant feedback:** Every keystroke in the cut editor updates the 3D preview and live-propagates changes to all assembly instances.
-- **Local-first ownership:** Projects live as single, human-readable `.knifeline.json` files saved and loaded directly from the user's filesystem via Chrome's File System Access API.
+- **Simplicity in feature set and code:** Prefer clean, self-contained math (~150 lines of convex half-space splitting, exact convex polygon distance, and pairwise convex intersection) over heavy WASM CAD kernels or fragile CSG libraries.
+- **Instant feedback:** Every keystroke in the cut editor updates the 3D preview and live-propagates changes to all assembly instances, while always-on interference detection flags physical overlaps immediately as parts move.
+- **Local-first ownership:** Projects live as single, human-readable `.knifeline.json` files saved and loaded directly from the user's filesystem via Chrome's File System Access API (with a clean `New` project lifecycle and automatic browser fallback).
 
 ### v1 Scope vs. Explicit Non-Goals
 
 | In Scope (v1) | Out of Scope (v1 Non-Goals) |
 | --- | --- |
 | US nominal dimensional lumber (`1x2`–`6x6`) + custom rectangular stock (`W × T`) | Sheet goods (`4x8` plywood/MDF) & 2D nesting |
-| Planar cuts: straight crosscuts, rip cuts, miters, bevels, compound miters | Dados, rabbets, notches, mortises, drilled holes, curved cuts |
-| Free 3D positioning (`XZ` drag, `Shift` vertical `Y`), rotation, grid/angle snap | Parametric assembly constraints, mate graphs, or kinematic solvers |
-| One-shot **Parallel Faces**, **Mate Faces** (face-to-face), and **Flush Faces** (same-side coplanar) | Persistent face mates that re-solve after edits |
+| Planar cuts: straight crosscuts, rip cuts, miters, bevels, compound miters, negative-offset corner chamfers / dog-ear trims | Dados, rabbets, notches, mortises, drilled holes, curved cuts |
+| Command-first 3D positioning (`XZ` drag, `Shift` vertical `Y`, zero-rotation `Auto-Mate`), rotation, grid/angle snap, `Persp \| Ortho` toggle | Parametric assembly constraints, mate graphs, or kinematic solvers |
+| One-shot **Parallel (P)**, **Mate (M)**, and **Flush (F)** face alignment, exact 3D **Measure (D)** tool, and always-on 3D interference overlay | Persistent face mates that re-solve after edits |
 | Imperial units (`8'`, `3 1/2"`, `3.5"`) + configurable kerf (default `1/8"`) | First-class metric UI toggle (deferred; internal math is unit-agnostic) |
-| Strictly 1D kerf-aware cut-list optimizer (8' default) & multi-page PDF export | Side-by-side multi-lane rip nesting, cloud sync, accounts, or server-side rendering |
+| Stock-unit-preserving 1D kerf-aware cut-list optimizer (8' default), true-shape board diagrams, & multi-page PDF export with per-cut checklists | Side-by-side multi-lane rip nesting, cloud sync, accounts, or server-side rendering |
 
 ---
 
@@ -40,11 +40,11 @@ The application is organized into three top-level workspace modes accessible fro
 
 ```mermaid
 flowchart LR
-    A["1. Cut Editor\n(Textual DSL + 3D Stock Preview)"] -->|Defines reusable Parts| B["2. 3D Assembly\n(Instantiate, Drag, Rotate, Align Faces)"]
-    B -->|Counts all Part Instances| C["3. Cut List & PDF\n(1D 8' Board Packing + Multi-View PDF)"]
+    A["1. Cut Editor\n(Textual DSL + Top-Down 3D Preview)"] -->|Defines reusable Parts| B["2. 3D Assembly\n(Command-First Move, Align, Measure & Interference)"]
+    B -->|Counts all Part Instances| C["3. Cut List & PDF\n(Stock-Unit 1D Packing + True-Shape Diagrams + Checklists)"]
     A -.->|Live-updates geometry| B
-    D["Local .knifeline.json\n(Chrome FS Access API)"] <-->|Open / Ctrl+S| A
-    D <-->|Open / Ctrl+S| B
+    D["Local .knifeline.json\n(Chrome FS Access API)"] <-->|New / Open / Ctrl+S| A
+    D <-->|New / Open / Ctrl+S| B
 ```
 
 ### 2.1 Screen 1 — Cut Editor
@@ -52,39 +52,41 @@ flowchart LR
 ![Knifeline Cut Editor UI Mockup](./mockups/01-cut-editor.jpg)
 
 **Layout & Interactions:**
-- **Top Bar:** Inline-editable project title / file indicator (`sawhorse.knifeline.json` + saved/dirty badge), `Open` and `Save` actions, mode switcher (`Cut Editor | Assembly | Cut List & PDF`), and a clickable project settings pill (`Imperial (in) · Kerf 1/8"`) that opens a compact popover for selecting saw kerf (`1/8"`, `3/32"`, `1/16"`, or custom fractional/decimal width).
+- **Top Bar:** Inline-editable project title / file indicator (`sawhorse.knifeline.json` + amber dirty dot), **`New`**, **`Open`**, **`Save`**, and **`Save As`** actions (with `New` placed immediately before `Open`; clicking `New` resets immediately when clean or opens an Escape-isolated unsaved-changes confirmation modal when `isDirty`), mode switcher (`Cut Editor | Assembly | Cut List & PDF`), and a clickable project settings pill (`Imperial (in) · Kerf 1/8"`) that opens a compact popover for selecting saw kerf (`1/8"`, `3/32"`, `1/16"`, or custom fractional/decimal width).
 - **Left Pane (~38% width) — Textual DSL Editor:**
-  - Monospace editor (CodeMirror 6 minimal bundle) with line numbers, syntax highlighting, and inline error underlines/messages.
+  - Header with **`? Syntax Help`** button opening a scrollable ARIA reference dialog (`DslHelpModal`, dismissible via `×`, `Close`, backdrop click, or `Escape`) covering all 5 commands, `@`/`@<name>`/`_` binding and discard rules, measurement & angle formats, the full US S4S nominal lumber table + custom `TxW` stock, and a quick worked example.
+  - Monospace editor (CodeMirror 6 minimal bundle) with line numbers, syntax highlighting (distinguishing primary commands, modifiers, stock profiles, measurements, `@`/`@<name>` active sigils, and `_` discards), and inline error/warning underlines and diagnostics banner.
   - **Cursor-Synced Preview:** Placing the caret on any cut instruction highlights that exact cutting plane in translucent amber in the 3D viewport along with its distance and angle callout.
-  - **Resulting Parts Tray (bottom-left):** Lists every named part emitted by the script with its computed overall length and end-cut angles. Discarded offcuts (named `_` or prefixed with `_`, e.g., `_offcut`, `_rem`) appear muted and are excluded from the Assembly Parts Library.
+  - **Resulting Parts Tray (bottom-left):** Lists every named surviving part emitted by the script with its computed overall length and end-cut angles. Discarded offcuts (named `_`, prefixed with `_`, or left anonymous) appear muted below and are excluded from the Assembly Parts Library.
 - **Right Pane (~62% width) — 3D Stock Viewport:**
-  - Displays each `stock` block in isometric perspective with warm wood shading and crisp edge outlines; multiple `stock` declarations are automatically laid out side-by-side along `+Z` with generous spacing so boards never overlap.
-  - **Exploded / Assembled Toggle & Reset View:** `Exploded` (default) propagates a cumulative `explodeOffset` along each cut normal down the split tree (keeping mixed crosscut + rip trees cleanly separated); `Assembled` closes gaps down to exact kerf width. A `Reset View (Home)` button re-frames all stock boards.
-  - Clicking a piece in 3D highlights the line that produced it and shows its actual cross-section and length in the bottom-left readout pill.
+  - **Top-Down Home Camera (`Reset View (Home)`):** Initial framing and `Reset View (Home)` orient the camera top-down (`+Y` looking down onto `XZ` with a tiny `+Z` offset so `camera.up = (0, 1, 0)` keeps grain running left-to-right along `+X` and width top-to-bottom along `+Z` while preserving smooth full-3D `OrbitControls` orbiting). All 8 bounding-box corners are projected into view space so every stock board fits cleanly with padding.
+  - Displays each `stock` block with warm pine grain shading and crisp edge outlines; multiple `stock` declarations are automatically laid out side-by-side along `+Z` with generous spacing so boards never overlap.
+  - **Exploded / Assembled Toggle:** `Exploded` (default) propagates collision-free cumulative `explodeOffset` vectors along each cut normal down the split tree (keeping mixed crosscut + rip trees cleanly separated); `Assembled` closes gaps down to exact kerf width.
+  - Clicking a piece in 3D highlights the DSL line that produced it and shows its actual cross-section (`T × W × L`) and line number in the bottom-left readout pill.
 
 ### 2.2 Screen 2 — 3D Assembly View
 
 ![Knifeline 3D Assembly View UI Mockup](./mockups/02-assembly-view.jpg)
 
 **Layout & Interactions:**
-- **Left Sidebar (`Parts Library`):** Displays each kept part defined in the Cut Editor with a mini isometric thumbnail, stock profile, length, current instance count in the assembly (`×4`), and a `+ Add` button (clicking spawns an instance resting cleanly on the floor with `worldMinY = 0`; dragging drops directly onto the floor grid).
+- **Left Sidebar (`Parts Library`):** Displays each kept part defined in the Cut Editor with a lightweight deterministic isometric SVG thumbnail, stock profile, length, angle note, current instance count in the assembly (`×4`), and a `+ Add` button (clicking spawns an instance resting cleanly on the floor with `worldMinY = 0`; dragging drops directly onto the floor grid).
 - **Center 3D Viewport:**
-  - **Orbit / Pan / Zoom:** Standard CAD mouse controls (Right-drag or Alt+Left-drag to orbit, Middle-drag to pan, Scroll to zoom), plus a `Reset View (Home)` toolbar button. The floor grid is explicitly **non-raycastable** (`raycast = () => {}`) so users can orbit beneath `Y = 0` to pick underside faces without occlusion.
-  - **Direct Part Dragging:**
-    - `Left-drag` on a selected part moves it horizontally across the `XZ` plane (preserving its current elevation `Y`).
-    - **`Shift + Left-drag`** locks movement to the vertical `Y` axis, showing a dashed vertical guide line and live `ΔY` readout. Pressing or releasing `Shift` mid-drag re-anchors cleanly with zero jump.
+  - **Orbit / Pan / Zoom & Camera Controls:** Standard CAD mouse controls (Right-drag or Left-drag on empty space / Alt+Left-drag to orbit, Middle-drag to pan, Scroll to zoom). The floor grid is explicitly **non-raycastable** (`raycast = () => {}`) so users can orbit beneath `Y = 0` to pick underside faces without occlusion. Top-right controls provide `Undo`, `Redo`, a **`Persp | Ortho`** projection toggle (switching between `PerspectiveCamera` and `OrthographicCamera` with zero zoom jump), and **`Reset View (Home)`**.
+  - **Command-First Interaction Flow:** The assembly viewport defaults to **idle / select mode** (`activeTool: null`) where clicking a part selects it and dragging orbits cleanly without accidental part movement. Press a single-key shortcut (`G`, `R`, `P`, `M`, `F`, `D`) or click a button in the bottom floating toolbar to activate a command. Pressing **`Escape`**, **`Space`**, or clicking empty canvas (`< 5px` pointer travel — never fired after an orbit drag) cancels the active command (empty-canvas click also clears selection; pressing `Escape` while idle deselects the active part).
+  - **Always-On 3D Interference Overlay:** Any physical overlap between placed parts is continuously computed and rendered directly on top of the solid geometry as a red diagonal crosshatched volume (`#EF4444`) with red edge outlines (`depthTest: false`, non-raycastable), giving immediate visual warning of unintended collisions without obstructing picking or dragging.
   - **Bottom Floating Tool Bar:**
-    - `Move (G)` — direct drag + optional XYZ translate handles.
-    - `Rotate (R)` — 3-axis orbit gizmo centered on the part's bounding-box center, obeying Angle Snap.
-    - `Parallel (P)` — aligns **Face A** (amber, moving part) parallel to **Face B** (cyan, target part) with minimum rotation and no translation; includes `Flip 180°` toggle between opposing and co-directional.
-    - `Mate (M)` — aligns **Face A** opposing **Face B** (`nA = -nB`, face-to-face) and snaps them into direct contact.
-    - `Flush (F)` — aligns **Face A** co-directional with **Face B** (`nA = +nB`, same-side outer faces) and snaps them coplanar without ever flipping the part upside down.
-  - **Contextual Alignment Popover:** Appears once Face A and Face B are picked, allowing one-click **Make Parallel**, **Flip 180°**, **Mate (Face-to-Face)**, or **Flush (Same-Side)**.
+    - `Move (G)` — enables direct part dragging: `Left-drag` moves horizontally across the `XZ` plane (preserving elevation `Y`), while **`Shift + Left-drag`** locks movement to the vertical `Y` axis with a dashed drop line to `Y = 0` and live `ΔY` badge (toggling `Shift` mid-drag re-anchors with zero jump). Also exposes the **Move Assist `Auto-Mate`** section in the right sidebar.
+    - `Rotate (R)` — attaches a 3-axis world-space `TransformControls` orbit gizmo centered on the selected part's bounding-box center, obeying Angle Snap.
+    - `Parallel (P)` — 2-click command: click **Face A** (amber, moving part) then **Face B** (cyan, target part) to immediately align Face A parallel (`-nB`) to Face B with minimum rotation and no translation, pushing 1 undo snapshot and returning to idle. Displays a brief 4-second non-blocking **`Made parallel — Flip 180°`** toast to toggle between opposing and co-directional with one click.
+    - `Mate (M)` — 2-click command: clicking **Face B** immediately aligns Face A opposing Face B (`nA = -nB`, face-to-face) and translates along `nB` into direct contact, pushing 1 undo snapshot and returning to idle.
+    - `Flush (F)` — 2-click command: clicking **Face B** immediately aligns Face A co-directional with Face B (`nA = +nB`, same-side outer faces) and translates coplanar along `nB` without flipping, pushing 1 undo snapshot and returning to idle.
+    - `Measure (D)` — 2-click inspection tool supporting both same-part and cross-part face pairs. Once Face A and Face B are picked, renders a persistent amber-to-cyan dashed 3D dimension line with endpoint witness dots (or a cyan contact marker at `0"`) and opens the **Face Measurement** readout card displaying exact **Closest Distance** (fractional to `1/32"` + decimal inches, or `0" (Touching)`) and **Angle** (acute dihedral plane angle `0°–90°` + supplementary angle, or `0° (Parallel · opposing / co-directional)`). Stays active until cancelled (`Esc`, `Space`, `Clear`, or empty-canvas click) or until the user clicks another piece (which exits Measure and selects that piece). Pressing `D` or clicking `Measure (D)` while picks/results are shown clears the picks and immediately starts a fresh measurement.
 - **Right Sidebar (`Inspector`):**
-  - Displays the selected instance's editable label (e.g., `leg #4`) and parent part link (or warning badge if the parent part is temporarily missing due to a DSL edit).
+  - Displays the selected instance's editable label (e.g., `leg #4`) and clickable parent part link back to the Cut Editor (or amber `Part missing in Cut Editor` warning badge if temporarily orphaned by a DSL edit).
+  - **Move Assist (`Auto-Mate`, shown when `Move (G)` is active):** Prominent `< 1/4"` **`Auto-Mate`** button that snaps the selected part to nearby already-parallel faces across up to 3 linearly independent axes (both mates and flushes) with `< 1/4"` total translation and strictly zero rotation, showing a 4-second inline feedback pill (`Snapped 1 mate, 1 flush (3/16")` or `No parallel faces within 1/4"`).
   - Numeric inputs for Position (`X, Y, Z`, accepting positive/negative fractional inches like `-14 1/2"`) and Rotation (`X, Y, Z` in degrees).
   - **Snapping Controls:** Toggle + increment selectors for Grid Snap (`1/16"`, `1/8"`, `1/4"`, `1/2"`, `1"`) and Angle Snap (`15°`, `5°`, `1°`).
-  - Instance actions: **`Drop to Floor (Y=0)`**, `Duplicate (Ctrl+D)`, and `Delete (Del)`.
+  - Instance actions: **`Drop to Floor (Y=0)`**, **`Duplicate (Ctrl+D)`**, and **`Delete Instance`** (`Del`/`Backspace`).
 
 ### 2.3 Screen 3 — Cut List & PDF Export
 
@@ -92,12 +94,12 @@ flowchart LR
 
 **Layout & Interactions:**
 - **Left / Main Column (`Optimized Cut List & Shopping List`):**
-  - **Summary KPI Cards:** Raw lumber shopping list (`3 × 2x4 @ 8'-0"`, `1 × 1x6 @ 8'-0"`), overall Material Yield % with progress bar, and active Saw Kerf (`1/8"`).
-  - **1D Board Cutting Diagrams:** Scaled horizontal boards (`0"` to `96"`, or `120"`/`144"`/`168"`/`192"` if a longer board is required) showing each packed cut segment with part name, exact length, end-cut badge, kerf lines, and hatched offcut remainder.
-  - **Parts Schedule Table:** Summarizes every unique part instantiated in the assembly (`Part`, `Qty`, `Stock`, `Cut Length`, `End Cuts`).
+  - **Summary KPI Cards:** Raw lumber shopping list (`3 × 2x4 @ 8'-0"`, `1 × 1x6 @ 8'-0"` + total linear feet), overall Material Yield % with progress bar, and active Saw Kerf (`1/8"` + part/board counts).
+  - **True-Shape 1D Board Cutting Diagrams:** Scaled horizontal boards (`0"` to `96"`, or `120"`/`144"`/`168"`/`192"` when an oversized stock unit requires a longer board) with proportional tick rulers, recessed diagonal-hatched waste tracks, exact **top-down 2D convex hull cut shapes** (`\` positive miters, `/` negative miters, `/ \` triangles, 5-sided dog-ear pentagons) with dashed inner bevel crease lines, centroid/chord-aware labels, dark kerf bars, and diagonal-hatched offcut remainders. Hovering any segment shows exact tape-measure start/end stops and end-cut angles.
+  - **Parts Schedule Table:** Summarizes every unique part instantiated in the assembly (`Part`, `Qty`, `Stock`, `Length`, `End Cuts`, including any secondary/dog-ear trims).
 - **Right Column (`PDF Print Preview`):**
-  - Displays the **actual generated `jsPDF` document** inside Chrome's native PDF viewer (`<iframe src={pdfBlobUrl}>`), regenerated on tab entry or via a manual Refresh button. This guarantees 100% WYSIWYG parity between preview and download with **zero duplicated layout code**.
-  - Top-right primary **`Export PDF Plan`** button downloads `<project-name>-plan.pdf` directly from the generated blob.
+  - Displays the **actual generated `jsPDF` document** inside Chrome's native PDF viewer (`<iframe src={pdfBlobUrl}>`), regenerated immediately on tab entry (with a 250 ms debounce on live edits) or via a manual Refresh button. This guarantees 100% WYSIWYG parity between preview and download with **zero duplicated layout code**.
+  - Primary **`Export PDF Plan`** button downloads `<project-name>-plan.pdf` directly from the generated plan.
 
 ---
 
@@ -108,12 +110,12 @@ The Cut DSL is intentionally tiny, imperative, and line-oriented so users can wr
 ### 3.1 Measurements & Stock Presets
 
 **Measurement Parsing (Imperial Default):**
-All lengths are parsed into IEEE-754 floating-point inches (supporting optional leading `-` sign for Inspector inputs and negative angles, and rejecting zero denominators like `1/0"` with a syntax error):
-- Feet: `8'` → `96.0`
-- Inches & decimals: `32"`, `3.5"`, `32` → `32.0`, `3.5`, `32.0`
+All lengths are parsed into IEEE-754 floating-point inches (supporting optional leading `-` sign for Inspector inputs, negative `trim` offsets, and negative angles, while rejecting zero denominators like `1/0"` with a syntax error):
+- Feet: `8'`, `8.5'` → `96.0`, `102.0`
+- Inches & decimals: `32"`, `3.5"`, `32`, `12in` → `32.0`, `3.5`, `32.0`, `12.0`
 - Fractions & mixed numbers: `1/8"`, `3 1/2"`, `3-1/2"`, `-14 1/2"` → `0.125`, `3.5`, `3.5`, `-14.5`
-- Feet + inches: `8' 4 1/2"` → `100.5`
-- Angles: `15`, `-15°`, `15deg` → `15.0` / `-15.0` degrees (clamped to `(-85°, +85°)` to prevent degenerate cuts).
+- Feet + inches: `8' 4 1/2"`, `8'-4 1/2"` → `100.5`
+- Angles: `15`, `-15°`, `15deg`, `15 deg` → `15.0` / `-15.0` degrees (strictly within `(-85°, +85°)` to prevent degenerate cuts).
 
 **Nominal-to-Actual Dimensional Lumber Table (US S4S):**
 
@@ -127,7 +129,7 @@ All lengths are parsed into IEEE-754 floating-point inches (supporting optional 
 | `1x10` | `0.75" × 9.25"` | `2x10` | `1.5" × 9.25"` | | |
 | `1x12` | `0.75" × 11.25"` | `2x12` | `1.5" × 11.25"` | | |
 
-Custom rectangular stock is declared directly as `<thickness>x<width>` (e.g., `stock 1.25"x4.5" 8'`).
+Custom rectangular stock is declared directly as `<thickness>x<width>` (e.g., `stock 1.25"x4.5" 8'` or `stock 3/4"x5-1/2" 6'`).
 
 ### 3.2 Stock Local Coordinate Convention
 
@@ -144,26 +146,27 @@ Comments start with `#`. Blank lines are ignored. One command per line.
 
 **Piece Lifecycle, Active Piece (`@` / `@<name>`), and Discard (`_`) Rules:**
 - **Explicit active-piece handoff (`@` and `@<name>`):** `crosscut` and `rip` consume the active piece and produce two outputs (`-> <outA>, <outB>`), where each output is one of:
-  - `<name>` — a named part (not active)
+  - `<name>` — a named surviving part (not active)
   - `_` / `_<name>` — a discarded piece (not active)
   - `@` — the new **anonymous active piece**
-  - `@<name>` — a **named active piece** that both assigns the resulting piece to `<name>` and immediately selects it as the active piece (shorthand for naming + `select <name>`). Using `@_<name>` (e.g., `@_temp`) creates a discarded named active piece; bare `@_` is a static error (use `@` for an anonymous active piece).
+  - `@<name>` — a **named active piece** that assigns the resulting piece to `<name>` **and** immediately sets it active in one step (shorthand for naming + `select <name>`). Using `@_<name>` (e.g., `@_temp`) creates a named discarded active piece; bare `@_` is a **static error** (use `@` for an anonymous active piece).
   - Examples:
-    - `crosscut 32" miter 15 -> leg, @` names the first piece `leg` and makes the second piece the new anonymous active piece.
-    - `crosscut 32" miter 15 -> @, x` makes the first piece the new anonymous active piece and names the second piece `x`.
+    - `crosscut 32" miter 15 -> leg, @` names the first piece `leg` and makes the second piece the anonymous active piece.
+    - `crosscut 32" miter 15 -> @, x` makes the first piece the anonymous active piece and names the second piece `x`.
     - `crosscut 10" miter 45 -> @gusset, _` names the first piece `gusset` **and** keeps it active so a following `trim left 0" miter -45` operates directly on `gusset` without a separate `select gusset`.
-    - `crosscut 32" -> leg, @rest` names `rest` and makes it active; if a subsequent `crosscut` or `rip` splits it, `rest` is consumed just like any other active piece.
+    - `crosscut 32" -> leg, @rest` names `rest` and sets it active; if a subsequent `crosscut` or `rip` splits it, `rest` is consumed like any other active piece.
   - At most **one** output per split may be active (`@` or `@<name>`): `-> @, @`, `-> @a, @b`, `-> @a, @`, and `-> @, @b` are all **static errors**.
   - If **neither** output is active (e.g., `crosscut 14" -> brace, _`), the active piece is cleared (`none`). Calling any command that requires an active piece (`trim`, `crosscut`, `rip`) while no active piece is set is a **static error**.
 - **`trim` preserves the active piece:** Whether the active piece is anonymous (`@` or unnamed `stock`) or named (`@gusset` / `select leg` / `stock ... as rail`), `trim` mutates it in place and leaves it active.
-- **Surviving parts vs. discarded pieces:** Only final surviving leaf pieces with a non-`_` name at the end of the script are emitted to the Assembly Parts Library. Any piece named bare `_` (reusable without duplicate-name errors), prefixed with `_` (e.g., `_offcut`, `@_temp`), or left anonymous (`@` / unnamed `stock`) is excluded from the Assembly Parts Library (while still visible in the Cut Editor 3D preview).
+- **Negative `trim` Distances (Corner Chamfers & Dog-Ears):** `trim <left|right> <dist>` accepts `dist < 0` when combined with a non-zero `miter` or `bevel` angle. Because the cut plane is anchored at `minX + dist` (for `left`) or `maxX - dist` (for `right`), a negative offset shifts the long-point anchor outside the board so the angled blade clips only a corner chamfer, dog-ear, or partial end bevel — for example, `trim left -2.5" miter 45` on a `2x4` (`3.5"` wide) clips a `1" × 1"` dog-ear off one corner while leaving the remaining `2.5"` end square. Passing `dist < 0` with `0°` miter and `0°` bevel is a **static error** (`Negative trim distance requires a non-zero miter or bevel angle`); if the negative-offset plane misses the polyhedron entirely (`status === 'unchanged'`), the evaluator emits a **runtime warning** (`trim cut misses the piece (no material removed)`).
+- **Surviving parts vs. discarded pieces:** Only final surviving leaf pieces with a non-`_` name at the end of the script are emitted to the Assembly Parts Library. Any piece named bare `_` (reusable without duplicate-name errors), prefixed with `_` (e.g., `_offcut`, `@_temp`), or left anonymous (`@` / unnamed `stock`) is excluded from the Assembly Parts Library (while still visible muted in the Cut Editor 3D preview).
 - Duplicate non-`_` surviving part names (including `@foo` paired with `foo` on the same line or across lines) are rejected with an inline diagnostic error.
 
 | Command | Syntax | Behavior |
 | --- | --- | --- |
 | **Stock** | `stock <nominal \| TxW> <length> [as <name>]` | Creates a new rectangular board and sets it as the **active piece** (anonymous if `as <name>` is omitted). |
-| **Select** | `select <name>` | Sets an existing named piece as the **active piece** for subsequent cuts. |
-| **Trim** | `trim <left\|right> <dist> [miter <deg>] [bevel <deg>]` | Requires an active piece. Cuts `dist` inward (measured by **long-point overall extent**) from the `left` (`minX`) or `right` (`maxX`) end in place, discarding the trimmed sliver and **maintaining the same active piece**. Also accepts a **negative `dist`** when combined with a non-zero `miter` or `bevel` so the plane starts outside the board to cut corner chamfers, dog-ears, or partial end bevels (e.g., `trim left -2.5" miter 45` on a `2x4` clips a `1"` dog-ear; emits a warning if the cut misses the piece entirely). |
+| **Select** | `select <name>` | Sets an existing live named piece as the **active piece** for subsequent cuts. |
+| **Trim** | `trim <left\|right> <dist> [miter <deg>] [bevel <deg>]` | Requires an active piece. Cuts `dist` inward (measured by **long-point overall extent**) from the `left` (`minX`) or `right` (`maxX`) end in place, discarding the trimmed sliver (with kerf) and **maintaining the same active piece**. Supports `0"` to angle an end without shortening it, and **negative `dist`** with non-zero `miter`/`bevel` for corner chamfers, dog-ears, or partial end bevels. |
 | **Crosscut** | `crosscut <dist> [from left\|right] [miter <deg>] [bevel <deg>] -> <outA>, <outB>` | Requires an active piece. Consumes it and splits across the grain so `<outA>` has exact **long-point length `dist`** from the `left` (default) or `right` end, deducting full `kerf` strictly from `<outB>`. Sets the active piece to whichever output is `@` or `@<name>`, or clears it (`none`) if neither output is active. |
 | **Rip** | `rip <width> [from front\|back] [bevel <deg>] -> <outA>, <outB>` | Requires an active piece. Consumes it and splits lengthwise along the grain so `<outA>` has exact width `width` from the `front` (`maxZ`, default) or `back` (`minZ`) edge, deducting full `kerf` strictly from `<outB>`. Sets the active piece to whichever output is `@` or `@<name>`, or clears it (`none`) if neither output is active. |
 
@@ -196,12 +199,17 @@ trim left 0" miter -45
 
 No throwaway remainder variables (`rem1`, `rem2`) are needed: `@` explicitly hands the remainder forward to the next cut, `crosscut 14" -> brace, _` clears the active piece and discards the tail offcut, and `select leg` / `select gusset` re-select those named parts for in-place `trim` operations — leaving **only** the 4 intended parts (`leg`, `top_beam`, `brace`, `gusset`) in the Assembly Parts Library.
 
-Using the `@<name>` active-binding shortcut, the gusset block can also be written without an explicit `select`:
+Using the `@<name>` active-binding shortcut, the gusset block can also be written in two lines without `select`, and negative `trim` distances cut corner chamfers directly on any piece:
 
 ```text
 stock 1x6 4'
 crosscut 10" miter 45 -> @gusset, _
 trim left 0" miter -45
+
+# Dog-ear chamfer example on a 2x4 (clips a 1" × 1" corner)
+stock 2x4 4'
+crosscut 24" -> @rail, _
+trim left -2.5" miter 45
 ```
 
 ### 3.5 Parser, Static Checks, Evaluator & Mid-Edit Resilience
@@ -214,50 +222,61 @@ DSL Text ──▶ Line Tokenizer ──▶ AST Statements + Static Active-Piece
                        (calls Convex Half-Space Split)
                                        │
                                        ▼
-           { parts: Map<name, PartDef>, cutPlanes: CutPlaneMeta[], diagnostics: Diagnostic[] }
+      { parts: Map<name, ConvexPart>, previewParts: ConvexPart[],
+        cutPlanes: CutPlaneMeta[], diagnostics: Diagnostic[] }
 ```
 
-- **Static & Runtime Diagnostics:** Static checks immediately flag missing active piece (e.g., `Line 7: crosscut requires an active piece; previous split did not bind '@' or '@name'`), double active outputs (`-> @, @`, `-> @a, @b`, `-> @a, @`), invalid `@_` / `@<name>` targets, unknown `select` targets, and duplicate non-`_` part names. Runtime checks flag bounds errors (e.g., `Line 5: crosscut 40" exceeds remaining length 28 3/4"`). All diagnostics report exact line numbers while preserving geometry produced by prior valid lines.
-- **Orphan Protection During Editing:** Assembly instances reference `partId`. If a transient typo or length increase temporarily invalidates or omits a part in the DSL, existing Assembly instances are **never deleted** — they retain their last valid cached `ConvexPart` geometry and display a subtle amber warning badge (`Part missing in Cut Editor`) until the script is fixed.
+- **Static & Runtime Diagnostics:** Static checks immediately flag missing active piece (e.g., `crosscut requires an active piece; previous split did not bind '@' or '@name'`), double active outputs (`-> @, @`, `-> @a, @b`, `-> @a, @`, `-> @, @b`), bare `@_`, negative `trim` distance with `0°` miter and `0°` bevel, unknown or already-consumed `select` targets, and duplicate surviving non-`_` part names. Runtime checks flag bounds errors (e.g., `crosscut 40" exceeds remaining length 28 3/4"`) and miss warnings on negative-offset trims. All diagnostics report exact 1-based line numbers while preserving geometry produced by prior valid lines.
+- **Orphan Protection During Editing:** Assembly instances reference `partId`. If a transient typo or length increase temporarily invalidates or omits a part in the DSL, existing Assembly instances are **never deleted** — they retain their last valid cached `ConvexPart` geometry and display an amber warning badge (`Part missing in Cut Editor`) until the script is fixed.
 
 ---
 
 ## 4. 3D Geometry Engine (Convex Half-Space Splitting)
 
-Because v1 supports rectangular stock and planar cuts only, **every valid woodworking part is strictly a convex polyhedron**. Exploiting this invariant eliminates the need for OpenCASCADE/WASM or general CSG mesh booleans.
+Because v1 supports rectangular stock and planar cuts only, **every valid woodworking part is strictly a convex polyhedron**. Exploiting this invariant eliminates the need for OpenCASCADE/WASM or general CSG mesh booleans and directly powers cut evaluation, exact polygon measurement, and exact 3D interference volume computation.
 
 ### 4.1 Core Data Model & Canonical Part Origin
 
 ```ts
+export interface CutMeta {
+  lineNumber: number;
+  kind: 'crosscut' | 'rip' | 'trim';
+  miterDeg: number;
+  bevelDeg: number;
+  /** Which side of the kept piece this cut face sits on */
+  side?: 'left' | 'right' | 'front' | 'back';
+  /** Exact requested cut distance/offset in inches (may be negative for dog-ear trims) */
+  distance?: number;
+}
+
 export interface Face {
   id: string;                 // Ephemeral logical face ID per evaluation (not persisted)
   normal: Vec3;               // Unit outward normal in part-local coordinates
   vertices: Vec3[];           // Counter-clockwise ordered coplanar polygon vertices
   centroid: Vec3;             // Area-weighted polygon centroid
   origin: 'stock' | 'cut';
-  cutMeta?: {
-    lineNumber: number;
-    kind: 'crosscut' | 'rip' | 'trim';
-    miterDeg: number;
-    bevelDeg: number;
-  };
+  cutMeta?: CutMeta;
 }
 
 export interface ConvexPart {
-  id: string;                 // Part name from DSL
-  stockProfile: StockProfile; // e.g., { label: '2x4', thickness: 1.5, width: 3.5 }
+  id: string;                 // Part name from DSL (or internal preview ID)
+  stockProfile: StockProfile; // e.g., { label: '2x4', thickness: 1.5, width: 3.5, isNominal: true }
   faces: Face[];              // Guaranteed watertight convex polyhedron, centered at (0,0,0)
   // Exact dimensions in original stock grain frame (X=length, Y=thickness, Z=width)
   dimensions: { length: number; thickness: number; width: number };
-  // Stock-space placement & exploded vector used strictly by CutPreviewScene
+  // Stock-space placement & exploded vector used by CutPreviewScene & Stock-Unit optimizer
   previewTransform: { stockCenter: Vec3; explodeOffset: Vec3 };
+  sourceLine?: number;        // 1-based DSL line that produced/named this piece
+  stockIndex?: number;        // 0-based stock board index for multi-stock layout & grouping
+  discarded?: boolean;        // True for `_`, `_name`, or anonymous preview-only pieces
 }
 ```
 
 - **Re-Zeroed Part Origin:** After evaluation finishes, each emitted `ConvexPart` has its vertices translated by `-stockCenter` so its local `(0, 0, 0)` is its **axis-aligned bounding-box center** `(cx, cy, cz)`. This ensures:
   1. Rotating any part in Assembly spins cleanly around its center (never orbiting at a 32" radius).
   2. Editing an upstream `trim` or earlier piece on a shared board never shifts already-placed downstream parts in the Assembly.
-- **Exploded Preview Propagation:** Every split node accumulates `explodeOffset` on its two children (`±0.5 * gap * n_cut`, propagated to all descendants), so boards with both `crosscut` and `rip` operations explode cleanly without pieces colliding.
+  3. `previewTransform.stockCenter` and `stockIndex` preserve each piece's exact stock-local placement for both the Cut Editor viewport and the Cut List's Stock-Unit grouping.
+- **Exploded Preview Propagation:** Every split node recursively computes collision-free cumulative `explodeOffset` shifts along its cut normal across left and right subtrees, so boards with both `crosscut` and `rip` operations explode cleanly without pieces colliding.
 
 ### 4.2 Half-Space Split Algorithm (~150 Lines of TypeScript)
 
@@ -266,14 +285,14 @@ Given a convex polyhedron and a cut plane $\Pi = (\hat{n}, d)$ where $\hat{n}$ p
 - **Shop Stop-Block Kerf Semantics:**
   - **`<partA>` (measured side)** is clipped strictly at the exact requested plane: $\hat{n} \cdot p \le d$. Thus `crosscut 32"` produces an **exact `32.000"`** part — never `31 15/16"`.
   - **`<partB>` (remainder side)** absorbs the full saw kerf $k$ perpendicular to the blade: $\hat{n} \cdot p \ge d + k$.
-  - **`trim`** clips the active piece at $\hat{n} \cdot p \ge d$ (removing exactly `dist` from the trimmed end, with the blade kerf falling inside the discarded waste sliver).
+  - **`trim`** clips the active piece at $\hat{n}_{\text{keep}} \cdot p \le d_{\text{keep}}$ (removing `dist` from the trimmed end, with the blade kerf falling inside the discarded waste sliver).
 
 For each half-space clip ($\hat{n}_{\text{out}} \cdot p \le d_{\text{clip}}$, with epsilon $\epsilon = 10^{-6}$):
 
 1. **Coplanar / No-Op Guard:**
    - Classify all polyhedron vertices by signed distance $s_i = \hat{n}_{\text{out}} \cdot v_i - d_{\text{clip}}$.
-   - If every vertex satisfies $s_i \le \epsilon$, the entire piece already lies on the kept side — return the original polyhedron unchanged (prevents duplicate coplanar faces on `trim left 0"` with `0°` angles).
-   - If every vertex satisfies $s_i \ge -\epsilon$, the resulting half is empty (emit a bounds diagnostic).
+   - If every vertex satisfies $s_i \le \epsilon$, the entire piece already lies on the kept side — return `status: 'unchanged'` with the original polyhedron (prevents duplicate coplanar faces on `trim left 0"` with `0°` angles, and lets the evaluator emit a warning when a negative-offset `trim` misses the piece).
+   - If every vertex satisfies $s_i \ge -\epsilon$, the resulting half is empty (`status: 'empty'`, emitting a bounds diagnostic).
 2. **Clip Existing Faces (Sutherland-Hodgman):**
    - For each face, skip/drop it if all of its vertices lie on the cut plane ($|s_i| \le \epsilon$ for all vertices) — it will be replaced cleanly by the new cap face without creating duplicate coplanar faces.
    - Otherwise clip the face polygon against $s \le 0$; whenever an edge crosses zero, emit $p = v_a + \frac{-s_a}{s_b - s_a}(v_b - v_a)$ and record $p$ into `capPoints`.
@@ -283,7 +302,7 @@ For each half-space clip ($\hat{n}_{\text{out}} \cdot p \le d_{\text{clip}}$, wi
    - Build a strictly **right-handed** orthonormal basis $(\hat{u}, \hat{v})$ on the cut plane:
      - Pick arbitrary non-parallel reference $\hat{r}$ (`(0,1,0)` if $|\hat{n}_{\text{out}} \cdot (0,1,0)| < 0.9$, else `(1,0,0)`).
      - $\hat{u} = \text{normalize}(\hat{r} \times \hat{n}_{\text{out}})$, and **$\hat{v} = \hat{n}_{\text{out}} \times \hat{u}$** (guarantees $\hat{u} \times \hat{v} = +\hat{n}_{\text{out}}$, outward CCW winding!).
-   - Sort `capPoints` by $\operatorname{atan2}((p - c) \cdot \hat{v},\; (p - c) \cdot \hat{u})$ and append the new `Face` with `origin: 'cut'` and area-weighted centroid.
+   - Sort `capPoints` by $\operatorname{atan2}((p - c) \cdot \hat{v},\; (p - c) \cdot \hat{u})$ and append the new `Face` with `origin: 'cut'`, full `cutMeta` (including `side` and `distance`), and area-weighted centroid.
 
 ### 4.3 Long-Point Cut Anchoring & Compound Angle Normals
 
@@ -296,11 +315,11 @@ For each half-space clip ($\hat{n}_{\text{out}} \cdot p \le d_{\text{clip}}$, wi
   $$\hat{n}_{\text{rip}} = R_X(\beta) \cdot (0, 0, 1)^T = (0,\; \sin\beta,\; \cos\beta)$$
   Flip sign to $-\hat{n}_{\text{rip}}$ when cutting `from front` (so `<partA>` is the `maxZ` front side).
 
-**Continuous Long-Point Anchoring (No `dist = 0"` Discontinuity):**
+**Continuous Long-Point Anchoring (Seamless across Positive, Zero, and Negative `trim` Offsets):**
 To guarantee that `<partA>` has an exact **long-point overall extent** equal to `dist` (matching shop tape-measure measurements and the Cut List Optimizer's `cutLength`):
 - For `crosscut <dist> from left` (or `trim left <dist>`): let $x_{\text{start}} = \min_{v \in \text{piece}} v.x$. Place the cut plane so its **maximum X intersection** across the piece's cross-section equals $x_{\text{target}} = x_{\text{start}} + \text{dist}$:
   $$d = \max_{v \in \text{cross-section corners at } x_{\text{target}}} (\hat{n}_{\text{cut}} \cdot v)$$
-  When `dist = 0"` on `trim left 0" miter 15`, $x_{\text{target}} = x_{\text{start}}$ and the plane passes smoothly through the exact leading corner(s) at `minX` with zero discontinuity as `dist → 0`!
+  When `dist = 0"` on `trim left 0" miter 15`, $x_{\text{target}} = x_{\text{start}}$ and the plane passes smoothly through the exact leading corner(s) at `minX` with zero discontinuity. When `dist < 0` with a non-zero angle (e.g., `trim left -2.5" miter 45` on a `2x4`), $x_{\text{target}}$ lies outside `minX` so only the angled sweep across the board's width/thickness intersects the corner, cleanly producing a dog-ear chamfer.
 - Symmetrically for `from right` (`trim right`): let $x_{\text{start}} = \max_{v \in \text{piece}} v.x$, $x_{\text{target}} = x_{\text{start}} - \text{dist}$, and anchor $d$ at the extreme vertex of the cross-section at $x_{\text{target}}$ along $-\hat{n}_{\text{cut}}$.
 - Symmetrically for `rip <width> from front|back`: anchor $d$ so the long-point width of `<partA>` along `Z` equals `width`.
 
@@ -310,13 +329,13 @@ When converting `ConvexPart` to a `THREE.BufferGeometry`:
 - Each convex `Face` with $m$ vertices is fan-triangulated into $m - 2$ triangles: `(v0, v1, v2), (v0, v2, v3), ...`.
 - Store a parallel array `triangleToFaceId: string[]` on `mesh.userData`.
 - When Three.js `Raycaster` hits triangle `hit.faceIndex`, `mesh.userData.triangleToFaceId[hit.faceIndex]` resolves the exact logical `Face` in $O(1)$ time.
-- Highlighting Face A or Face B renders a translucent overlay polygon (`THREE.Mesh` with `polygonOffset`) directly from `face.vertices`, plus a `THREE.ArrowHelper` starting at `face.centroid` (area-weighted) along `face.normal`.
+- Highlighting Face A or Face B renders a translucent overlay polygon (`THREE.Mesh` with `polygonOffset`) and perimeter loop directly from `face.vertices`, plus a `THREE.ArrowHelper` starting at `face.centroid` (area-weighted) along `face.normal`.
 
 ---
 
-## 5. 3D Assembly Interaction & Face Alignment Math
+## 5. 3D Assembly Interaction, Alignment, Measurement & Interference
 
-### 5.1 Coordinate System & Instance Model
+### 5.1 Coordinate System, Instance Model & Dual-Camera Projection
 
 - **World Space:** Right-handed Y-up (`X/Z` = workshop floor at `Y = 0`, `+Y` = vertical up).
 - **Assembly Instance:**
@@ -331,13 +350,15 @@ When converting `ConvexPart` to a `THREE.BufferGeometry`:
   ```
 - Storing rotation as a **unit quaternion** avoids gimbal lock when combining arbitrary rotations with face-alignment operations. Euler angles (`XYZ` degrees) are derived on the fly strictly for Inspector display/edits.
 - Newly spawned instances compute their world-space `minY` and offset `position.y += -minY` so they spawn resting cleanly on `Y = 0`. The Inspector's **`Drop to Floor (Y=0)`** button applies the same offset after any rotation.
+- **Perspective / Orthographic Projection Toggle (`Persp | Ortho`):** `AssemblyScene` maintains a paired `THREE.PerspectiveCamera` and `THREE.OrthographicCamera` sharing a single `activeCamera` reference used by `OrbitControls`, `TransformControls`, raycasting, dragging, and badge projection. Switching from perspective to orthographic computes `halfH = (dist * tan(fov / 2)) / perspZoom` at `orbitControls.target` and sets `left/right/top/bottom` accordingly; switching back restores the equivalent camera distance from `currentHalfH / tan(fov / 2)`. Viewport resize and `Reset View (Home)` synchronize both cameras so toggling projection never causes a zoom jump.
 
-### 5.2 Dragging (`XZ` Floor Plane) & `Shift`-Dragging (Vertical `Y`)
+### 5.2 Command-First UX & Dragging (`XZ` Floor Plane / `Shift`-Y Vertical)
 
-- **Horizontal Drag (default):**
+- **Command-First State Machine:** `activeTool: AssemblyTool | null` starts at `null` (idle/select mode). Clicking a part while idle selects it; dragging on the canvas orbits freely. Activating a tool (`G` Move, `R` Rotate, `P` Parallel, `M` Mate, `F` Flush, `D` Measure) enters that mode until the user cancels (`Escape`, `Space`, or empty-canvas click with `< 5px` pointer travel) or completes a 2-face alignment (`P`/`M`/`F`), which automatically applies and returns `activeTool` to `null`.
+- **Horizontal Drag (`Move (G)`, default):**
   1. On pointer-down on a part, compute ray-mesh hit point $p_0$ and record starting position $P_0$.
   2. Intersect cursor ray with horizontal plane $\Pi_{\text{horiz}} : y = p_0.y$.
-  3. **Grazing-Angle Guard:** If the ray-plane intersection parameter $t \le 0$ or $|\text{ray.dir}.y| < 0.05$ (camera nearly level with the floor), ignore the unstable intersection (or clamp per-frame step) so the part can never teleport behind the camera or to infinity.
+  3. **Grazing-Angle Guard:** If the ray-plane intersection parameter $t \le 0$ or $|\text{ray.dir}.y| < 0.05$ (camera nearly level with the floor), ignore the unstable intersection (and clamp per-drag delta) so the part can never teleport behind the camera or to infinity.
   4. Apply displacement $\Delta = (p_t.x - p_0.x,\; 0,\; p_t.z - p_0.z)$ to $P_0$ (snapped to Grid Snap step $s$ if enabled).
 - **Vertical Drag (`Shift` held — seamless mid-drag toggling):**
   1. Re-anchor $(p_0, P_0)$ on **both** `Shift` keydown **and** `Shift` keyup mid-drag so switching between horizontal and vertical movement never jumps.
@@ -345,69 +366,113 @@ When converting `ConvexPart` to a `THREE.BufferGeometry`:
      - Let $h = (\text{camFwd}.x,\; 0,\; \text{camFwd}.z)$.
      - **Top-Down Guard:** If $\|h\| < 10^{-3}$ (looking straight down), fall back to $\hat{n}_{\text{cam}} = \text{normalize}(\text{camRight} \times (0, 1, 0))$ (or `(0, 0, 1)`), eliminating any `0/0` `NaN` corruption.
      - Otherwise $\hat{n}_{\text{cam}} = h / \|h\|$.
-  3. Intersect cursor ray with $\Pi_{\text{vert}}$ (rejecting $t \le 0$), apply only $\Delta = (0,\; p_t.y - p_0.y,\; 0)$ (grid-snapped if enabled), and draw a dashed vertical drop line to `Y = 0` with an elevation badge.
+  3. Intersect cursor ray with $\Pi_{\text{vert}}$ (rejecting $t \le 0$), apply only $\Delta = (0,\; p_t.y - p_0.y,\; 0)$ (grid-snapped if enabled), and draw a dashed vertical drop line + floor ring to `Y = 0` with a live `ΔY` badge.
 
 ### 5.3 Explicit Alignment Tools: `Parallel`, `Mate`, and `Flush`
 
 Given **Face A** on Moving Instance $M$ (world outward normal $\hat{n}_A$, area-weighted world centroid $c_A$) and **Face B** on Target Instance $T$ (world outward normal $\hat{n}_B$, world centroid $c_B$):
 
-#### Core Shortest-Arc Rotation Helper: `alignNormal(nA, targetDir)`
+#### Core Shortest-Arc Rotation Helper: `computeShortestArcRotation(nA, targetDir)`
 Computes the unique minimum-geodesic-angle quaternion $q_{\Delta} \in SO(3)$ taking $\hat{n}_A \mapsto \hat{t}$ with **zero roll/twist around the face normal** (minimum possible effect on all other axes):
 - $d = \operatorname{clamp}(\hat{n}_A \cdot \hat{t},\; -1,\; 1)$.
 - If $d > 1 - 10^{-6}$: $q_{\Delta} = \text{Identity}$.
 - If $d < -1 + 10^{-6}$ (exact 180° antiparallel): choose a clean spin axis perpendicular to $\hat{n}_A$:
-  - If $|\hat{n}_A \cdot (0, 1, 0)| < 0.1$ (a vertical face on a horizontal board): use **$\hat{u} = (0, 1, 0)$** directly (spins the board flat on the floor rather than flipping it upside down!).
+  - If $|\hat{n}_A \cdot (0, 1, 0)| < 0.1$ (a vertical face on a horizontal board): use **$\hat{u} = (0, 1, 0)$** (orthogonalized against $\hat{n}_A$ if needed) so horizontal boards spin flat on the floor rather than flipping upside down.
   - Otherwise: pick $\hat{r} = (0, 1, 0)$ if $|\hat{n}_A \cdot (0, 1, 0)| < 0.9$, else $(1, 0, 0)$, and set $\hat{u} = \text{normalize}(\hat{n}_A \times \hat{r})$.
   - $q_{\Delta} = \operatorname{AxisAngle}(\hat{u}, \pi)$.
 - General case: $\hat{u} = \text{normalize}(\hat{n}_A \times \hat{t})$, $\theta = \arccos(d)$, $q_{\Delta} = \operatorname{AxisAngle}(\hat{u}, \theta)$.
 - **Pivot around Face A's centroid** $c_A$ (rotates in place without swinging across the scene):
   $$q_{\text{new}} = \text{normalize}(q_{\Delta} \cdot q_{\text{old}}), \qquad P_{\text{new}} = c_A + q_{\Delta} \cdot (P_{\text{old}} - c_A)$$
 
-#### Three Unambiguous User Tools
+#### Three Immediate 2-Click User Tools
 
 | Tool | Target Normal $\hat{t}$ | Translation Along $\hat{n}_B$ | Workshop Use Case |
 | --- | --- | --- | --- |
-| **`Parallel (P)`** | Default $-\hat{n}_B$; **`Flip 180°`** toggles between $-\hat{n}_B$ and $+\hat{n}_B$ | None | Match two faces' angle while keeping current separation |
+| **`Parallel (P)`** | Default $-\hat{n}_B$; 4s **`Flip 180°`** toast toggles between $-\hat{n}_B$ and $+\hat{n}_B$ | None | Match two faces' angle while keeping current separation |
 | **`Mate (M)`** | Opposing ($-\hat{n}_B$, face-to-face) | $\Delta P = \big((c_B - c_A') \cdot \hat{n}_B\big)\,\hat{n}_B$ | Butt a leg against a beam, join apron to leg |
 | **`Flush (F)`** | Co-directional ($+\hat{n}_B$, same-side) | $\Delta P = \big((c_B - c_A') \cdot \hat{n}_B\big)\,\hat{n}_B$ | Align two outer faces flush on the same plane without flipping |
 
-Because translation in both **Mate** and **Flush** is strictly along $\hat{n}_B$, the moving part experiences zero lateral sliding parallel to Face B.
+Clicking Face B on a different part immediately executes the alignment, pushes a single undo snapshot, selects the moved part, and clears both `activeTool` and face picks. Translation in **Mate** and **Flush** is strictly along $\hat{n}_B$, so the moving part experiences zero lateral sliding parallel to Face B.
+
+### 5.4 Move-Mode Zero-Rotation `Auto-Mate` (`autoMateInstance`)
+
+When positioning parts with `Move (G)`, woodworkers often drag a part close to its final home and want it to snap cleanly against all adjacent faces simultaneously without twisting or spinning. **`autoMateInstance(moving, parts, allInstances, maxDistance = 0.25)`** in `src/geometry/alignment.ts` performs a strictly **translation-only** multi-axis snap:
+
+1. **Candidate Collection:** Compare every face $A$ on `moving` against every face $B$ on every other instance:
+   - Require normals to be already parallel within $0.5^\circ$ ($|\hat{n}_A \cdot \hat{n}_B| \ge \cos 0.5^\circ$).
+   - Require signed plane offset $|\delta| = |(c_B - c_A) \cdot \hat{n}_B| < 0.25"$ **and** exact 3D face-to-face polygon distance (`measureFaces`) $< 0.25"$ (preventing snaps to distant coplanar faces across the workshop).
+   - Classify $\hat{n}_A \cdot \hat{n}_B < 0$ as `'mate'` and $> 0$ as `'flush'`.
+2. **Greedy Linearly Independent Multi-Axis Solve (up to 3 Axes):**
+   - Sort candidates by smallest $|\delta|$ (breaking ties in favor of `'mate'` over `'flush'`, then smallest 3D face distance).
+   - Iteratively accept up to 3 candidates whose target normals are linearly independent ($|\hat{n}_i \cdot \hat{n}_0| \le 0.999$ for axis 2; $|\hat{n}_2 \cdot \text{normalize}(\hat{n}_0 \times \hat{n}_1)| \ge 0.05$ for axis 3).
+   - At each step, solve the exact minimum-norm linear system $\hat{n}_i \cdot \Delta P = \delta_i$ (locking already-coplanar constraints with $|\delta| \le 10^{-5}"$ to `0` so previously mated axes never drift).
+   - Accept the constraint only if the combined translation satisfies $\|\Delta P\| < 0.25"$.
+3. **Output:** Applies $P_{\text{new}} = P_{\text{old}} + \Delta P$ with `quaternion` strictly untouched, pushes 1 undo snapshot when $\|\Delta P\| > 10^{-6}"$, and returns counts of applied mates/flushes plus `totalMoveDistance` for inline feedback in the Move Assist sidebar.
+
+### 5.5 Exact 3D Face Measurement Tool (`Measure (D)`)
+
+`measureFaces(faceA, instA, faceB, instB)` in `src/geometry/measurement.ts` computes the exact 3D geometric relationship between any two convex polygon faces (on the same part or across different parts):
+
+- **Angles:**
+  - Outward normal angle: $\theta_{\text{normal}} = \arccos(\operatorname{clamp}(\hat{n}_A \cdot \hat{n}_B, -1, 1)) \in [0^\circ, 180^\circ]$.
+  - Acute dihedral plane angle: $\theta_{\text{plane}} = \arccos(|\hat{n}_A \cdot \hat{n}_B|) \in [0^\circ, 90^\circ]$ (with supplementary angle $180^\circ - \theta_{\text{plane}}$ shown in the UI).
+  - Parallel classification (within $0.05^\circ$): `'codirectional'`, `'opposing'`, or `'none'`.
+- **Exact Closest Euclidean Distance & Witness Points (`pointA`, `pointB`):**
+  1. **Polygon–Polygon Overlap / Line Intersection:** For non-parallel planes, intersects both polygon boundaries with the opposite plane along $\hat{n}_A \times \hat{n}_B$ and finds closest points on the resulting collinear segments. For strictly parallel planes, projects both convex polygons into Plane A's 2D orthonormal basis, clips via 2D Sutherland-Hodgman (`clipConvexPolygon2D`), and uses the overlap centroid to produce a centered perpendicular witness pair.
+  2. **Vertex-to-Face Orthogonal Projections:** Projects every vertex of A onto Plane B (and vice versa) and checks inclusion via CCW inward edge half-planes (`isPointInConvexPolygon`).
+  3. **All Edge-to-Edge 3D Segment Pairs:** Evaluates exact 3D segment–segment closest points across all edge pairs (choosing overlap midpoints for parallel overlapping edges).
+  4. **Zero-Distance Snapping:** Distances $\le 10^{-10}"$ snap cleanly to exact `0"` with shared midpoint witness.
+- **3D Visuals & Lifecycle:** Renders an amber-to-cyan dashed 3D `THREE.Line` (`depthTest: false`, non-raycastable) between `pointA` and `pointB` with spherical witness dots (or a single cyan contact dot when touching). Stays active after picking two faces until cancelled (`Esc`, `Space`, `Clear`, empty-canvas click) or until clicking another piece (which exits Measure and selects that piece); pressing `D` or clicking `Measure (D)` while picks/results are shown clears picks and immediately starts a new measurement.
+
+### 5.6 Always-On 3D Convex Interference Overlay (`src/geometry/interference.ts`)
+
+Because every placed part is a watertight convex polyhedron, exact solid interference between any pair of instances is itself a convex polyhedron computed in pure TypeScript with zero CSG fragility:
+
+1. **Shrunk-AABB Broad-Phase:** Precompute world-space AABBs for all instances and skip any pair whose axis overlaps do not strictly exceed `INTERFERENCE_AABB_EPS = 1e-3"` — immediately rejecting separated, mated, or flush parts in $O(1)$.
+2. **Exact Sequential Half-Space Clipping:** For candidate overlapping pairs, transform Part A's faces to world space (`transformPartToWorld`), extract Part B's outward world half-spaces, and clip Part A sequentially through every half-space of Part B using `clipPartByHalfSpace`.
+3. **Volume Filter:** Compute exact polyhedron volume via the divergence theorem (`computePartVolume`) and discard grazing/coplanar/edge-only contacts with `volume <= INTERFERENCE_VOLUME_EPS` (`1e-4` cu in). This guarantees **zero false positives** on flush/mated joints and the default Sawhorse assembly.
+4. **Always-On Rendering:** `AssemblyScene` rebuilds the interference overlay group on every scene sync, assigning uniform world-space triplanar/box UVs (`applyWorldBoxUVs`) to each overlap mesh, rendering a seamlessly tileable `#EF4444` diagonal crosshatch texture over a translucent red fill plus `#EF4444` edge outlines (`depthTest: false`, `depthWrite: false`, `renderOrder: 20–21`, `raycast = NOOP_RAYCAST`).
 
 ---
 
-## 6. Cut-List Optimization Engine (Strictly 1D)
+## 6. Cut-List Optimization Engine (Stock-Unit Grouped, Strictly 1D)
 
-The Cut List answers one practical question: *"What raw lumber should I buy at the store, and where do I make each cut to waste the least wood?"*
+The Cut List answers one practical question: *"What raw lumber should I buy at the store, and where do I make each cut to waste the least wood — without breaking apart pieces that share angled cuts on a single board?"*
 
-### 6.1 Demand Collection & End-Cut Metadata
+### 6.1 Demand Collection, End-Cut Metadata & True Top-Down Outlines
 
 - Walk every `PartInstance` currently placed in the **Assembly** (ignoring unused parts or `_`-discarded offcuts in the Cut Editor).
-- For each instance, extract from its `ConvexPart`:
-  - `stockProfile` (e.g., `2x4`)
-  - `cutLength` $= \text{dimensions.length}$ (rounded to nearest $10^{-5}"$ to eliminate IEEE-754 boundary jitter)
-  - `cutWidth` $= \text{dimensions.width}$
-  - **Left & Right End Cuts:** Find the face with `normal.x < -0.1` (left end) and `normal.x > +0.1` (right end), preferring `origin === 'cut'` with largest `|normal.x|`. Record exact `(miterDeg, bevelDeg)` and format unambiguously for shop reading (e.g., `Square / 15° miter` instead of mixing `90°` and `15°`).
-- **Strictly 1D Grouping (v1 Simplicity):** Group demand items by `(stockProfile.label, rippedWidthBucket)`. Unripped parts group cleanly by nominal size (`2x4`, `1x6`). Ripped parts are grouped by their ripped width and labeled clearly on the board header (e.g., `2x4 (rip to 1 1/2")`) without side-by-side multi-lane nesting in v1.
+- For each unique instantiated `ConvexPart`:
+  - Extract `stockProfile` (e.g., `2x4`), quantized `cutLength = round5(dimensions.length)` (to eliminate IEEE-754 boundary jitter), and `cutWidth = dimensions.width`.
+  - **Primary Left/Right End Cuts & Secondary Trims:** Select the primary left (`normal.x < -0.1`) and right (`normal.x > +0.1`) end faces preferring non-negative `origin === 'cut'` faces with largest `|normal.x|` (so a negative-offset dog-ear chamfer never hides the primary end cut). Any additional angled/chamfer cut faces on the left or right ends are preserved in `secondaryTrims` and appended to the Parts Schedule summary (e.g., `Square / 45° miter (+left -2 1/2" 45°M)`).
+  - **True Top-Down 2D Shape (`extractTopDownOutline`):** Project all 3D vertices onto top-down `(X, Z)` (`x ∈ [0, cutLength]` in inches, `z ∈ [0, 1]` normalized across board width) and compute the exact 2D convex hull via Andrew's monotone chain (`outline: OutlinePoint2D[]`). For any beveled end cut (`|bevelDeg| > 0.05°`), collect interior edges of that cut face strictly inside the hull as `bevelLines: BevelLine2D[]` for dashed bevel crease rendering.
+- **Strictly 1D Demand Grouping:** Group demand by `(stockProfile.label, rippedWidthBucket)`. Unripped parts group by nominal size (`2x4`, `1x6`). Ripped parts are grouped by their ripped width and labeled clearly on the board header (e.g., `2x4 (rip to 1 1/2")`) without side-by-side multi-lane nesting in v1.
 
-### 6.2 Standard Board Length Policy
+### 6.2 Indivisible Stock-Unit Grouping
+
+Woodworkers frequently cut multiple parts consecutively from one `stock` block so adjacent miters nest diagonally and share a single saw cut (e.g., two opposing 45° pieces or sequential mitered rails). To preserve that shop intent:
+
+- Within each demand group, parts sharing the same `stockIndex` (and overlapping Z-lane for ripped groups) are sorted in exact stock-local `X` order and assembled into indivisible **Stock Units** (one unit per matched set of instance copies, up to the maximum instance count in that stock bucket).
+- **Shared-Cut Preservation vs. Gap Compaction:**
+  - When consecutive active parts in a Stock Unit are adjacent in the original stock (`stockGap <= interKerf + 1e-3"`), their exact relative DSL offset is preserved (`preservesStockOffsetFromPrev = true`), keeping diagonally nested shared miter/bevel cuts intact and allowing the PDF checklist to deduplicate the shared saw pass.
+  - When intermediate pieces from that `stock` were omitted or not instantiated in the Assembly (`stockGap > interKerf + 1e-3"`), the empty gap is compacted down to exact projected kerf `max(prev.rightKx, next.leftKx)` so no air is wasted.
+- The 1D bin-packing solver optimizes placement of **Stock Units** onto purchased boards rather than splitting a stock unit's pieces across unrelated boards.
+
+### 6.3 Standard Board Length Policy & 1D Cutting-Stock Solver
 
 - **Default raw board length:** `8'` (`96"`).
-- **Oversized part promotion:** If any part has `cutLength > 96"`, the bin containing that oversized part is allowed to select from `[minFitLen .. 192"]` among standard lengths `[120", 144", 168", 192"]` (`10'`, `12'`, `14'`, `16'`), minimizing total purchased linear inches (e.g., `[100", 40"]` buys one `12'` board = `144"` rather than `10' + 8'` = `216"`). Bins with only `<= 96"` parts remain strictly `8'` (`96"`). Parts `> 192"` fall back to `ceil(cutLength)` with a custom-length warning banner.
-
-### 6.3 1D Cutting-Stock Solver (Conservative Angled-Kerf Aware)
-
-For a saw blade of kerf width $k$ (default `0.125"`), an angled end cut $(\alpha, \beta)$ consumes a projected width along the grain of:
-$$k_x(\alpha, \beta) = \frac{k}{\cos\alpha \cdot \cos\beta}$$
-(e.g., `0.125"` for square cuts, `0.177"` for a `45°` miter).
-
-- **Used length of a board** holding ordered pieces $[P_1, \dots, P_m]$:
-  $$U = \sum_{i=1}^{m} L_i + \sum_{i=1}^{m-1} \max\!\big(k_x(P_i^{\text{right}}),\; k_x(P_{i+1}^{\text{left}})\big)$$
-  *(Guarantees left-to-right cutting never gouges into the next piece's layout mark; if a non-zero offcut tail remains, one additional $k_x(P_m^{\text{right}})$ is deducted before reporting the offcut length.)*
-- **Fit comparisons** use tolerance $\epsilon = 10^{-4}"$ so trig-derived exact fits (`96.00000000000001"`) never falsely spill onto an extra board.
-- **Algorithm:**
-  1. **Small groups ($n \le 14$):** Pruned **Branch-and-Bound** minimizing `(totalLinearInches, boardCount)` with symmetry breaking and a hard **`50,000`-node / `10 ms` budget** (gracefully falling back to BFD+2-opt if budget is reached so the UI never freezes).
-  2. **Larger groups ($n > 14$):** **Best-Fit Decreasing (BFD)** followed by a fast **2-opt bin-swap / consolidation pass**.
-- **Output:** Ordered `BoardCutPlan[]` containing each board's nominal size, standard length, ordered cuts with exact tape-measure start/end coordinates from `0"`, kerf intervals, offcut length, and overall Material Yield %.
+- **Oversized unit promotion:** If any Stock Unit has `length > 96"`, the bin containing that oversized unit selects from `[120", 144", 168", 192"]` (`10'`, `12'`, `14'`, `16'`), minimizing total purchased linear inches (e.g., `[100", 40"]` buys one `12'` board = `144"` rather than `10' + 8'` = `216"`). Bins with only `<= 96"` units remain strictly `8'` (`96"`). Units `> 192"` fall back to `Math.ceil(unitLength)` with a custom-length warning banner.
+- **Conservative Angled-Kerf Projection:** For saw blade kerf $k$ (default `0.125"`), an angled end cut $(\alpha, \beta)$ consumes a projected width along the grain of:
+  $$k_x(\alpha, \beta) = \frac{k}{\cos\alpha \cdot \cos\beta}$$
+  (e.g., `0.125"` for square cuts, `0.177"` for a `45°` miter). Between adjacent Stock Units $[U_1, \dots, U_m]$ on a board, the inter-unit kerf is $\max(k_x(U_i^{\text{right}}),\; k_x(U_{i+1}^{\text{left}}))$, and a non-zero offcut tail deducts one trailing $k_x(U_m^{\text{right}})$. Fit comparisons use tolerance $\epsilon = 10^{-4}"$.
+- **Solver Algorithm:**
+  1. **Small groups ($n \le 14$ Stock Units):** Pruned **Branch-and-Bound** minimizing `(totalLinearInches, boardCount)` with identical-item and bin-state symmetry breaking and a hard **`50,000`-node / `10 ms` budget** (gracefully falling back to BFD + 2-opt if budget is reached).
+  2. **Larger groups ($n > 14$ Stock Units):** **Best-Fit Decreasing (BFD)** followed by a fast **2-opt bin-swap / consolidation pass**.
+- **Output & Per-Cut Shop Steps (`BoardCutPlan` + `BoardCutStep[]`):** Each board outputs ordered `BoardCutSegment[]` (including `start`, `end`, `kerfAfter`, `outline`, and `bevelLines`) plus an execution-ordered `steps: BoardCutStep[]` list (`rip`, `trim`, `square`, `crosscut`, `use-full`) where:
+  - Ripped boards begin with a single `Rip board to <W> wide` step (noting any rip bevel).
+  - Contiguous segments inside a Stock Unit that share an identical cut plane omit the redundant left-end trim/square step.
+  - Secondary and negative-offset trims (such as dog-ear chamfers) are emitted as explicit individual steps.
+  - `finishedPartId` is set **only** on the final cut step that completes each finished piece.
 
 ---
 
@@ -432,15 +497,15 @@ To prevent Chrome WebGL context exhaustion (`webglcontextlost` after 8–16 cont
 
 | Page | Contents |
 | --- | --- |
-| **Page 1 — Assembly Plan** | Title block (Project Name, Date, Overall Dimensions `L × W × H`, Kerf), 2×2 grid of **Isometric**, **Front**, **Side**, and **Top** views with unified orthographic scale and vector dimension callouts. |
-| **Page 2 — Shopping List & Parts Schedule** | **Raw Lumber BOM** (grouped count of `8'` and any longer boards + total linear feet & material yield %), followed by the **Parts Schedule Table** (`Part`, `Qty`, `Stock`, `Cut Length`, `End Cuts`). |
-| **Page 3+ — 1D Board Cutting Diagrams** | Vector-drawn horizontal cutting diagrams for every raw board (`5–6` boards per page), scaled proportionally with `0"`–`96"` tick ruler, part names, exact fractional cut lengths, end-cut indicators, kerf marks, and hatched offcut remainders. |
+| **Page 1 — Assembly Plan** | Title block (Project Name, Date, Saw Kerf, Overall Dimensions `L × W × H`), 2×2 grid of **Isometric**, **Front**, **Side**, and **Top** views with unified orthographic scale and vector dimension callouts. |
+| **Page 2 — Shopping List & Parts Schedule** | KPI summary strip (Raw Lumber Total, Material Yield % bar, Saw Kerf & Parts count), custom-length/optimizer notices if any, **Raw Lumber Shopping List (BOM)** table, and **Parts Schedule** table (`Part`, `Qty`, `Stock`, `Cut Length`, `End Cuts`, including secondary trims) with automatic page continuation. |
+| **Page 3+ — True-Shape 1D Board Cutting Diagrams & Per-Cut Checklists** | Dynamically paginated board cards (`planBoardDiagramPages`): each board renders a proportional `0"`–`boardLength` tick ruler, recessed hatched raw-board waste track, **true-shape vector polygons** (`doc.lines` from `seg.outline`) with dashed `bevelLines` and centroid/chord-aware labels, dark kerf bars, and hatched offcut remainders — followed immediately beneath the bar by an **expanded per-cut checklist** where every physical cut sits on its own line with a crisp `0.095"` vector checkbox (`rip`, `trim`, `square`, `crosscut`, secondary/negative trims, deduplicated shared cuts), appending bold amber `-> <piece>` **only** on the cut that completes a finished piece. If a single board's checklist exceeds the page height, it flows cleanly onto a `Board #N ... (continued)` (`Steps X–Y of Z`) continuation card. |
 
-Screen 3 embeds `doc.output('bloburl')` directly into Chrome's native PDF `<iframe src={blobUrl}>` for zero-duplication WYSIWYG print preview (revoking prior object URLs on regenerate to avoid memory leaks).
+Screen 3 embeds `doc.output('bloburl')` directly into Chrome's native PDF `<iframe src={blobUrl}>` for zero-duplication WYSIWYG print preview (revoking prior object URLs on regenerate and unmount to avoid memory leaks).
 
 ---
 
-## 8. Project Persistence (Chrome Filesystem API)
+## 8. Project Persistence & Lifecycle (Chrome Filesystem API)
 
 Projects are stored as a single, human-readable JSON file (`.knifeline.json`) directly on the user's computer.
 
@@ -471,12 +536,13 @@ Projects are stored as a single, human-readable JSON file (`.knifeline.json`) di
 }
 ```
 
-### 8.2 Chrome Save / Load UX
+### 8.2 Project Lifecycle & Chrome Save / Load UX
 
+- **New (`New` button immediately before `Open`):** Calls `newProject()`, resetting the workspace to a clean blank project (`name: "Untitled"`, `fileName: null`, `fileHandle: null`, `isDirty: false`, starter script `# New project\nstock 2x4 8'\n`, empty assembly instances, cleared undo/redo history, returning to `Cut Editor`). When `isDirty` is `true`, clicking `New` opens an ARIA confirmation dialog (`Create New Project? — Unsaved changes will be lost`) whose `Escape` handler calls `preventDefault()` + `stopPropagation()` so dismissing the dialog never leaks `Escape` to Assembly tools or other views.
 - **Open (`Ctrl+O`):** Calls `window.showOpenFilePicker({ types: [{ description: 'Knifeline Project', accept: { 'application/json': ['.json'] } }] })`. *(Note: Chromium rejects multi-dot extensions like `.knifeline.json` inside `accept`, so `accept` uses `['.json']` while `suggestedName` uses `'project.knifeline.json'`.)* Stores the returned `FileSystemFileHandle` in memory.
 - **Save (`Ctrl+S`):** If a `FileSystemFileHandle` is already open, writes directly in place (`createWritable()` → `write(JSON.stringify(project, null, 2))` → `close()`) with zero download dialog spam. Otherwise invokes `window.showSaveFilePicker({ suggestedName: 'project.knifeline.json', types: [{ description: 'Knifeline Project', accept: { 'application/json': ['.json'] } }] })`.
 - **Save As (`Ctrl+Shift+S`):** Always prompts `showSaveFilePicker` and updates the active handle.
-- **Dirty State & Safety:** Any edit sets `isDirty = true` (reflected in the top bar and `window.onbeforeunload` warning). Includes a graceful fallback to `<input type="file" accept=".json">` / Blob download when File System Access is unavailable (e.g., plain HTTP LAN origin — see Section 10 note).
+- **Dirty State & Safety:** Any edit sets `isDirty = true` (reflected by the amber dot in the top bar, `New` confirmation guard, and `window.onbeforeunload` warning). Includes a graceful fallback to `<input type="file" accept=".json">` / Blob download when File System Access is unavailable (e.g., plain HTTP LAN origin — see Section 10 note).
 
 ---
 
@@ -488,8 +554,8 @@ Projects are stored as a single, human-readable JSON file (`.knifeline.json`) di
 | --- | --- | --- |
 | Build & UI | **Vite + React 19 + TypeScript + Tailwind CSS** | Fast HMR, zero-config static production bundle, clean styling. |
 | State & Undo/Redo | **Zustand** (scoped Assembly history stack) | Tiny (~1 KB), clean selectors outside React for Three.js. `Ctrl+Z` / `Ctrl+Shift+Z` routes to CodeMirror when the DSL editor has focus and to Zustand's Assembly history otherwise — zero undo collisions. |
-| 3D Rendering | **Three.js (direct, no R3F)** | Direct imperative control over custom face raycasting, `LineSegments2` print outlines, drag/`Shift`-drag planes, and singleton offscreen PDF snapshots. |
-| Code Editor | **CodeMirror 6** (minimal view + state) | Line numbers, active-line cursor sync, inline error diagnostics, native text undo/redo. |
+| 3D Rendering | **Three.js (direct, no R3F)** | Direct imperative control over dual `Persp`/`Ortho` cameras, custom face raycasting, `LineSegments2` print outlines, drag/`Shift`-drag planes, 3D measurement/interference overlays, and singleton offscreen PDF snapshots. |
+| Code Editor | **CodeMirror 6** (minimal view + state) | Line numbers, custom Cut DSL syntax highlighting, active-line cursor sync, inline lint diagnostics, native text undo/redo. |
 | PDF Export | **jsPDF** | Battle-tested pure-JS vector + image PDF generation, no WASM required. |
 | Testing | **Vitest + Playwright (Chromium)** | Vitest for fast pure-TS unit & headless pipeline tests; Playwright + SwiftShader WebGL for real Chrome E2E, PDF export, and container smoke tests. |
 
@@ -501,6 +567,10 @@ woodworking/
 ├── docker-compose.yml
 ├── nginx.conf
 ├── package.json
+├── scripts/
+│   └── smoke-container.sh        # Production Nginx container smoke test (/healthz, gzip, cache, SPA)
+├── e2e/
+│   └── knifeline.spec.ts         # Playwright Chromium + SwiftShader WebGL E2E journeys
 ├── docs/
 │   ├── design-doc.md
 │   └── mockups/
@@ -510,32 +580,48 @@ woodworking/
 └── src/
     ├── main.tsx
     ├── App.tsx
+    ├── types.ts                  # Canonical shared TS interfaces (CutMeta, ConvexPart, BoardCutStep, ...)
     ├── store/
-    │   └── projectStore.ts       # Single Zustand store + scoped Assembly undo/redo
+    │   ├── projectStore.ts       # Single Zustand store, command-first state, scoped Assembly undo/redo
+    │   └── projectStore.test.ts
     ├── dsl/
     │   ├── units.ts              # Imperial fraction parser (+/-) & formatter (e.g. 3 1/2")
-    │   ├── lumber.ts             # US nominal-to-actual lookup table
-    │   ├── parser.ts             # Line tokenizer + AST parser
-    │   └── evaluator.ts          # Executes AST -> Map<partId, ConvexPart> + diagnostics
+    │   ├── units.test.ts
+    │   ├── lumber.ts             # US S4S nominal-to-actual lookup table + custom TxW parser
+    │   ├── parser.ts             # Tokenizer, AST parser (@/@name/negative trim), static checker
+    │   ├── parser.test.ts
+    │   └── evaluator.ts          # Sequential AST evaluator -> parts, previewParts, cutPlanes, diagnostics
     ├── geometry/
-    │   ├── halfSpace.ts          # Convex polyhedron planar split + right-handed cap (~150 LOC)
+    │   ├── halfSpace.ts          # Convex polyhedron planar split, right-handed cap, volume (~150 LOC)
+    │   ├── halfSpace.test.ts
     │   ├── meshBuilder.ts        # ConvexPart -> Three.js BufferGeometry + triangleToFaceId
-    │   └── alignment.ts          # Shortest-arc Parallel, Mate (-nB), & Flush (+nB) math
+    │   ├── alignment.ts          # Shortest-arc Parallel/Mate/Flush + zero-rotation Auto-Mate solver
+    │   ├── alignment.test.ts
+    │   ├── measurement.ts        # Exact 3D convex polygon closest distance, witness points & angles
+    │   ├── measurement.test.ts
+    │   ├── interference.ts       # Shrunk-AABB + sequential half-space 3D overlap volume detection
+    │   └── interference.test.ts
     ├── viewport/
-    │   ├── CutPreviewScene.ts    # Cut Editor 3D scene (multi-stock layout, exploded tree, cut plane)
-    │   ├── AssemblyScene.ts      # Assembly 3D scene (XZ/Shift-Y drag, rotate, face picker)
+    │   ├── CutPreviewScene.ts    # Cut Editor 3D scene (top-down Home, multi-stock, exploded, cut plane)
+    │   ├── AssemblyScene.ts      # Assembly 3D scene (Persp/Ortho, drag, face picker, Measure, Interference)
     │   └── PdfRenderer.ts        # Singleton offscreen 4-view capture + 8-corner framing
     ├── cutlist/
-    │   └── optimizer.ts          # Strictly 1D demand grouping, 8'/10'-16' policy, B&B/BFD solver
+    │   ├── optimizer.ts          # Stock-Unit 1D grouping, true-shape outlines, B&B/BFD solver, cut steps
+    │   └── optimizer.test.ts
     ├── pdf/
-    │   └── exportPdf.ts          # Multi-page Letter PDF composer via jsPDF -> Blob URL
+    │   ├── exportPdf.ts          # Multi-page Letter PDF composer + dynamic per-cut checklists -> Blob URL
+    │   └── exportPdf.test.ts
     ├── storage/
-    │   └── fileSystem.ts         # Chrome File System Access API (.json accept) + fallback
+    │   ├── fileSystem.ts         # Chrome File System Access API (.json accept) + browser fallback
+    │   └── fileSystem.test.ts
+    ├── integration/
+    │   └── pipeline.test.ts      # Headless full-pipeline Vitest integration suite
     └── ui/
-        ├── TopBar.tsx
-        ├── CutEditorView.tsx
-        ├── AssemblyView.tsx
-        └── CutListView.tsx
+        ├── TopBar.tsx            # Brand, inline title, New/Open/Save/Save As, mode tabs, Kerf popover
+        ├── CutEditorView.tsx     # CodeMirror 6 editor, diagnostics, Resulting Parts tray, 3D preview
+        ├── DslHelpModal.tsx      # Accessible Cut DSL syntax reference modal
+        ├── AssemblyView.tsx      # Parts Library, command-first toolbar, Measure card, Move Assist Inspector
+        └── CutListView.tsx       # KPI cards, true-shape SVG board diagrams, schedule, native PDF iframe
 ```
 
 ### 9.3 Data Flow
@@ -543,15 +629,18 @@ woodworking/
 ```mermaid
 flowchart TD
     DSL["DSL Text\n(projectStore.cutScript)"] --> Eval["dsl/evaluator.ts\n+ geometry/halfSpace.ts"]
-    Eval --> Parts["Derived Parts Map\n(Centered ConvexPart + Logical Faces)"]
+    Eval --> Parts["Derived Parts Map\n(Centered ConvexPart + CutMeta + Logical Faces)"]
     Eval --> Diags["Line Diagnostics &\nActive Cut Plane"]
-    Parts --> CutScene["CutPreviewScene\n(Multi-Stock & Exploded Parts)"]
-    Parts --> AssmScene["AssemblyScene\n(Instantiated Meshes + Face Picker)"]
+    Parts --> CutScene["CutPreviewScene\n(Top-Down Home, Multi-Stock & Exploded Parts)"]
+    Parts --> AssmScene["AssemblyScene\n(Persp/Ortho, Drag, Face Picker)"]
     Inst["Assembly Instances\n(projectStore.instances)"] --> AssmScene
-    Parts --> Opt["cutlist/optimizer.ts"]
+    Parts --> GeomTools["geometry/alignment.ts\ngeometry/measurement.ts\ngeometry/interference.ts"]
+    Inst --> GeomTools
+    GeomTools --> AssmScene
+    Parts --> Opt["cutlist/optimizer.ts\n(Stock-Unit Grouping + True Outlines)"]
     Inst --> Opt
-    Opt --> Plans["1D BoardCutPlan[] & BOM"]
-    Plans --> CutUI["CutListView\n(1D Diagrams + Native PDF iframe)"]
+    Opt --> Plans["1D BoardCutPlan[], BoardCutStep[] & BOM"]
+    Plans --> CutUI["CutListView\n(True-Shape SVG Diagrams + Native PDF iframe)"]
     Plans --> PDF["pdf/exportPdf.ts\n+ Singleton PdfRenderer"]
     Inst --> PDF
 ```
@@ -560,7 +649,7 @@ flowchart TD
 
 ## 10. Docker & Nginx Self-Hosted Deployment
 
-Knifeline compiles to static HTML/JS/CSS served by Nginx in a minimal Docker container (~25 MB final image). Run `docker compose up --build` to build and serve the production SPA locally at `http://localhost:8080` (override the host port with `KNIFELINE_PORT`).
+Knifeline compiles to static HTML/JS/CSS served by Nginx in a minimal Docker container (~25 MB final image) listening on port `8000`. Run `docker compose up --build` to build and serve the production SPA locally at `http://localhost:8080` (override the host port with `KNIFELINE_PORT`).
 
 ### 10.1 Multi-Stage `Dockerfile`
 
@@ -577,25 +666,27 @@ RUN npm run build
 FROM nginx:1.27-alpine
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=builder /app/dist /usr/share/nginx/html
-EXPOSE 80
+EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s \
-  CMD wget -qO- http://127.0.0.1/healthz || exit 1
+  CMD wget -qO- http://127.0.0.1:8000/healthz || exit 1
 ```
 
 ### 10.2 `nginx.conf`
 
 ```nginx
 server {
-    listen 80;
+    listen 8000;
     server_name _;
     root /usr/share/nginx/html;
     index index.html;
 
     gzip on;
+    gzip_vary on;
     gzip_types text/plain text/css text/javascript application/javascript application/json image/svg+xml;
 
     location = /healthz {
         access_log off;
+        default_type text/plain;
         return 200 "ok\n";
     }
 
@@ -625,7 +716,7 @@ services:
     container_name: knifeline-cad
     restart: unless-stopped
     ports:
-      - "${KNIFELINE_PORT:-8080}:80"
+      - "${KNIFELINE_PORT:-8080}:8000"
 ```
 
 > **Note on Chrome File System Access API over HTTP:** Chrome enables `window.showOpenFilePicker` / `showSaveFilePicker` on `https://` origins and `http://localhost`. If accessing a self-hosted instance over a LAN address via plain HTTP, Chrome restricts the File System Access API unless the origin is served over HTTPS (e.g., behind a TLS reverse proxy) or added to `chrome://flags/#unsafely-treat-insecure-origin-as-secure`. Knifeline's storage layer automatically detects `typeof window.showSaveFilePicker === 'function'` and seamlessly falls back to standard file-picker upload and JSON download so saving/loading always works regardless of origin.
@@ -638,43 +729,46 @@ services:
 
 | Milestone | Scope | Exit Criteria |
 | --- | --- | --- |
-| **M1 — Cut DSL & Convex Engine** | Units/fraction parser (`+/-`, div-by-zero guard), lumber presets, DSL parser/static checker/evaluator (`@` active-piece binding, `_` discard convention, long-point anchoring, stop-block kerf), `halfSpace.ts` convex splitter + origin re-zeroing, Cut Editor UI with CodeMirror 6 + multi-stock 3D exploded preview & cursor-synced cut plane. | Typing the sawhorse DSL renders exact `32.0"` mitered parts, catches missing active piece statically, hides `_` remainders, and re-evaluates in `< 5 ms`. |
-| **M2 — 3D Assembly & Face Alignment** | Parts Library, floor-resting spawning, safe `XZ` drag + `Shift`-drag vertical `Y` (mid-drag re-anchor + top-down/grazing guards), Rotate gizmo, Grid/Angle snap, non-raycastable floor, logical-face picking, **Parallel (P)**, **Mate (M)**, & **Flush (F)** tools, Inspector (`Drop to Floor`), scoped Undo/Redo, orphan-part protection. | User can assemble the full sawhorse, mate legs to the top beam and flush outer faces in 2 clicks without flipping, and edit DSL dimensions live. |
-| **M3 — Cut List & PDF Export** | Strictly 1D demand aggregation, conservative angled-cut X-kerf, `8'`/`10'`–`16'` optimization with `50k`-node cutoff, Cut List UI with scaled SVG 1D diagrams, singleton offscreen 4-view Three.js renderer (8-corner framing + unified ortho scale + `LineSegments2`), `jsPDF` multi-page export + native Chrome PDF `<iframe>` preview. | Preview and exported PDF match 100% WYSIWYG with crisp `2px` outlines, aligned vector dimension lines, BOM, Parts Table, and kerf-accurate 1D board layouts. |
-| **M4 — Persistence & Docker Packaging** | `.knifeline.json` schema validation, Chrome FS Access API (`accept: ['.json']`, `Ctrl+S` in-place save) + fallback, editable project title & kerf popover, `Dockerfile`, `nginx.conf`, `docker-compose.yml`, smoke test in Chrome. | `docker compose up --build` serves the production bundle on port `8080` and passes full create → save → reload → export PDF workflow. |
+| **M1 — Cut DSL & Convex Engine** | Units/fraction parser (`+/-`, div-by-zero guard), lumber presets, DSL parser/static checker/evaluator (`@` & `@<name>` active-piece binding, `_` discard convention, negative-offset `trim` chamfers/dog-ears, long-point anchoring, stop-block kerf, full `CutMeta`), `halfSpace.ts` convex splitter + origin re-zeroing, Cut Editor UI with CodeMirror 6, `? Syntax Help` modal, top-down Home 3D preview, multi-stock exploded tree & cursor-synced cut plane. | Typing the sawhorse DSL renders exact `32.0"` mitered parts from a top-down view, supports `@<name>` and negative `trim` dog-ears, catches static active-piece errors, hides `_` remainders, and re-evaluates in `< 5 ms`. |
+| **M2 — 3D Assembly, Alignment, Measure & Interference** | Parts Library with SVG thumbnails, floor-resting spawning, command-first interaction (`activeTool: null` default, `Esc`/`Space`/empty-click cancel), `Persp \| Ortho` camera toggle, safe `XZ` drag + `Shift`-drag vertical `Y`, Rotate gizmo, Grid/Angle snap, non-raycastable floor, 2-click immediate **Parallel (P)** (with 4s `Flip 180°` toast), **Mate (M)**, & **Flush (F)**, Move-mode zero-rotation **`Auto-Mate`**, exact 3D **`Measure (D)`**, always-on red crosshatched 3D interference overlay, Inspector (`Drop to Floor`), scoped Undo/Redo, orphan-part protection. | User can assemble the full sawhorse, align faces in 2 clicks, auto-mate nearby parts without rotation, measure face distances/angles, detect 3D overlaps with zero false positives, and edit DSL dimensions live. |
+| **M3 — Stock-Unit Cut List & PDF Export** | Stock-unit-grouped 1D demand aggregation preserving shared angled cuts while compacting omitted gaps, conservative angled-cut X-kerf, `8'`/`10'`–`16'` optimization with `50k`-node cutoff, true top-down 2D convex hull outlines + inner bevel creases, expanded per-cut `BoardCutStep[]`, Cut List UI with true-shape SVG diagrams, singleton offscreen 4-view Three.js renderer (8-corner framing + unified ortho scale + `LineSegments2`), `jsPDF` multi-page export with dynamically paginated per-cut checkboxed checklists + native Chrome PDF `<iframe>` preview. | Preview and exported PDF match 100% WYSIWYG with crisp `2px` outlines, aligned vector dimension lines, BOM, Parts Schedule, true-shape board diagrams, and complete checkboxed cut steps. |
+| **M4 — Persistence, Lifecycle & Docker Packaging** | `.knifeline.json` schema validation, `New` project button + Escape-isolated dirty confirmation modal, Chrome FS Access API (`accept: ['.json']`, `Ctrl+S` in-place save) + fallback, editable project title & kerf popover, port `8000` `Dockerfile`, `nginx.conf`, `docker-compose.yml`, and container smoke test. | `scripts/smoke-container.sh` passes against the `:8000` Nginx container and full create → edit → save → reload → export PDF workflows pass in Chromium. |
 
 ### Verification & Unit Test Strategy (Vitest)
 
-All critical CAD math lives in pure, headless TypeScript modules decoupled from React and WebGL, making deterministic testing trivial:
-- **`units.test.ts`:** Positive/negative fractional parsing (`-14 1/2"`, `8' 4 1/4"`, `1/8"`), zero-denominator rejection (`1/0"`), round-trip formatting to nearest `1/16"`.
-- **`parser.test.ts`:** Static active-piece tracking (`-> leg, @` vs `-> @, x`), static error when calling `trim`/`crosscut`/`rip` with no active piece or using `-> @, @`, `trim` preserving active piece, `_` discard reuse, and duplicate-name rejection.
+All critical CAD math and state logic live in pure, headless TypeScript modules decoupled from React and WebGL, making deterministic testing fast and comprehensive:
+- **`units.test.ts`:** Positive/negative fractional parsing (`-14 1/2"`, `8' 4 1/4"`, `1/8"`), zero-denominator rejection (`1/0"`), round-trip formatting to nearest `1/16"` / `1/32"`.
+- **`parser.test.ts`:** Static active-piece tracking (`-> leg, @`, `-> @, x`, `-> @gusset, _`, `@_temp`), rejection of double-active splits and bare `@_`, negative `trim` distance with non-zero vs. `0°` angles and runtime miss warnings, `trim` preserving active piece, `_` discard reuse, duplicate-name rejection, and `CutMeta` (`side` + `distance`) accuracy.
 - **`halfSpace.test.ts`:** Watertightness (Euler characteristic $V - E + F = 2$ for every split polyhedron), stop-block accuracy (`crosscut 32"` produces exact `32.0"` `<partA>` and `L - 32 - k` `<partB>`), volume conservation ($\text{vol}(A) + \text{vol}(B) + \text{vol}(\text{kerf}) = \text{vol}(\text{orig})$), coplanar no-op split (`trim left 0"` at `0°`), outward CCW cap normals, continuous long-point anchoring for compound miters, and centered local origin.
-- **`alignment.test.ts`:** `Mate` asserts $\hat{n}_A' \cdot (-\hat{n}_B) > 1 - 10^{-6}$ and zero signed plane distance; `Flush` asserts $\hat{n}_A' \cdot (+\hat{n}_B) > 1 - 10^{-6}$ without flipping nearly-aligned parts; zero extraneous twist around $\hat{n}_A$; horizontal-board 180° flip uses world `Y` axis.
-- **`optimizer.test.ts`:** `8'` default packing optimality, kerf boundary cases (three `32"` pieces + two `1/8"` kerfs = `96.25"` spills to a second `8'` board), angled-cut projected kerf (`k / cos(45°) = 0.177"`), oversized board stepping (`[100", 40"]` packs onto one `12'` board), `ε = 1e-4"` FP tolerance, and `50,000`-node B&B fallback latency (`< 15 ms`).
+- **`alignment.test.ts`:** `Mate` asserts $\hat{n}_A' \cdot (-\hat{n}_B) > 1 - 10^{-6}$ and zero signed plane distance; `Flush` asserts $\hat{n}_A' \cdot (+\hat{n}_B) > 1 - 10^{-6}$ without flipping nearly-aligned parts; zero extraneous twist around $\hat{n}_A$; horizontal-board 180° flip uses world `Y` axis; `autoMateInstance` multi-axis mate/flush solving up to 3 linearly independent axes, `< 1/4"` proximity & displacement enforcement, and strictly zero rotation.
+- **`measurement.test.ts`:** Exact 3D convex polygon distance across parallel overlapping faces, offset faces, skew edges, touching/coplanar faces (`0"`), mitered faces (`0°–90°` dihedral + normal angles), and same-part vs. cross-part pairs.
+- **`interference.test.ts`:** Exact overlap polyhedron and volume for intersecting boxes/mitered parts, shrunk-AABB broad-phase rejection (`1e-3"`), volume-threshold filtering (`1e-4` cu in), zero false positives on mated/flush faces and the default Sawhorse assembly.
+- **`optimizer.test.ts`:** Stock-unit grouping preserving shared mitered cuts and compacting omitted intermediate gaps, true top-down 2D convex hull polygons (`outline`) and inner `bevelLines`, `BoardCutStep[]` generation (shared-cut deduplication, secondary/negative trims, `finishedPartId` placement), `8'` default packing optimality, kerf boundary cases, angled-cut projected kerf (`k / cos(45°) = 0.177"`), oversized board stepping (`10'`–`16'`), `ε = 1e-4"` FP tolerance, and `50,000`-node B&B fallback latency.
+- **`exportPdf.test.ts`:** Multi-page PDF composition, BOM/schedule tables, true-shape vector board diagrams, dynamic vertical pagination + `(continued)` overflow cards, checkboxed per-cut checklists, and `-> <piece>` completion markers.
+- **`projectStore.test.ts` & `fileSystem.test.ts`:** Command-first tool lifecycle, Measure pick/restart/exit transitions, `newProject()` reset state, scoped undo/redo snapshots, orphan-part cache preservation, and `.knifeline.json` schema validation / round-trip serialization.
 
-### Integration Testing Strategy
+### Integration & End-to-End Testing Strategy
 
 Integration testing is layered into three tiers so most regressions are caught in `< 1 s` without a browser, while real Chrome, WebGL, and Nginx container behavior are verified end-to-end:
 
-1. **Headless Core-Pipeline Integration Tests (Vitest, `< 1 s`):**
+1. **Headless Core-Pipeline Integration Tests (`src/integration/pipeline.test.ts`, Vitest, `< 1 s`):**
    - Wires the full headless pipeline (`DSL → parser/static checker → evaluator + halfSpace → alignment → optimizer → .knifeline.json round-trip → jsPDF`) using complete project fixtures (Sawhorse, `> 8'` bench, ripped frame) with stubbed 1×1 PNGs for the WebGL view capture step.
-   - Verifies watertight centered parts, multi-step `Mate` + `Flush` world-space coplanarity on mitered joints, orphan-part preservation during transient DSL typos, exact BOM/kerf/non-overlap invariants, `.knifeline.json` serialization fidelity, and valid multi-page `%PDF-` output containing expected BOM/schedule text.
+   - Verifies watertight centered parts, multi-step `Mate` + `Flush` world-space coplanarity on mitered joints, orphan-part preservation during transient DSL typos, exact BOM/kerf/non-overlap invariants, `.knifeline.json` serialization fidelity, and valid multi-page `%PDF-` output containing expected BOM/schedule/checklist text.
 
-2. **Real-Browser E2E & WebGL Tests (Playwright + Headless Chromium):**
-   - Runs against Chromium with software WebGL (`--use-gl=angle --use-angle=swiftshader`, requiring no GPU in CI) covering four core user journeys:
-     - **Cut Editor & Static Diagnostics:** Edit the sawhorse DSL in CodeMirror → verify Resulting Parts tray (`leg`, `top_beam`, `brace`, `gusset`), `_` hiding, static active-piece error when `@` is omitted before a subsequent cut, and non-blank WebGL rendering with zero console/WebGL errors.
-     - **3D Assembly, Dragging & Alignment:** Spawn parts (asserting `worldMinY === 0`), test `XZ` drag and mid-drag `Shift` vertical `Y` drag, execute `Mate (M)` and `Flush (F)`, verify Inspector transform readouts, and verify scoped `Ctrl+Z` undo/redo. Uses a lightweight test-only helper (`projectFaceToScreen(instanceId, faceIndex)`) to click exact projected face coordinates deterministically instead of brittle hardcoded pixels.
-     - **Cut List, Native PDF Preview & Export:** Verify Shopping List KPIs and SVG 1D board diagrams match assembly counts, assert the `<iframe src="blob:...">` preview loads, capture the Playwright download from **Export PDF Plan** (valid `%PDF-` header & page count), and switch tabs repeatedly to confirm zero `webglcontextlost` warnings.
-     - **Chrome Filesystem Persistence (Both Paths):** Mock `window.showOpenFilePicker` / `window.showSaveFilePicker` via `page.addInitScript` (asserting `accept` passes only `['.json']`) to verify `Save → Reset → Open`, and separately delete `window.showSaveFilePicker` to verify the HTTP `<input type="file">` / Blob download fallback.
-   - **Targeted Visual Regression (Optional):** Run `toMatchSnapshot()` strictly on the 4 isolated PNGs produced by `PdfRenderer` (Isometric, Front, Side, Top) for the fixed sawhorse fixture to catch `LineSegments2` stroke weight, `polygonOffset` z-fighting, or orthographic framing regressions without flaky full-page UI diffs.
+2. **Real-Browser E2E & WebGL Tests (`e2e/knifeline.spec.ts`, Playwright + Headless Chromium):**
+   - Runs against Chromium with software WebGL (`--use-gl=angle --use-angle=swiftshader`, requiring no GPU in CI) covering six user journeys with zero uncaught errors or `webglcontextlost` events:
+     - **Journey 1 — Cut Editor & Static Diagnostics:** Verify top-down Home camera (`+Y` onto `XZ`), `? Syntax Help` modal open/dismiss, CodeMirror DSL editing (`@<name>`, negative `trim`), Resulting Parts tray, `_` hiding, static active-piece errors, and non-blank WebGL rendering.
+     - **Journey 2 — 3D Assembly Command-First UX, Dragging, Alignment, Ortho, Auto-Mate & Interference:** Verify idle default (`activeTool: null`), spawning (`worldMinY === 0`), `Move (G)` `XZ` and mid-drag `Shift` vertical `Y` drag, `Persp | Ortho` projection switching, immediate 2-click `Parallel (P)` (+ `Flip 180°` toast), `Mate (M)`, and `Flush (F)`, Move-mode `Auto-Mate`, always-on interference overlay detection/clearing, Inspector readouts, and scoped `Ctrl+Z` undo/redo using deterministic test helpers (`__knifelineAssemblyTest.projectFaceToScreen`, etc.).
+     - **Journey 3 — Cut List, Native PDF Preview, Export & Repeated Tab Switching:** Verify Shopping List KPIs and true-shape SVG board diagrams match assembly counts, assert `<iframe src="blob:...">` preview loads, capture the Playwright download from **Export PDF Plan** (valid `%PDF-` header & page count), and switch tabs repeatedly to confirm zero `webglcontextlost` warnings.
+     - **Journey 4A & 4B — Chrome Filesystem Persistence (Both Paths):** Mock `window.showOpenFilePicker` / `window.showSaveFilePicker` via `page.addInitScript` (asserting `accept` passes only `['.json']`) to verify `Save → Edit → Open`, and separately remove `window.showSaveFilePicker` to verify the HTTP `<input type="file">` / Blob download fallback.
+     - **Journey 5 — New Project Confirmation & Assembly `Measure (D)` Tool:** Verify `New` button dirty confirmation modal (including Escape isolation and confirmed reset to blank `Untitled` project), `Measure (D)` 2-face distance/angle readout & 3D dimension line, pressing `D` / clicking `Measure (D)` to restart fresh, and clicking a 3rd piece or `Esc` to exit.
 
-3. **Production Container Smoke Test (Docker Parity):**
+3. **Production Container Smoke Test (`scripts/smoke-container.sh`, Docker Parity):**
    - Builds and runs the multi-stage Nginx image (`docker compose up --build -d`) and verifies:
      - `GET /healthz` → `200 ok`
-     - `GET /` → `200`, `Cache-Control: no-cache`, gzip enabled
+     - `GET /` → `200`, `Cache-Control: no-cache`, `Content-Encoding: gzip`
      - `GET /assets/<hash>.js` → `200`, `Cache-Control: public, immutable`
-     - `GET /any-spa-path` → falls back to `index.html`
-   - Runs the Playwright E2E suite against `http://localhost:8080` to validate the exact containerized production bundle before deployment.
+     - `GET /nonexistent-spa-route` → `200` returning `index.html` (`<div id="root">`)
 
 ---
 
@@ -684,25 +778,25 @@ Each commit is scoped to keep the tree compiling and passing tests at every step
 
 ### Setup & Docs
 1. `docs: add Knifeline design document and UI mockups` — Commit `docs/design-doc.md` and `docs/mockups/*.jpg`.
-2. `chore: scaffold Vite + React + TypeScript + Tailwind + Vitest app` — Initialize `package.json`, `tsconfig.json`, Vite/Tailwind/Vitest configs, `.gitignore`, and the base `App.tsx` shell with the 3-mode top bar.
+2. `chore: scaffold Vite + React + TypeScript + Tailwind + Vitest app` — Initialize `package.json`, `tsconfig.json`, Vite/Tailwind/Vitest configs, `.gitignore`, `src/types.ts`, and the base `App.tsx` shell with the 3-mode top bar.
 
 ### M1 — Cut DSL & Convex Engine
 3. `feat(dsl): add imperial unit parser/formatter and US nominal lumber table` — `src/dsl/units.ts`, `src/dsl/lumber.ts`, and `units.test.ts`.
-4. `feat(geometry): implement convex half-space splitter and Three.js mesh builder` — `src/geometry/halfSpace.ts` (stop-block kerf, coplanar guard, right-handed cap winding, area-weighted centroids, local origin centering), `src/geometry/meshBuilder.ts`, and `halfSpace.test.ts`.
-5. `feat(dsl): implement Cut DSL parser, static active-piece checker, and evaluator` — `src/dsl/parser.ts`, `src/dsl/evaluator.ts` (`stock`, `select`, `trim`, `crosscut`, `rip`, `@` active-piece handoff, `_` discard, long-point anchoring, cumulative `explodeOffset`), and `parser.test.ts`.
-6. `feat(cut-editor): add Cut Editor UI with CodeMirror 6 and 3D exploded stock preview` — `projectStore.ts`, `CutPreviewScene.ts` (multi-stock `+Z` layout, cursor-synced cut plane, Exploded/Assembled toggle, Reset View), `CutEditorView.tsx`, and Resulting Parts tray.
+4. `feat(geometry): implement convex half-space splitter and Three.js mesh builder` — `src/geometry/halfSpace.ts` (stop-block kerf, coplanar guard, right-handed cap winding, area-weighted centroids, volume computation, local origin centering), `src/geometry/meshBuilder.ts`, and `halfSpace.test.ts`.
+5. `feat(dsl): implement Cut DSL parser, static active-piece checker, and evaluator` — `src/dsl/parser.ts`, `src/dsl/evaluator.ts` (`stock`, `select`, `trim` including negative-offset dog-ears, `crosscut`, `rip`, `@`/`@<name>` active-piece handoff, `_` discard, long-point anchoring, full `CutMeta`, cumulative `explodeOffset`), and `parser.test.ts`.
+6. `feat(cut-editor): add Cut Editor UI with CodeMirror 6, Syntax Help modal, and top-down 3D preview` — `projectStore.ts`, `CutPreviewScene.ts` (top-down Home camera, multi-stock `+Z` layout, cursor-synced cut plane, Exploded/Assembled toggle), `CutEditorView.tsx`, `DslHelpModal.tsx`, and Resulting Parts tray.
 
-### M2 — 3D Assembly & Face Alignment
-7. `feat(alignment): implement shortest-arc Parallel, Mate, and Flush math` — `src/geometry/alignment.ts` (opposing `-nB`, co-directional `+nB`, horizontal-board Y-axis 180° flip, Face A centroid pivot) and `alignment.test.ts`.
-8. `feat(assembly): build 3D Assembly viewport with XZ/Shift-Y drag, rotate gizmo, and snapping` — `AssemblyScene.ts` (floor-resting spawn, grazing-angle & top-down drag guards, mid-drag Shift re-anchor, non-raycastable floor grid, Grid/Angle snap), Parts Library sidebar, and Inspector (`Drop to Floor`, numeric inputs, Duplicate/Delete).
-9. `feat(assembly): add logical-face picking, Parallel/Mate/Flush tools, and scoped undo/redo` — Face highlight overlays + normal arrows, alignment popover, scoped `Ctrl+Z` / `Ctrl+Shift+Z` history, and orphan-part preservation during transient DSL errors.
+### M2 — 3D Assembly, Alignment, Measurement & Interference
+7. `feat(geometry): implement shortest-arc alignment, zero-rotation Auto-Mate, 3D measurement, and interference detection` — `src/geometry/alignment.ts` (`Parallel`, `Mate`, `Flush`, `autoMateInstance`), `src/geometry/measurement.ts` (`measureFaces`), `src/geometry/interference.ts` (`computeAssemblyInterferences`), and unit tests (`alignment.test.ts`, `measurement.test.ts`, `interference.test.ts`).
+8. `feat(assembly): build command-first 3D Assembly viewport with Persp/Ortho toggle, dragging, and interference overlay` — `AssemblyScene.ts` (idle/select default, dual `Persp`/`Ortho` cameras, floor-resting spawn, grazing-angle & top-down drag guards, mid-drag Shift re-anchor, non-raycastable floor grid, rotate gizmo, always-on red crosshatched interference overlay), Parts Library sidebar, and Inspector (`Move Assist` Auto-Mate, `Drop to Floor`, numeric inputs, Grid/Angle snap, Duplicate/Delete).
+9. `feat(assembly): add 2-click alignment, Measure (D) tool, and scoped undo/redo` — Face highlight overlays + normal arrows, immediate 2-click `Parallel`/`Mate`/`Flush` (+ 4s `Flip 180°` toast), `Measure (D)` 3D dashed dimension line & readout card (with fresh-restart on `D` / toolbar click), scoped `Ctrl+Z` / `Ctrl+Shift+Z` history, and orphan-part preservation during transient DSL errors.
 
-### M3 — Cut List & PDF Export
-10. `feat(cutlist): implement strictly 1D kerf-aware cut-list optimizer` — `src/cutlist/optimizer.ts` (demand grouping, end-cut metadata, conservative `k / (cos α cos β)` angled kerf, `8'`/`10'`–`16'` stepping, 50k-node B&B + BFD/2-opt fallback) and `optimizer.test.ts`.
-11. `feat(pdf): add singleton offscreen 4-view renderer and jsPDF plan generator` — `src/viewport/PdfRenderer.ts` (8-corner framing, unified orthographic scale, `polygonOffset`, `LineSegments2` 2px edges) and `src/pdf/exportPdf.ts` (Assembly Views, BOM, Parts Schedule, and vector 1D board cutting diagrams).
-12. `feat(cutlist-ui): add Cut List view with 1D SVG board diagrams and native PDF preview` — `CutListView.tsx` (KPI cards, scaled SVG board diagrams, Parts Schedule table, `<iframe src={blobUrl}>` WYSIWYG preview, Export PDF button).
+### M3 — Stock-Unit Cut List & PDF Export
+10. `feat(cutlist): implement stock-unit 1D kerf-aware optimizer, true-shape outlines, and per-cut steps` — `src/cutlist/optimizer.ts` (Stock-Unit grouping preserving shared angled cuts, `extractTopDownOutline` + `bevelLines`, conservative `k / (cos α cos β)` angled kerf, `8'`/`10'`–`16'` stepping, 50k-node B&B + BFD/2-opt fallback, `BoardCutStep[]` generation) and `optimizer.test.ts`.
+11. `feat(pdf): add singleton offscreen 4-view renderer and jsPDF plan generator with per-cut checklists` — `src/viewport/PdfRenderer.ts` (8-corner framing, unified orthographic scale, `polygonOffset`, `LineSegments2` 2px edges), `src/pdf/exportPdf.ts` (Assembly Views, BOM, Parts Schedule, true-shape vector 1D board diagrams, dynamically paginated checkboxed per-cut checklists), and `exportPdf.test.ts`.
+12. `feat(cutlist-ui): add Cut List view with true-shape SVG diagrams and native PDF preview` — `CutListView.tsx` (KPI cards, true-shape SVG board diagrams with recessed waste track and bevel creases, Parts Schedule table, `<iframe src={blobUrl}>` WYSIWYG preview, Export PDF button).
 
 ### M4 — Persistence, Integration Tests & Docker Deployment
-13. `feat(storage): add Chrome File System Access persistence, fallback, and project settings UI` — `src/storage/fileSystem.ts` (`accept: ['.json']`, in-place `Ctrl+S`, dirty-state guard, file-input/Blob fallback), inline-editable project title, and Kerf settings popover.
-14. `test(integration): add headless pipeline tests and Playwright Chromium E2E suite` — Vitest end-to-end project fixtures plus Playwright SwiftShader WebGL journeys (Cut Editor, Assembly/Alignment, Cut List/PDF export, and Save/Load paths).
-15. `chore(deploy): add Dockerfile, nginx.conf, docker-compose, and container smoke test` — Multi-stage Nginx build (`/healthz`, gzip, `no-cache` on `index.html`), `docker-compose.yml`, and container smoke test.
+13. `feat(storage): add New project workflow, Chrome File System Access persistence, fallback, and project settings UI` — `src/storage/fileSystem.ts` (`accept: ['.json']`, in-place `Ctrl+S`, dirty-state guard, file-input/Blob fallback), `TopBar.tsx` (`New` button + Escape-isolated confirmation modal, inline-editable project title, Kerf settings popover), `fileSystem.test.ts`, and `projectStore.test.ts`.
+14. `test(integration): add headless pipeline tests and Playwright Chromium E2E suite` — `src/integration/pipeline.test.ts` plus `e2e/knifeline.spec.ts` SwiftShader WebGL journeys (Cut Editor, Assembly/Command-First/Auto-Mate/Ortho/Interference, Cut List/PDF export, Save/Load paths, and New Project/Measure).
+15. `chore(deploy): add port-8000 Dockerfile, nginx.conf, docker-compose, and container smoke test` — Multi-stage Nginx build on `:8000` (`/healthz`, gzip, `no-cache` on `index.html`), `docker-compose.yml`, and `scripts/smoke-container.sh`.

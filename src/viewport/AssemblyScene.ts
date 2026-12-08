@@ -149,7 +149,6 @@ interface InstanceRenderEntry {
   mesh: THREE.Mesh;
   edges: THREE.LineSegments;
   material: THREE.MeshStandardMaterial;
-  edgeMaterial: THREE.LineBasicMaterial;
 }
 
 type DragMode = 'horizontal' | 'vertical' | 'screen';
@@ -394,6 +393,9 @@ export class AssemblyScene {
 
   private woodTexture: THREE.CanvasTexture | null;
   private interferenceTexture: THREE.CanvasTexture | null;
+  private normalEdgeMaterial: THREE.LineBasicMaterial;
+  private orphanEdgeMaterial: THREE.LineBasicMaterial;
+  private selectedEdgeMaterial: THREE.LineBasicMaterial;
   private interferenceCount = 0;
   private entries = new Map<string, InstanceRenderEntry>();
   private explodeOffsets = new Map<string, Vec3>();
@@ -477,6 +479,36 @@ export class AssemblyScene {
 
     this.woodTexture = createPineGrainTexture();
     this.interferenceTexture = createInterferenceHatchTexture();
+
+    this.normalEdgeMaterial = new THREE.LineBasicMaterial({
+      color: EDGE_NORMAL_COLOR,
+      transparent: true,
+      opacity: 0.9,
+      depthTest: true,
+    });
+    this.orphanEdgeMaterial = new THREE.LineBasicMaterial({
+      color: EDGE_ORPHAN_COLOR,
+      transparent: true,
+      opacity: 0.9,
+      depthTest: true,
+    });
+    // Selected part edges receive a small clip-space depth bias so collinear edges
+    // shared with unselected parts never z-fight in Perspective or Orthographic views
+    // while keeping depthTest enabled so nearer solid parts still occlude back edges.
+    this.selectedEdgeMaterial = new THREE.LineBasicMaterial({
+      color: EDGE_SELECTED_COLOR,
+      transparent: true,
+      opacity: 1,
+      depthTest: true,
+    });
+    this.selectedEdgeMaterial.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <project_vertex>',
+        '#include <project_vertex>\n\tgl_Position.z -= 0.0005 * gl_Position.w;',
+      );
+    };
+    this.selectedEdgeMaterial.customProgramCacheKey = () =>
+      'knifeline-selected-edge-depth-bias';
 
     // Non-raycastable floor grid at Y = 0 so users can orbit below Y = 0 to pick underside faces
     const floorGrid = new THREE.GridHelper(160, 40, 0x3b4454, 0x222732);
@@ -1170,6 +1202,10 @@ export class AssemblyScene {
     this.orbitPivot.geometry.dispose();
     this.orbitPivot.material.dispose();
 
+    this.normalEdgeMaterial.dispose();
+    this.orphanEdgeMaterial.dispose();
+    this.selectedEdgeMaterial.dispose();
+
     if (this.woodTexture) {
       this.woodTexture.dispose();
       this.woodTexture = null;
@@ -1215,13 +1251,9 @@ export class AssemblyScene {
     mesh.userData.triangleToFaceId = triangleToFaceId;
 
     const edgeGeometry = new THREE.EdgesGeometry(geometry, 15);
-    const edgeMaterial = new THREE.LineBasicMaterial({
-      color: EDGE_NORMAL_COLOR,
-      transparent: true,
-      opacity: 0.9,
-    });
-    const edges = new THREE.LineSegments(edgeGeometry, edgeMaterial);
+    const edges = new THREE.LineSegments(edgeGeometry, this.normalEdgeMaterial);
     edges.raycast = NOOP_RAYCAST;
+    edges.renderOrder = 1;
     mesh.add(edges);
 
     const partEdges = extractPartEdges(part);
@@ -1272,7 +1304,6 @@ export class AssemblyScene {
       mesh,
       edges,
       material,
-      edgeMaterial,
     };
   }
 
@@ -1285,24 +1316,28 @@ export class AssemblyScene {
       entry.material.color.setHex(ORPHAN_COLOR);
       entry.material.emissive.setHex(isSelected ? 0x6b3a0c : 0x3b1f06);
       entry.material.emissiveIntensity = isSelected ? 0.45 : 0.25;
-      entry.edgeMaterial.color.setHex(EDGE_ORPHAN_COLOR);
+      entry.edges.material = isSelected
+        ? this.selectedEdgeMaterial
+        : this.orphanEdgeMaterial;
+      entry.edges.renderOrder = isSelected ? 5 : 1;
     } else if (isSelected) {
       entry.material.color.setHex(PINE_COLOR);
       entry.material.emissive.setHex(0x4a290a);
       entry.material.emissiveIntensity = 0.32;
-      entry.edgeMaterial.color.setHex(EDGE_SELECTED_COLOR);
+      entry.edges.material = this.selectedEdgeMaterial;
+      entry.edges.renderOrder = 5;
     } else {
       entry.material.color.setHex(PINE_COLOR);
       entry.material.emissive.setHex(0x000000);
       entry.material.emissiveIntensity = 0;
-      entry.edgeMaterial.color.setHex(EDGE_NORMAL_COLOR);
+      entry.edges.material = this.normalEdgeMaterial;
+      entry.edges.renderOrder = 1;
     }
   }
 
   private disposeEntry(entry: InstanceRenderEntry): void {
     this.partsGroup.remove(entry.mesh);
     entry.edges.geometry.dispose();
-    entry.edgeMaterial.dispose();
     entry.mesh.geometry.dispose();
     entry.material.dispose();
   }

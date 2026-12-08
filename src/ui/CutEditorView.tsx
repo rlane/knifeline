@@ -477,7 +477,8 @@ export function CutEditorView() {
     );
   }, [evaluation, activeCursorLine, cutPreviewExploded, effectiveSelectedId]);
 
-  // Camera view shortcuts (0=Home, 1=Top, 2=Front, 3=Right) outside text inputs / CodeMirror / modals
+  // Camera view shortcuts (0=Home, 1=Top, 2=Front, 3=Right) and ? help toggle
+  // outside text inputs / CodeMirror / modals
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (
@@ -489,6 +490,12 @@ export function CutEditorView() {
         isEditableTarget(event.target) ||
         isEditableTarget(document.activeElement)
       ) {
+        return;
+      }
+
+      if (event.key === '?') {
+        event.preventDefault();
+        setHelpOpen(true);
         return;
       }
 
@@ -552,7 +559,7 @@ export function CutEditorView() {
             onClick={() => setHelpOpen(true)}
             aria-haspopup="dialog"
             aria-expanded={helpOpen}
-            title="Cut DSL Syntax Reference"
+            title="Cut DSL Syntax Reference (?)"
             className="flex cursor-pointer items-center gap-1.5 rounded-md border border-[#2E3440] bg-[#181B20] px-2.5 py-1 text-xs font-medium text-[#E6E8EC] transition-colors hover:border-[#E08E45] hover:bg-[#262B34] hover:text-[#F8DFC2]"
           >
             <span

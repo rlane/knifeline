@@ -37,6 +37,17 @@ export function DslHelpModal({ open, onClose }: DslHelpModalProps) {
         event.preventDefault();
         event.stopPropagation();
         onClose();
+        return;
+      }
+      if (
+        event.key === '?' &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
       }
     };
 
@@ -587,8 +598,12 @@ export function DslHelpModal({ open, onClose }: DslHelpModalProps) {
             Press{' '}
             <kbd className="rounded border border-[#2E3440] bg-[#181B20] px-1.5 py-0.5 font-mono text-[10px] text-[#9AA2B1]">
               Esc
-            </kbd>{' '}
-            or click outside to close
+            </kbd>
+            ,{' '}
+            <kbd className="rounded border border-[#2E3440] bg-[#181B20] px-1.5 py-0.5 font-mono text-[10px] text-[#9AA2B1]">
+              ?
+            </kbd>
+            , or click outside to close
           </span>
           <button
             type="button"

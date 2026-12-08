@@ -16,6 +16,7 @@ import {
   type ScreenDragReadout,
   type VerticalDragReadout,
 } from '../viewport/AssemblyScene';
+import { AssemblyHelpModal } from './AssemblyHelpModal';
 
 const TOOL_ITEMS: Array<{ id: AssemblyTool; label: string; shortcut: string }> = [
   { id: 'move', label: 'Move', shortcut: 'G' },
@@ -417,6 +418,8 @@ export function AssemblyView() {
 
   const [projectionMode, setProjectionMode] =
     useState<ProjectionMode>('perspective');
+  const [helpOpen, setHelpOpen] = useState(false);
+  const closeHelp = useCallback(() => setHelpOpen(false), []);
   const [autoMateFeedback, setAutoMateFeedback] = useState<{
     applied: boolean;
     message: string;
@@ -668,6 +671,12 @@ export function AssemblyView() {
       }
 
       if (hasMod || event.altKey) return;
+
+      if (event.key === '?') {
+        event.preventDefault();
+        setHelpOpen(true);
+        return;
+      }
 
       if (event.key === ' ' || event.code === 'Space') {
         const st = useProjectStore.getState();
@@ -1205,6 +1214,18 @@ export function AssemblyView() {
           >
             Explode (X)
           </button>
+          <button
+            type="button"
+            data-testid="assembly-help-button"
+            onClick={() => setHelpOpen(true)}
+            aria-haspopup="dialog"
+            aria-expanded={helpOpen}
+            aria-label="Keyboard shortcuts"
+            title="Keyboard shortcuts (?)"
+            className="flex h-7.5 w-7.5 cursor-pointer items-center justify-center rounded-md border border-[#2E3440] bg-[#20242B]/90 font-mono text-xs font-bold text-[#E08E45] shadow-lg backdrop-blur-sm transition-colors hover:border-[#E08E45] hover:bg-[#262B34] hover:text-[#F8DFC2]"
+          >
+            ?
+          </button>
         </div>
 
         {/* Bottom-Center Contextual Alignment Popover + Floating Tool Bar */}
@@ -1671,6 +1692,8 @@ export function AssemblyView() {
           </div>
         )}
       </aside>
+
+      <AssemblyHelpModal open={helpOpen} onClose={closeHelp} />
     </section>
   );
 }

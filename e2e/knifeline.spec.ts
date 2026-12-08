@@ -2757,4 +2757,100 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
 
     await tracker.assertClean(page);
   });
+
+  test('Journey 12: ? Keyboard Shortcut & Assembly Keyboard Shortcuts Modal', async ({
+    page,
+  }) => {
+    const tracker = await attachErrorTrackers(page);
+    await page.goto('/');
+
+    // 1. Cut Editor: typing `?` inside CodeMirror inserts text and does NOT open DslHelpModal
+    const cmContent = page.locator('[data-testid="cut-dsl-editor"] .cm-content');
+    const dslDialog = page.getByRole('dialog', {
+      name: 'Cut DSL Syntax Reference',
+    });
+    await cmContent.click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' # ?');
+    await expect(cmContent).toContainText('# ?');
+    await expect(dslDialog).toHaveCount(0);
+
+    // Undo the comment edit and blur CodeMirror
+    await page.keyboard.press('Control+z');
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+
+    // Pressing `?` outside CodeMirror opens DslHelpModal, and pressing `?` again closes it
+    await page.keyboard.press('?');
+    await expect(dslDialog).toBeVisible();
+    await expect(dslDialog).toHaveAttribute('aria-modal', 'true');
+    await page.keyboard.press('?');
+    await expect(dslDialog).toHaveCount(0);
+
+    // Re-open with `?` and close with Escape
+    await page.keyboard.press('?');
+    await expect(dslDialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(dslDialog).toHaveCount(0);
+
+    // 2. Assembly View: `?` button and `?` shortcut toggle AssemblyHelpModal cleanly
+    await page.getByRole('button', { name: 'Assembly', exact: true }).click();
+    await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineAssemblyTest));
+    const assemblyCanvas = page.locator('[data-testid="assembly-viewport"] canvas');
+    await assertCanvasHasRenderedPixels(page, assemblyCanvas);
+
+    const helpBtn = page.getByTestId('assembly-help-button');
+    await expect(helpBtn).toBeVisible();
+    await expect(helpBtn).toHaveAttribute('title', 'Keyboard shortcuts (?)');
+
+    const assemblyHelpDialog = page.getByRole('dialog', {
+      name: 'Assembly Keyboard Shortcuts',
+    });
+
+    // Click `?` button -> opens dialog with all 4 sections & key shortcuts
+    await helpBtn.click();
+    await expect(assemblyHelpDialog).toBeVisible();
+    await expect(assemblyHelpDialog).toHaveAttribute('aria-modal', 'true');
+    await expect(assemblyHelpDialog).toContainText('Tools & Alignment');
+    await expect(assemblyHelpDialog).toContainText('Camera & View');
+    await expect(assemblyHelpDialog).toContainText('Editing & History');
+    await expect(assemblyHelpDialog).toContainText('Workspace & Files');
+    await expect(assemblyHelpDialog).toContainText('Look Normal to Face');
+    await expect(assemblyHelpDialog).toContainText('Ctrl+Drag Screen Plane');
+    await expect(assemblyHelpDialog).toContainText('Ctrl+Shift+S');
+
+    // Wait two animation frames so the 3D scene behind the backdrop is crisp, then capture 1280x800 screenshot
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    await maybeCaptureScreenshot(page, 'assembly-help-modal.png');
+
+    // Close via Escape
+    await page.keyboard.press('Escape');
+    await expect(assemblyHelpDialog).toHaveCount(0);
+
+    // Toggle open and closed via `?` keyboard shortcut
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('?');
+    await expect(assemblyHelpDialog).toBeVisible();
+    await page.keyboard.press('?');
+    await expect(assemblyHelpDialog).toHaveCount(0);
+
+    // Typing `?` inside an input (project title) must NOT open AssemblyHelpModal
+    await page.getByTitle('Click to rename project').click();
+    const titleInput = page.getByLabel('Project title');
+    await expect(titleInput).toBeVisible();
+    await titleInput.type('?');
+    await expect(assemblyHelpDialog).toHaveCount(0);
+    await titleInput.press('Escape');
+
+    await tracker.assertClean(page);
+  });
 });

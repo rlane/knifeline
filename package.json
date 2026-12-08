@@ -1,6 +1,26 @@
 {
   "name": "knifeline",
   "version": "0.1.0",
+  "description": "Web-based woodworking CAD tool for dimensional lumber — textual cut DSL, 3D assembly, 1D cut-list optimizer, and printable shop PDF plans.",
+  "license": "Apache-2.0",
+  "author": "Rich Lane <lanerl@gmail.com>",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rlane/knifeline.git"
+  },
+  "homepage": "https://github.com/rlane/knifeline#readme",
+  "bugs": {
+    "url": "https://github.com/rlane/knifeline/issues"
+  },
+  "keywords": [
+    "woodworking",
+    "cad",
+    "threejs",
+    "cut-list",
+    "lumber",
+    "3d",
+    "pdf"
+  ],
   "private": true,
   "type": "module",
   "scripts": {

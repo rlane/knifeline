@@ -1,0 +1,104 @@
+# Knifeline
+
+**Knifeline** is a browser-based woodworking CAD tool for dimensional lumber. Instead of heavy parametric sketch solvers, it mirrors how you work in the shop: define cuts in a concise textual DSL, assemble parts in 3D, and generate optimized 1D board layouts and printable shop PDF plans — all client-side with zero backend.
+
+## Features
+
+- **Textual Cut DSL & Live 3D Preview**
+  - Six composable commands: `stock`, `select`, `trim`, `crosscut`, `rip`, and `roll` (90° increments for 4-sided pyramid caps, on-edge miters, and resawing thickness).
+  - Built-in US S4S nominal lumber presets (`1x2`–`6x6`) plus custom `T x W` stock, imperial fractional measurements (`8'`, `3 1/2"`, `1/8"`), and configurable saw kerf.
+  - Explicit active-piece handoff (`@` and `@<name>`), discard bindings (`_`), compound miters/bevels, and negative-offset `trim` cuts for corner chamfers and dog-ears.
+  - Exact convex half-space splitting with cursor-synced 3D cut planes and instant live updates across all assembly instances.
+
+- **3D Assembly Workspace**
+  - Command-first manipulation with **`Move (G)`** (`XZ` drag, `Shift`-drag vertical `Y`, `Ctrl`-drag camera screen plane) and **`Rotate (R)`**, plus grid and angle snap.
+  - Two-click **`Parallel (P)`**, **`Mate (M)`** (face-to-face and zero-rotation edge-to-edge), and **`Flush (F)`** alignment, plus zero-rotation **`Auto-Mate`** snapping in Move mode.
+  - Exact 3D **`Measure (D)`** face-to-face distance and angle readout, display-only **`Explode (X)`** view for picking hidden faces/edges, **`Persp | Ortho`** toggle with `Top (1)` / `Front (2)` / `Right (3)` views, and an always-on **red crosshatched interference overlay** highlighting physical overlaps.
+
+- **Stock-Grouped 1D Cut List & Shop PDF Export**
+  - Groups pieces from the same `stock` sequence into indivisible Stock Units that preserve shared angled cuts, packing onto standard 8' boards (stepping up to 10'–16' only when needed) with kerf-aware accounting.
+  - True top-down cut-shape board diagrams (with inner bevel creases and waste tracking) and interactive BOM / Parts Schedule.
+  - Multi-page printable **PDF shop plans** featuring 4-view assembly drawings, BOM, Parts Schedule, vector board layouts, and per-cut shop checklists with checkboxes (including explicit `Roll 90°` steps).
+
+- **Local-First `.knifeline.json` Persistence**
+  - Human-readable `.knifeline.json` project files saved directly to disk via Chrome's File System Access API (`Ctrl+S` in-place save), with automatic upload/download fallback in other browsers or plain HTTP origins.
+
+## Cut DSL Quick Examples
+
+### Sawhorse
+
+```text
+# Sawhorse top beam, legs, and braces from 2x4 stock
+stock 2x4 8'
+trim left 1/4"
+crosscut 32" miter 15 -> leg, @
+crosscut 36" -> top_beam, @
+crosscut 14" -> brace, _
+
+# Angle the opposite end of the leg parallel to the first cut
+select leg
+trim left 0" miter 15
+
+# Gussets from 1x6 stock
+stock 1x6 4'
+crosscut 10" miter 45 -> @gusset, _
+trim left 0" miter -45
+```
+
+### 4x4 Pyramid Post Cap (with `roll` & negative-offset `trim`)
+
+```text
+stock 4x4 4'
+crosscut 12" -> @post, _
+trim left -1 3/4" miter 45
+roll
+trim left -1 3/4" miter 45
+roll
+trim left -1 3/4" miter 45
+roll
+trim left -1 3/4" miter 45
+```
+
+## UI Mockups & Architecture
+
+See [docs/design-doc.md](docs/design-doc.md) for the full technical design specification, Cut DSL reference, geometry math, and cut-list optimization details.
+
+| Cut Editor | 3D Assembly | Cut List & PDF Preview |
+| :---: | :---: | :---: |
+| [![Cut Editor](docs/mockups/01-cut-editor.jpg)](docs/mockups/01-cut-editor.jpg) | [![3D Assembly](docs/mockups/02-assembly-view.jpg)](docs/mockups/02-assembly-view.jpg) | [![Cut List & PDF Preview](docs/mockups/03-cutlist-pdf-preview.jpg)](docs/mockups/03-cutlist-pdf-preview.jpg) |
+
+## Quick Start
+
+### Local Development
+
+Requires Node.js 22+.
+
+```bash
+npm install
+npm run dev
+```
+
+### Tests & Typechecking
+
+```bash
+npm run typecheck   # TypeScript type check (tsc --noEmit)
+npm test            # Vitest unit & headless pipeline tests
+npm run test:e2e    # Playwright Chromium + WebGL E2E suite
+npm run build       # Production typecheck + Vite bundle
+```
+
+### Docker Self-Hosting
+
+Knifeline builds into a lightweight multi-stage Nginx container listening on port `8000` (mapped to `8080` by default via `docker-compose.yml`):
+
+```bash
+docker compose up --build
+```
+
+Then open `http://localhost:8080` (override the host port with `KNIFELINE_PORT=9090 docker compose up --build`).
+
+> **Note on Chrome File System Access API:** Chrome enables direct in-place disk saving (`showOpenFilePicker` / `showSaveFilePicker`) on `http://localhost` and `https://` origins. When self-hosting on another machine or LAN address, serve Knifeline behind HTTPS (e.g., a TLS reverse proxy) to use direct disk saving; over plain HTTP, Knifeline automatically falls back to standard file upload and JSON download.
+
+## License
+
+Apache License 2.0 — see [LICENSE](LICENSE).

@@ -703,6 +703,10 @@ export function AssemblyView() {
           event.preventDefault();
           setActiveTool('measure');
           break;
+        case 'n':
+          event.preventDefault();
+          toggleTool('look-normal');
+          break;
         case 'x':
           event.preventDefault();
           toggleAssemblyExploded();
@@ -754,6 +758,7 @@ export function AssemblyView() {
     redoAssembly,
     setActiveTool,
     toggleAssemblyExploded,
+    toggleTool,
     undoAssembly,
   ]);
 
@@ -1044,7 +1049,9 @@ export function AssemblyView() {
                       ? 'Measure: Pick 2 faces · Esc/Space or click a 3rd piece to exit'
                       : activeTool === 'mate'
                         ? 'Mate: Click 2 faces or 2 edges (Esc/Space to cancel)'
-                        : `${activeTool === 'parallel' ? 'Parallel' : 'Flush'}: Pick Face A (moving), then Face B (target) · Esc/Space to cancel`}
+                        : activeTool === 'look-normal'
+                          ? 'Normal View: Click a face to look straight at it (Esc/Space to cancel)'
+                          : `${activeTool === 'parallel' ? 'Parallel' : 'Flush'}: Pick Face A (moving), then Face B (target) · Esc/Space to cancel`}
               </div>
             )}
             {verticalDrag.active && (
@@ -1168,6 +1175,20 @@ export function AssemblyView() {
               className="cursor-pointer rounded px-2 py-1 text-xs font-medium text-[#E6E8EC] transition-colors hover:bg-[#262B34] hover:text-[#F8DFC2] active:bg-[#E08E45] active:text-[#181B20]"
             >
               Right
+            </button>
+            <button
+              type="button"
+              data-testid="camera-view-normal"
+              aria-pressed={activeTool === 'look-normal'}
+              onClick={() => toggleTool('look-normal')}
+              title="Look normal to face (N)"
+              className={`cursor-pointer rounded px-2 py-1 text-xs font-medium transition-colors ${
+                activeTool === 'look-normal'
+                  ? 'bg-[#E08E45] font-semibold text-[#181B20] shadow-sm'
+                  : 'text-[#E6E8EC] hover:bg-[#262B34] hover:text-[#F8DFC2] active:bg-[#E08E45] active:text-[#181B20]'
+              }`}
+            >
+              Normal
             </button>
           </div>
           <button

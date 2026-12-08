@@ -28,6 +28,14 @@ import type {
 } from '../types';
 import { computeCameraPresetFrame } from './cameraPresets';
 import {
+  CAMERA_TRANSITION_DURATION_MS,
+  computeLookNormalPose,
+  createCameraTransition,
+  evaluateCameraTransition,
+  type CameraPose,
+  type CameraTransitionState,
+} from './cameraTransitions';
+import {
   computeScreenDragPlaneNormal,
   computeScreenPlaneTargetPosition,
   getScreenDragPlaneLabel,
@@ -119,6 +127,8 @@ export interface AssemblyTestHelper {
   getProjectionMode: () => ProjectionMode;
   getCameraDirection: () => Vec3;
   getCameraTarget: () => Vec3;
+  getCameraDistance: () => number;
+  isCameraTransitioning: () => boolean;
   getOrbitPivotInfo: () => OrbitPivotInfo;
   isExploded: () => boolean;
   getDisplayedPosition: (instanceId: string) => Vec3 | null;
@@ -351,7 +361,8 @@ function isFacePickTool(tool: AssemblyTool | null): boolean {
     tool === 'parallel' ||
     tool === 'mate' ||
     tool === 'flush' ||
-    tool === 'measure'
+    tool === 'measure' ||
+    tool === 'look-normal'
   );
 }
 
@@ -399,6 +410,7 @@ export class AssemblyScene {
   private isSyncingFromStore = false;
   private rotateSnapshotPushed = false;
   private hasInitialFramed = false;
+  private cameraTransition: CameraTransitionState | null = null;
 
   private resizeObserver: ResizeObserver;
   private rafId: number | null = null;
@@ -542,6 +554,7 @@ export class AssemblyScene {
     const dom = this.renderer.domElement;
     dom.addEventListener('pointerdown', this.handlePointerDown, { capture: true });
     dom.addEventListener('contextmenu', this.handleContextMenu, { capture: true });
+    dom.addEventListener('wheel', this.cancelCameraTransition, { passive: true });
     window.addEventListener('pointermove', this.handlePointerMove);
     window.addEventListener('pointerup', this.handlePointerUp);
     window.addEventListener('pointercancel', this.handlePointerUp);
@@ -567,6 +580,7 @@ export class AssemblyScene {
     };
     this.orbitControls.target.set(0, 14, 0);
     this.orbitControls.update();
+    this.orbitControls.addEventListener('start', this.cancelCameraTransition);
 
     // Subtle non-raycastable translucent sphere at OrbitControls.target
     this.orbitPivot = createOrbitPivotSphere();
@@ -608,6 +622,8 @@ export class AssemblyScene {
         y: cleanZero(this.orbitControls.target.y),
         z: cleanZero(this.orbitControls.target.z),
       }),
+      getCameraDistance: this.getCameraDistance.bind(this),
+      isCameraTransitioning: () => this.cameraTransition !== null,
       getOrbitPivotInfo: () => readOrbitPivotInfo(this.orbitPivot),
       isExploded: () => Boolean(this.state?.exploded),
       getDisplayedPosition: this.getDisplayedPosition.bind(this),
@@ -715,7 +731,7 @@ export class AssemblyScene {
 
     if (!this.hasInitialFramed && this.entries.size > 0) {
       this.hasInitialFramed = true;
-      this.resetView();
+      this.resetView({ animate: false });
     }
 
     this.isSyncingFromStore = false;
@@ -728,6 +744,7 @@ export class AssemblyScene {
 
   public setProjectionMode(mode: ProjectionMode): void {
     if (this.disposed || mode === this.projectionMode) return;
+    this.cancelCameraTransition();
 
     const width = Math.max(this.container.clientWidth, 1);
     const height = Math.max(this.container.clientHeight, 1);
@@ -794,12 +811,8 @@ export class AssemblyScene {
     this.emitFaceBadges(true);
   }
 
-  public resetView(): void {
+  public resetView(options?: { animate?: boolean }): void {
     if (this.disposed) return;
-
-    const width = Math.max(this.container.clientWidth, 1);
-    const height = Math.max(this.container.clientHeight, 1);
-    const aspect = width / height;
 
     const box = new THREE.Box3();
     let hasMesh = false;
@@ -823,47 +836,35 @@ export class AssemblyScene {
     const dist = Math.max(36, (radius / Math.sin(fovRad / 2)) * 1.28);
 
     const dir = new THREE.Vector3(1.05, 0.72, 1.35).normalize();
-    const camPos = center.clone().addScaledVector(dir, dist);
-
-    // Flush any in-flight OrbitControls damping inertia before positioning cameras
-    const prevDamping = this.orbitControls.enableDamping;
-    this.orbitControls.enableDamping = false;
-    this.orbitControls.update();
-
-    // Sync PerspectiveCamera
-    this.perspCamera.position.copy(camPos);
-    this.perspCamera.aspect = aspect;
-    this.perspCamera.zoom = 1;
-    this.perspCamera.lookAt(center);
-    this.perspCamera.updateProjectionMatrix();
-
-    // Sync OrthographicCamera to exact matching framing at center
     const halfH = dist * Math.tan(fovRad / 2);
-    const halfW = halfH * aspect;
-    this.orthoCamera.position.copy(camPos);
-    this.orthoCamera.left = -halfW;
-    this.orthoCamera.right = halfW;
-    this.orthoCamera.top = halfH;
-    this.orthoCamera.bottom = -halfH;
-    this.orthoCamera.zoom = 1;
-    this.orthoCamera.lookAt(center);
-    this.orthoCamera.updateProjectionMatrix();
 
-    this.orbitControls.target.copy(center);
-    this.orbitControls.update();
-    this.orbitControls.enableDamping = prevDamping;
-    this.activeCamera.updateMatrixWorld(true);
-    this.updateOrbitPivot();
-    this.renderer.render(this.scene, this.activeCamera);
-    this.emitFaceBadges(true);
+    const endPose: CameraPose = {
+      target: center,
+      direction: dir,
+      distance: dist,
+      orthoHalfHeight: halfH,
+    };
+
+    if (options?.animate === false) {
+      this.cancelCameraTransition();
+      this.applyCameraPose(endPose);
+      this.renderer.render(this.scene, this.activeCamera);
+      this.emitFaceBadges(true);
+    } else {
+      this.startCameraTransition(endPose);
+    }
   }
 
   /**
-   * Snaps the camera cleanly to Top (+Y), Front (+Z), or Right (+X) framing the
-   * entire currently displayed assembly (including active Explode offsets) via
-   * 8-corner view-space projection in both Perspective and Orthographic modes.
+   * Transitions (300ms cubic ease-out, or instant when animate === false) the camera
+   * to Top (+Y), Front (+Z), or Right (+X) framing the entire currently displayed
+   * assembly (including active Explode offsets) via 8-corner view-space projection
+   * in both Perspective and Orthographic modes.
    */
-  public setCameraPreset(preset: CameraViewPreset): void {
+  public setCameraPreset(
+    preset: CameraViewPreset,
+    options?: { animate?: boolean },
+  ): void {
     if (this.disposed) return;
 
     const width = Math.max(this.container.clientWidth, 1);
@@ -893,6 +894,116 @@ export class AssemblyScene {
       minOrthoHalfHeight: 6,
     });
 
+    const endPose: CameraPose = {
+      target: frame.center.clone(),
+      direction: frame.viewDir.clone().normalize(),
+      distance:
+        this.projectionMode === 'orthographic'
+          ? frame.orthoDistance
+          : frame.perspDistance,
+      orthoHalfHeight: frame.orthoHalfHeight,
+    };
+
+    if (options?.animate === false) {
+      this.cancelCameraTransition();
+      this.applyCameraPose(endPose);
+      this.renderer.render(this.scene, this.activeCamera);
+      this.emitFaceBadges(true);
+    } else {
+      this.startCameraTransition(endPose);
+    }
+  }
+
+  /**
+   * Smoothly transitions (300ms cubic ease-out) the camera to look straight onto
+   * the picked logical face: targets the picked part's displayed world center
+   * (accounting for active Explode offsets), aligns camera direction to the face's
+   * world outward normal (with horizontal-face gimbal guard), and strictly retains
+   * both current camera distance and effective orthographic frustum half-height.
+   */
+  public lookNormalToFace(instanceId: string, faceId: string): boolean {
+    if (this.disposed || !this.state) return false;
+    const inst = this.state.instances.find((i) => i.id === instanceId);
+    if (!inst) return false;
+    const part = this.state.resolvePart(inst.partId);
+    if (!part) return false;
+    const face = part.faces.find((f) => f.id === faceId);
+    if (!face) return false;
+
+    const displayInst = this.getDisplayedInstance(inst);
+    const frame = getWorldFaceFrame(face, displayInst);
+    const startPose = this.captureCurrentCameraPose();
+    const endPose = computeLookNormalPose(
+      {
+        x: displayInst.position[0],
+        y: displayInst.position[1],
+        z: displayInst.position[2],
+      },
+      frame.normal,
+      startPose.distance,
+      startPose.orthoHalfHeight,
+    );
+
+    this.hoverFace = null;
+    this.startCameraTransition(endPose, startPose);
+    return true;
+  }
+
+  private readonly cancelCameraTransition = (): void => {
+    this.cameraTransition = null;
+  };
+
+  private captureCurrentCameraPose(): CameraPose {
+    const target = this.orbitControls.target.clone();
+    const offset = this.activeCamera.position.clone().sub(target);
+    const distance = Math.max(1e-3, offset.length());
+    const direction =
+      offset.lengthSq() >= 1e-12
+        ? offset.normalize()
+        : new THREE.Vector3(0, 0, 1);
+    const fovRad = THREE.MathUtils.degToRad(this.perspCamera.fov);
+    const tanHalfFov = Math.tan(fovRad / 2);
+    const orthoHalfHeight =
+      this.projectionMode === 'orthographic'
+        ? (this.orthoCamera.top - this.orthoCamera.bottom) /
+          (2 * Math.max(this.orthoCamera.zoom, 1e-4))
+        : (distance * tanHalfFov) / Math.max(this.perspCamera.zoom, 1e-4);
+
+    return { target, direction, distance, orthoHalfHeight };
+  }
+
+  private startCameraTransition(
+    endPose: CameraPose,
+    startPose?: CameraPose,
+  ): void {
+    const from = startPose ?? this.captureCurrentCameraPose();
+    this.cameraTransition = createCameraTransition(
+      from,
+      endPose,
+      performance.now(),
+      CAMERA_TRANSITION_DURATION_MS,
+    );
+  }
+
+  private applyCameraPose(pose: {
+    target: THREE.Vector3;
+    direction: THREE.Vector3;
+    distance: number;
+    orthoHalfHeight?: number;
+  }): void {
+    const width = Math.max(this.container.clientWidth, 1);
+    const height = Math.max(this.container.clientHeight, 1);
+    const aspect = width / height;
+    const fovRad = THREE.MathUtils.degToRad(this.perspCamera.fov);
+    const tanHalfFov = Math.tan(fovRad / 2);
+
+    const dir = pose.direction.clone().normalize();
+    const safeDir =
+      Math.hypot(dir.x, dir.z) < 1e-4
+        ? new THREE.Vector3(0, dir.y >= 0 ? 1 : -1, 1e-4).normalize()
+        : dir;
+    const camPos = pose.target.clone().addScaledVector(safeDir, pose.distance);
+
     // Flush any in-flight OrbitControls damping inertia before positioning cameras
     const prevDamping = this.orbitControls.enableDamping;
     this.orbitControls.enableDamping = false;
@@ -900,35 +1011,40 @@ export class AssemblyScene {
 
     // Sync PerspectiveCamera
     this.perspCamera.up.set(0, 1, 0);
-    this.perspCamera.position
-      .copy(frame.center)
-      .addScaledVector(frame.viewDir, frame.perspDistance);
+    this.perspCamera.position.copy(camPos);
     this.perspCamera.aspect = aspect;
     this.perspCamera.zoom = 1;
-    this.perspCamera.lookAt(frame.center);
+    this.perspCamera.lookAt(pose.target);
     this.perspCamera.updateProjectionMatrix();
 
-    // Sync OrthographicCamera (exact 8-corner ortho fit with zoom = 1)
+    // Sync OrthographicCamera preserving effective frustum half-height with zoom = 1
+    const halfH = pose.orthoHalfHeight ?? pose.distance * tanHalfFov;
+    const halfW = halfH * aspect;
     this.orthoCamera.up.set(0, 1, 0);
-    this.orthoCamera.position
-      .copy(frame.center)
-      .addScaledVector(frame.viewDir, frame.orthoDistance);
-    this.orthoCamera.left = -frame.orthoHalfWidth;
-    this.orthoCamera.right = frame.orthoHalfWidth;
-    this.orthoCamera.top = frame.orthoHalfHeight;
-    this.orthoCamera.bottom = -frame.orthoHalfHeight;
+    this.orthoCamera.position.copy(camPos);
+    this.orthoCamera.left = -halfW;
+    this.orthoCamera.right = halfW;
+    this.orthoCamera.top = halfH;
+    this.orthoCamera.bottom = -halfH;
     this.orthoCamera.zoom = 1;
-    this.orthoCamera.lookAt(frame.center);
+    this.orthoCamera.lookAt(pose.target);
     this.orthoCamera.updateProjectionMatrix();
 
-    this.orbitControls.target.copy(frame.center);
+    this.orbitControls.target.copy(pose.target);
     this.orbitControls.update();
     this.orbitControls.enableDamping = prevDamping;
 
     this.activeCamera.updateMatrixWorld(true);
     this.updateOrbitPivot();
-    this.renderer.render(this.scene, this.activeCamera);
-    this.emitFaceBadges(true);
+  }
+
+  /**
+   * Returns the current distance between the active camera and OrbitControls.target.
+   */
+  public getCameraDistance(): number {
+    return cleanZero(
+      this.activeCamera.position.distanceTo(this.orbitControls.target),
+    );
   }
 
   /**
@@ -1012,6 +1128,9 @@ export class AssemblyScene {
     dom.removeEventListener('contextmenu', this.handleContextMenu, {
       capture: true,
     });
+    dom.removeEventListener('wheel', this.cancelCameraTransition);
+    this.orbitControls.removeEventListener('start', this.cancelCameraTransition);
+    this.cancelCameraTransition();
     window.removeEventListener('pointermove', this.handlePointerMove);
     window.removeEventListener('pointerup', this.handlePointerUp);
     window.removeEventListener('pointercancel', this.handlePointerUp);
@@ -1392,7 +1511,9 @@ export class AssemblyScene {
         facePickB?.faceId === this.hoverFace.faceId;
 
       if (!isAlreadyA && !isAlreadyB) {
+        const isLookNormal = activeTool === 'look-normal';
         const pickingB =
+          !isLookNormal &&
           facePickA !== null &&
           facePickB === null &&
           (activeTool === 'measure'
@@ -1403,8 +1524,8 @@ export class AssemblyScene {
           this.hoverFace.instanceId,
           this.hoverFace.faceId,
           pickingB ? CYAN_HEX : AMBER_HEX,
-          0.26,
-          false,
+          isLookNormal ? 0.34 : 0.26,
+          isLookNormal,
         );
       }
     }
@@ -2312,6 +2433,9 @@ export class AssemblyScene {
   private handlePointerDown = (event: PointerEvent): void => {
     if (this.disposed || !this.state) return;
 
+    // Immediately cancel any running camera transition when user interacts with viewport
+    this.cancelCameraTransition();
+
     // Only intercept primary left-click without Alt (Alt+Left & Right-drag orbit normally)
     if (event.button !== 0 || event.altKey) {
       return;
@@ -2329,6 +2453,18 @@ export class AssemblyScene {
     const hit = this.raycastParts(event.clientX, event.clientY);
 
     if (isFacePickTool(this.state.activeTool)) {
+      if (this.state.activeTool === 'look-normal') {
+        if (hit && hit.faceId) {
+          event.stopImmediatePropagation();
+          this.lookNormalToFace(hit.instanceId, hit.faceId);
+          this.callbacks.onPickFace(hit.instanceId, hit.faceId);
+          return;
+        }
+        // Clicked empty space in look-normal mode: allow orbit drag; cancel on click (< 5px)
+        this.emptyPointerDown = { x: event.clientX, y: event.clientY };
+        return;
+      }
+
       if (this.state.activeTool === 'mate') {
         const target = this.resolveMatePickTarget(event.clientX, event.clientY);
         if (target) {
@@ -3013,8 +3149,19 @@ export class AssemblyScene {
     const renderFrame = () => {
       if (this.disposed) return;
       this.rafId = requestAnimationFrame(renderFrame);
-      this.orbitControls.update();
-      this.updateOrbitPivot();
+      if (this.cameraTransition) {
+        const sample = evaluateCameraTransition(
+          this.cameraTransition,
+          performance.now(),
+        );
+        this.applyCameraPose(sample);
+        if (sample.done) {
+          this.cameraTransition = null;
+        }
+      } else {
+        this.orbitControls.update();
+        this.updateOrbitPivot();
+      }
       this.renderer.render(this.scene, this.activeCamera);
       this.emitFaceBadges(false);
     };

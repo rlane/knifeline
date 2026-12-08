@@ -1194,6 +1194,17 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     set((state) => {
       const tool = state.activeTool;
 
+      // Look Normal to Face (`N`): camera animation runs in AssemblyScene;
+      // immediately exit the command and clear any picks while preserving selection.
+      if (tool === 'look-normal') {
+        return {
+          activeTool: null,
+          facePickA: null,
+          facePickB: null,
+          edgePickA: null,
+        };
+      }
+
       // Measure tool lifecycle:
       // 1st click -> Face A
       // 2nd click -> Face B (stays active)

@@ -299,7 +299,8 @@ export type AssemblyTool =
   | 'parallel'
   | 'mate'
   | 'flush'
-  | 'measure';
+  | 'measure'
+  | 'look-normal';
 
 export type ProjectionMode = 'perspective' | 'orthographic';
 

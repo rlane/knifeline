@@ -20,6 +20,13 @@ import type {
 } from '../types';
 import { computeCameraPresetFrame } from './cameraPresets';
 import {
+  CAMERA_TRANSITION_DURATION_MS,
+  createCameraTransition,
+  evaluateCameraTransition,
+  type CameraPose,
+  type CameraTransitionState,
+} from './cameraTransitions';
+import {
   createOrbitPivotSphere,
   readOrbitPivotInfo,
   updateOrbitPivotSphere,
@@ -50,6 +57,7 @@ export interface CutPreviewTestHelper {
     up: { x: number; y: number; z: number };
   };
   getCameraDirection: () => Vec3;
+  isCameraTransitioning: () => boolean;
   getOrbitPivotInfo: () => OrbitPivotInfo;
   orbitBy: (dx: number, dy: number) => void;
 }
@@ -184,6 +192,7 @@ export class CutPreviewScene {
   private hasInitialFramed = false;
 
   private pointerDownPos: { x: number; y: number } | null = null;
+  private cameraTransition: CameraTransitionState | null = null;
   private rafId: number | null = null;
   private disposed = false;
   private readonly testHelper: CutPreviewTestHelper;
@@ -353,6 +362,8 @@ export class CutPreviewScene {
     dom.addEventListener('pointerdown', this.handlePointerDown);
     dom.addEventListener('pointerup', this.handlePointerUp);
     dom.addEventListener('pointermove', this.handlePointerMove);
+    dom.addEventListener('wheel', this.cancelCameraTransition, { passive: true });
+    this.controls.addEventListener('start', this.cancelCameraTransition);
 
     this.testHelper = {
       getCameraState: () => {
@@ -379,8 +390,10 @@ export class CutPreviewScene {
         };
       },
       getCameraDirection: () => this.getCameraDirection(),
+      isCameraTransitioning: () => this.cameraTransition !== null,
       getOrbitPivotInfo: () => readOrbitPivotInfo(this.orbitPivot),
       orbitBy: (dx: number, dy: number) => {
+        this.cancelCameraTransition();
         const offset = this.camera.position.clone().sub(this.controls.target);
         const spherical = new THREE.Spherical().setFromVector3(offset);
         spherical.theta += dx;
@@ -429,7 +442,7 @@ export class CutPreviewScene {
     if (evalChanged) {
       this.rebuildParts(evaluation, exploded, selectedPartId);
       if (!this.hasInitialFramed && evaluation.previewParts.length > 0) {
-        this.resetView();
+        this.resetView({ animate: false });
         this.hasInitialFramed = true;
       }
     } else {
@@ -450,15 +463,19 @@ export class CutPreviewScene {
    * Frame all rendered stock boards cleanly in a top-down (+Y looking down at XZ)
    * view with board length running left-to-right (+X) and board width top-to-bottom (+Z).
    */
-  public resetView(): void {
-    this.setCameraPreset('top');
+  public resetView(options?: { animate?: boolean }): void {
+    this.setCameraPreset('top', options);
   }
 
   /**
-   * Snap camera to Top (+Y), Front (+Z, showing bevel angles through thickness),
-   * or Right (+X, looking down the grain) framing all displayed stock boards cleanly.
+   * Transitions (300ms cubic ease-out, or instant when animate === false) camera to
+   * Top (+Y), Front (+Z, showing bevel angles through thickness), or Right (+X,
+   * looking down the grain) framing all displayed stock boards cleanly.
    */
-  public setCameraPreset(preset: CameraViewPreset): void {
+  public setCameraPreset(
+    preset: CameraViewPreset,
+    options?: { animate?: boolean },
+  ): void {
     if (this.disposed) return;
 
     const box = new THREE.Box3();
@@ -489,22 +506,68 @@ export class CutPreviewScene {
 
     this.gridHelper.position.set(frame.center.x, -0.04, frame.center.z);
 
+    const endPose: CameraPose = {
+      target: frame.center.clone(),
+      direction: frame.viewDir.clone().normalize(),
+      distance: frame.perspDistance,
+    };
+
+    if (options?.animate === false) {
+      this.cancelCameraTransition();
+      this.applyCameraPose(endPose);
+      this.renderer.render(this.scene, this.camera);
+    } else {
+      const startPose = this.captureCurrentCameraPose();
+      this.cameraTransition = createCameraTransition(
+        startPose,
+        endPose,
+        performance.now(),
+        CAMERA_TRANSITION_DURATION_MS,
+      );
+    }
+  }
+
+  private readonly cancelCameraTransition = (): void => {
+    this.cameraTransition = null;
+  };
+
+  private captureCurrentCameraPose(): CameraPose {
+    const target = this.controls.target.clone();
+    const offset = this.camera.position.clone().sub(target);
+    const distance = Math.max(1e-3, offset.length());
+    const direction =
+      offset.lengthSq() >= 1e-12
+        ? offset.normalize()
+        : new THREE.Vector3(0, 1, 1e-3).normalize();
+    return { target, direction, distance };
+  }
+
+  private applyCameraPose(pose: {
+    target: THREE.Vector3;
+    direction: THREE.Vector3;
+    distance: number;
+  }): void {
     // Flush any in-flight OrbitControls damping inertia before positioning camera
     const prevDamping = this.controls.enableDamping;
     this.controls.enableDamping = false;
     this.controls.update();
 
+    const dir = pose.direction.clone().normalize();
+    const safeDir =
+      Math.hypot(dir.x, dir.z) < 1e-4
+        ? new THREE.Vector3(0, dir.y >= 0 ? 1 : -1, 1e-4).normalize()
+        : dir;
+
     this.camera.up.set(0, 1, 0);
     this.camera.position
-      .copy(frame.center)
-      .addScaledVector(frame.viewDir, frame.perspDistance);
-    this.controls.target.copy(frame.center);
+      .copy(pose.target)
+      .addScaledVector(safeDir, pose.distance);
+    this.controls.target.copy(pose.target);
     this.controls.update();
     this.controls.enableDamping = prevDamping;
 
     this.camera.updateMatrixWorld(true);
     this.updateOrbitPivot();
-    this.renderer.render(this.scene, this.camera);
   }
 
   /**
@@ -554,6 +617,9 @@ export class CutPreviewScene {
     dom.removeEventListener('pointerdown', this.handlePointerDown);
     dom.removeEventListener('pointerup', this.handlePointerUp);
     dom.removeEventListener('pointermove', this.handlePointerMove);
+    dom.removeEventListener('wheel', this.cancelCameraTransition);
+    this.controls.removeEventListener('start', this.cancelCameraTransition);
+    this.cancelCameraTransition();
 
     this.clearPartsGroup();
     this.clearCutPlaneGroup();
@@ -779,6 +845,7 @@ export class CutPreviewScene {
   }
 
   private readonly handlePointerDown = (event: PointerEvent): void => {
+    this.cancelCameraTransition();
     if (event.button !== 0) return;
     this.pointerDownPos = { x: event.clientX, y: event.clientY };
     this.renderer.domElement.style.cursor = 'grabbing';
@@ -824,8 +891,19 @@ export class CutPreviewScene {
     const tick = () => {
       if (this.disposed) return;
       this.rafId = requestAnimationFrame(tick);
-      this.controls.update();
-      this.updateOrbitPivot();
+      if (this.cameraTransition) {
+        const sample = evaluateCameraTransition(
+          this.cameraTransition,
+          performance.now(),
+        );
+        this.applyCameraPose(sample);
+        if (sample.done) {
+          this.cameraTransition = null;
+        }
+      } else {
+        this.controls.update();
+        this.updateOrbitPivot();
+      }
       this.renderer.render(this.scene, this.camera);
     };
     this.rafId = requestAnimationFrame(tick);

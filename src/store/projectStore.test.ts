@@ -791,6 +791,33 @@ describe('projectStore', () => {
     useProjectStore.getState().newProject();
     expect(useProjectStore.getState().assemblyExploded).toBe(false);
   });
+
+  it('activates, toggles, cancels, and deselects look-normal on face pick while preserving selection', () => {
+    const store = useProjectStore.getState();
+    const beam = store.instances.find((i) => i.partId === 'top_beam')!;
+    const beamPart = store.getResolvedPart('top_beam')!;
+    const firstFace = beamPart.faces[0];
+
+    store.selectInstance(beam.id);
+    store.toggleTool('look-normal');
+    expect(useProjectStore.getState().activeTool).toBe('look-normal');
+
+    // Toggling look-normal again turns it off
+    useProjectStore.getState().toggleTool('look-normal');
+    expect(useProjectStore.getState().activeTool).toBeNull();
+
+    // Activating and picking a face immediately clears activeTool & picks without modifying selection or dirty state
+    useProjectStore.getState().toggleTool('look-normal');
+    expect(useProjectStore.getState().activeTool).toBe('look-normal');
+    useProjectStore.getState().pickFace(beam.id, firstFace.id);
+
+    const afterPick = useProjectStore.getState();
+    expect(afterPick.activeTool).toBeNull();
+    expect(afterPick.facePickA).toBeNull();
+    expect(afterPick.facePickB).toBeNull();
+    expect(afterPick.selectedInstanceId).toBe(beam.id);
+    expect(afterPick.isDirty).toBe(false);
+  });
 });
 
 function createMemoryStorage(): Storage {

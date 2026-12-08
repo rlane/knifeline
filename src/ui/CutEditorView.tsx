@@ -9,7 +9,7 @@ import {
   setDiagnostics,
   type Diagnostic as CmDiagnostic,
 } from '@codemirror/lint';
-import { EditorState } from '@codemirror/state';
+import { EditorState, Prec } from '@codemirror/state';
 import {
   EditorView,
   highlightActiveLine,
@@ -290,6 +290,13 @@ function hasOpenModal(): boolean {
   return Boolean(document.querySelector('[aria-modal="true"]'));
 }
 
+function hasOpenDialog(): boolean {
+  if (typeof document === 'undefined') return false;
+  return Boolean(
+    document.querySelector('[aria-modal="true"], [role="dialog"]'),
+  );
+}
+
 export function CutEditorView() {
   const cutScript = useProjectStore((s) => s.cutScript);
   const evaluation = useProjectStore((s) => s.evaluation);
@@ -355,6 +362,18 @@ export function CutEditorView() {
         highlightActiveLineGutter(),
         highlightActiveLine(),
         history(),
+        Prec.highest(
+          keymap.of([
+            {
+              key: 'Escape',
+              run: (view) => {
+                if (hasOpenDialog()) return false;
+                view.contentDOM.blur();
+                return true;
+              },
+            },
+          ]),
+        ),
         keymap.of([...defaultKeymap, ...historyKeymap]),
         cutDslLanguage,
         syntaxHighlighting(cutDslHighlightStyle),

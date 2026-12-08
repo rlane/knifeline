@@ -2853,4 +2853,47 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
 
     await tracker.assertClean(page);
   });
+
+  test('Journey 13: Escape blurs Cut Editor CodeMirror so global shortcuts work immediately', async ({
+    page,
+  }) => {
+    const tracker = await attachErrorTrackers(page);
+    await page.goto('/');
+
+    const cmContent = page.locator('[data-testid="cut-dsl-editor"] .cm-content');
+    await expect(cmContent).toBeVisible();
+    const initialText = await cmContent.innerText();
+
+    // 1. Focus CodeMirror, press Escape -> .cm-content blurs cleanly
+    await cmContent.click();
+    await expect(cmContent).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(cmContent).not.toBeFocused();
+
+    // 2. Global `?` shortcut works immediately after Escape and modal Escape still closes it cleanly
+    const dslDialog = page.getByRole('dialog', {
+      name: 'Cut DSL Syntax Reference',
+    });
+    await page.keyboard.press('?');
+    await expect(dslDialog).toBeVisible();
+    await expect(dslDialog).toContainText('defocus it for global shortcuts');
+    await page.keyboard.press('Escape');
+    await expect(dslDialog).toHaveCount(0);
+
+    // 3. Re-focus CodeMirror, press Escape, then press `a` -> switches immediately to Assembly without inserting `a`
+    await cmContent.click();
+    await expect(cmContent).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(cmContent).not.toBeFocused();
+
+    await page.keyboard.press('a');
+    await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+
+    // Return to Cut Editor via `e` and confirm the script text was not modified
+    await page.keyboard.press('e');
+    await expect(cmContent).toBeVisible();
+    expect(await cmContent.innerText()).toBe(initialText);
+
+    await tracker.assertClean(page);
+  });
 });

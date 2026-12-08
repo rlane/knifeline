@@ -590,6 +590,37 @@ export function DslHelpModal({ open, onClose }: DslHelpModalProps) {
               </code>
             </pre>
           </section>
+
+          <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[#2E3440] bg-[#20242B]/75 px-3.5 py-2 text-[11px] text-[#9AA2B1]">
+            <strong className="font-semibold text-[#E6E8EC]">Editor Tip:</strong>
+            <span>
+              Press{' '}
+              <kbd className="rounded border border-[#2E3440] bg-[#181B20] px-1.5 py-0.5 font-mono text-[10px] text-[#E6E8EC]">
+                Esc
+              </kbd>{' '}
+              in the Cut Script editor to defocus it for global shortcuts (
+              <kbd className="rounded border border-[#2E3440] bg-[#181B20] px-1 py-0.5 font-mono text-[10px] text-[#E6E8EC]">
+                A
+              </kbd>{' '}
+              Assembly,{' '}
+              <kbd className="rounded border border-[#2E3440] bg-[#181B20] px-1 py-0.5 font-mono text-[10px] text-[#E6E8EC]">
+                L
+              </kbd>{' '}
+              Cut List,{' '}
+              <kbd className="rounded border border-[#2E3440] bg-[#181B20] px-1 py-0.5 font-mono text-[10px] text-[#E6E8EC]">
+                0
+              </kbd>
+              –
+              <kbd className="rounded border border-[#2E3440] bg-[#181B20] px-1 py-0.5 font-mono text-[10px] text-[#E6E8EC]">
+                3
+              </kbd>{' '}
+              views,{' '}
+              <kbd className="rounded border border-[#2E3440] bg-[#181B20] px-1 py-0.5 font-mono text-[10px] text-[#E6E8EC]">
+                ?
+              </kbd>{' '}
+              help).
+            </span>
+          </div>
         </div>
 
         {/* Footer */}

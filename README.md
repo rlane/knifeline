@@ -2,6 +2,8 @@
 
 **Knifeline** is a browser-based woodworking CAD tool for dimensional lumber. Instead of heavy parametric sketch solvers, it mirrors how you work in the shop: define cuts in a concise textual DSL, assemble parts in 3D, and generate optimized 1D board layouts and printable shop PDF plans — all client-side with zero backend.
 
+**Try it live:** [https://rlane.github.io/knifeline/](https://rlane.github.io/knifeline/)
+
 ## Features
 
 - **Textual Cut DSL & Live 3D Preview**
@@ -86,6 +88,10 @@ npm test            # Vitest unit & headless pipeline tests
 npm run test:e2e    # Playwright Chromium + WebGL E2E suite
 npm run build       # Production typecheck + Vite bundle
 ```
+
+### GitHub Pages Deployment
+
+The repository includes [`.github/workflows/pages.yml`](.github/workflows/pages.yml), which typechecks, runs unit tests, builds with `VITE_BASE_PATH=/knifeline/`, and publishes `dist/` to GitHub Pages on pushes to `master`/`main` (or manual `workflow_dispatch`). In the GitHub repository settings, enable **Settings → Pages → Build and deployment → Source: GitHub Actions**.
 
 ### Docker Self-Hosting
 

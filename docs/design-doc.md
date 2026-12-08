@@ -3,7 +3,7 @@
 - **Status:** v1 Design Specification
 - **Target Browser:** Google Chrome (Desktop)
 - **Architecture:** Pure client-side SPA (React + TypeScript + Three.js), zero backend
-- **Deployment:** Self-hosted Docker (multi-stage Nginx static container on port `8000`) via Docker Compose
+- **Deployment:** Static GitHub Pages (`.github/workflows/pages.yml`) or self-hosted Docker (multi-stage Nginx static container on port `8000`) via Docker Compose
 
 ---
 
@@ -584,6 +584,9 @@ Projects are stored as a single, human-readable JSON file (`.knifeline.json`) di
 
 ```text
 woodworking/
+├── .github/
+│   └── workflows/
+│       └── pages.yml             # GitHub Actions CI & GitHub Pages deployment (VITE_BASE_PATH=/knifeline/)
 ├── Dockerfile
 ├── docker-compose.yml
 ├── nginx.conf
@@ -672,9 +675,9 @@ flowchart TD
 
 ---
 
-## 10. Docker & Nginx Self-Hosted Deployment
+## 10. Deployment (Docker/Nginx & GitHub Pages)
 
-Knifeline compiles to static HTML/JS/CSS served by Nginx in a minimal Docker container (~25 MB final image) listening on port `8000`. Run `docker compose up --build` to build and serve the production SPA locally at `http://localhost:8080` (override the host port with `KNIFELINE_PORT`).
+Knifeline compiles to static HTML/JS/CSS that can be hosted either on GitHub Pages via GitHub Actions or in a minimal self-hosted Nginx Docker container (~25 MB final image) listening on port `8000`. Run `docker compose up --build` to build and serve the production SPA locally at `http://localhost:8080` (override the host port with `KNIFELINE_PORT`).
 
 ### 10.1 Multi-Stage `Dockerfile`
 
@@ -745,6 +748,16 @@ services:
 ```
 
 > **Note on Chrome File System Access API over HTTP:** Chrome enables `window.showOpenFilePicker` / `showSaveFilePicker` on `https://` origins and `http://localhost`. If accessing a self-hosted instance over a LAN address via plain HTTP, Chrome restricts the File System Access API unless the origin is served over HTTPS (e.g., behind a TLS reverse proxy) or added to `chrome://flags/#unsafely-treat-insecure-origin-as-secure`. Knifeline's storage layer automatically detects `typeof window.showSaveFilePicker === 'function'` and seamlessly falls back to standard file-picker upload and JSON download so saving/loading always works regardless of origin.
+
+### 10.4 GitHub Pages Static Deployment (`.github/workflows/pages.yml`)
+
+Because Knifeline is a pure client-side SPA with zero backend, it also deploys directly to GitHub Pages over HTTPS (which enables Chrome's File System Access API out of the box):
+
+- **Configurable Vite Base Path:** `vite.config.ts` sets `base: process.env.VITE_BASE_PATH ?? '/'`, keeping `/` as the default for local dev, Docker/Nginx, and `scripts/smoke-container.sh` while allowing subpath deployments such as `/knifeline/`.
+- **GitHub Actions Workflow:** `.github/workflows/pages.yml` triggers on pushes to `master` / `main` and `workflow_dispatch` with `permissions: { contents: read, pages: write, id-token: write }` and `concurrency: { group: pages, cancel-in-progress: false }`.
+  - **`build` job (`ubuntu-latest`, Node 22):** runs `npm ci`, `npm run typecheck`, `npm test`, and `VITE_BASE_PATH=/knifeline/ npm run build`, then uploads `dist/` via `actions/upload-pages-artifact@v3`.
+  - **`deploy` job (`environment: github-pages`):** publishes the artifact via `actions/deploy-pages@v4`.
+- **Repository Configuration:** Under **Settings → Pages → Build and deployment**, set **Source** to **GitHub Actions**.
 
 ---
 

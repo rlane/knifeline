@@ -16,6 +16,17 @@ import {
 } from '../geometry/alignment';
 export { DEFAULT_SPAWN_CLEARANCE, findClearFloorSpawnPosition };
 import {
+  clearLastFileHandle,
+  loadAutosaveSnapshot,
+  loadLastFileHandle,
+  queryHandlePermission,
+  readProjectFromHandle,
+  requestHandlePermission,
+  saveAutosaveSnapshot,
+  saveLastFileHandle,
+  writeProjectToHandle,
+} from '../storage/autosave';
+import {
   openProjectFromDisk,
   PROJECT_FILE_EXTENSION,
   PROJECT_SCHEMA_VERSION,
@@ -59,6 +70,13 @@ export interface ParallelFlipContext {
 
 export type AlignmentAction = 'parallel' | 'flip' | 'mate' | 'flush';
 
+export type AutosaveStatus = 'idle' | 'saving' | 'saved' | 'error';
+
+export interface PendingReconnectHandle {
+  handle: FileSystemFileHandle;
+  fileName: string;
+}
+
 export interface InstanceTransformPatch {
   label?: string;
   position?: [number, number, number];
@@ -72,6 +90,10 @@ export interface ProjectStoreState {
   fileHandle: FileSystemFileHandle | null;
   isDirty: boolean;
   lastStorageError: string | null;
+  autosaveStatus: AutosaveStatus;
+  pendingReconnect: PendingReconnectHandle | null;
+  hasPersistedSession: boolean;
+  editRevision: number;
 
   // Settings & workspace state
   settings: ProjectSettings;
@@ -160,6 +182,11 @@ export interface ProjectStoreState {
   saveProject: (forceSaveAs?: boolean) => Promise<boolean>;
   newProject: () => void;
   resetProject: () => void;
+  hydrateFromAutosave: () => Promise<void>;
+  reconnectLastFile: () => Promise<boolean>;
+  dismissPendingReconnect: () => void;
+  flushBrowserAutosave: () => boolean;
+  flushDiskAutosave: () => Promise<boolean>;
 }
 
 const MAX_UNDO_HISTORY = 100;
@@ -514,6 +541,10 @@ function buildInitialState() {
     fileHandle: null as FileSystemFileHandle | null,
     isDirty: false,
     lastStorageError: null as string | null,
+    autosaveStatus: 'idle' as AutosaveStatus,
+    pendingReconnect: null as PendingReconnectHandle | null,
+    hasPersistedSession: false,
+    editRevision: 0,
     settings,
     cutScript: SAWHORSE_DSL,
     mode: 'cut-editor' as AppMode,
@@ -556,6 +587,81 @@ function pushPast(
   return next;
 }
 
+function markDirty(state: ProjectStoreState) {
+  return {
+    isDirty: true,
+    hasPersistedSession: true,
+    editRevision: state.editRevision + 1,
+    autosaveStatus:
+      state.autosaveStatus === 'saving'
+        ? ('saving' as AutosaveStatus)
+        : ('idle' as AutosaveStatus),
+  };
+}
+
+function buildLoadedProjectPatch(
+  project: ProjectFile,
+  fileName: string | null,
+  handle: FileSystemFileHandle | null,
+  options: {
+    isDirty: boolean;
+    autosaveStatus: AutosaveStatus;
+    pendingReconnect: PendingReconnectHandle | null;
+    hasPersistedSession: boolean;
+  },
+) {
+  const evaluation = evaluateCutScript(project.cutScript, {
+    kerf: project.settings.kerf,
+  });
+  const loadedInstances = cloneInstances(project.assembly.instances);
+  const partCache = mergePartCache(new Map(), evaluation.parts, loadedInstances);
+
+  return {
+    name: project.name,
+    fileName,
+    fileHandle: handle,
+    isDirty: options.isDirty,
+    lastStorageError: null as string | null,
+    autosaveStatus: options.autosaveStatus,
+    pendingReconnect: options.pendingReconnect,
+    hasPersistedSession: options.hasPersistedSession,
+    editRevision: 0,
+    settings: {
+      units: project.settings.units,
+      kerf: project.settings.kerf,
+      gridSnap: { ...project.settings.gridSnap },
+      angleSnap: { ...project.settings.angleSnap },
+    },
+    cutScript: project.cutScript,
+    activeCursorLine: 1,
+    evaluation,
+    partCache,
+    instances: loadedInstances,
+    selectedInstanceId: null as string | null,
+    activeTool: null as AssemblyTool | null,
+    assemblyExploded: false,
+    facePickA: null as FacePick | null,
+    facePickB: null as FacePick | null,
+    edgePickA: null as EdgePick | null,
+    lastParallelPair: null as ParallelFlipContext | null,
+    mateFeedback: null as MateFeedbackToast | null,
+    past: [] as PartInstance[][],
+    future: [] as PartInstance[][],
+  };
+}
+
+function getErrorName(err: unknown): string {
+  if (typeof err === 'object' && err !== null && 'name' in err) {
+    return String((err as { name?: unknown }).name ?? '');
+  }
+  return '';
+}
+
+let sessionGeneration = 0;
+let hasHydrated = false;
+let hydrationPromise: Promise<void> | null = null;
+let activeDiskAutosave: Promise<boolean> | null = null;
+
 export const useProjectStore = create<ProjectStoreState>((set, get) => ({
   ...buildInitialState(),
 
@@ -583,7 +689,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         cutScript: script,
         evaluation,
         partCache,
-        isDirty: true,
+        ...markDirty(state),
       };
     });
   },
@@ -596,7 +702,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       fileName: state.fileHandle
         ? state.fileName
         : `${slugifyProjectName(trimmed)}${PROJECT_FILE_EXTENSION}`,
-      isDirty: true,
+      ...markDirty(state),
     }));
   },
 
@@ -617,7 +723,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         settings: nextSettings,
         evaluation,
         partCache,
-        isDirty: true,
+        ...markDirty(state),
       };
     });
   },
@@ -638,7 +744,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
             step: nextStep,
           },
         },
-        isDirty: true,
+        ...markDirty(state),
       };
     });
   },
@@ -659,7 +765,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
             stepDeg: nextStepDeg,
           },
         },
-        isDirty: true,
+        ...markDirty(state),
       };
     });
   },
@@ -741,7 +847,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
             : null,
         lastParallelPair: null,
         mateFeedback: null,
-        isDirty: true,
+        ...markDirty(state),
       };
     });
   },
@@ -777,7 +883,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
             : null,
         lastParallelPair: null,
         mateFeedback: null,
-        isDirty: true,
+        ...markDirty(state),
       };
     });
   },
@@ -823,7 +929,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       future: [],
       instances: [...curr.instances, floorInstance],
       selectedInstanceId: floorInstance.id,
-      isDirty: true,
+      ...markDirty(curr),
     }));
 
     return floorInstance;
@@ -866,7 +972,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
               future: [],
             }
           : {}),
-        isDirty: true,
+        ...markDirty(state),
       };
     });
   },
@@ -901,7 +1007,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       future: [],
       instances: [...curr.instances, duplicated],
       selectedInstanceId: duplicated.id,
-      isDirty: true,
+      ...markDirty(curr),
     }));
 
     return duplicated;
@@ -934,7 +1040,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           state.facePickB?.instanceId === targetId ? null : state.facePickB,
         edgePickA:
           state.edgePickA?.instanceId === targetId ? null : state.edgePickA,
-        isDirty: true,
+        ...markDirty(state),
       };
     });
   },
@@ -961,7 +1067,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         past: pushPast(state.past, state.instances),
         future: [],
         instances: nextInstances,
-        isDirty: true,
+        ...markDirty(state),
       };
     });
   },
@@ -1005,7 +1111,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           future: [],
           instances: nextInstances,
           selectedInstanceId: result.instance.id,
-          isDirty: true,
+          ...markDirty(curr),
         };
       });
     }
@@ -1206,7 +1312,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
                   id: (state.lastParallelPair?.id ?? 0) + 1,
                 }
               : null,
-          isDirty: true,
+          ...markDirty(state),
         };
       }
 
@@ -1292,7 +1398,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
                 "Edges aren't parallel — snapped closest points without rotating",
               id: (state.mateFeedback?.id ?? 0) + 1,
             },
-        isDirty: true,
+        ...markDirty(state),
       };
     });
   },
@@ -1345,7 +1451,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
               id: curr.lastParallelPair.id + 1,
             }
           : null,
-        isDirty: true,
+        ...markDirty(curr),
       };
     });
 
@@ -1412,7 +1518,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         future: [],
         instances: nextInstances,
         selectedInstanceId: aligned.id,
-        isDirty: true,
+        ...markDirty(curr),
       };
     });
 
@@ -1442,40 +1548,15 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     fileName: string,
     handle: FileSystemFileHandle | null,
   ) => {
-    const evaluation = evaluateCutScript(project.cutScript, {
-      kerf: project.settings.kerf,
-    });
-    const loadedInstances = cloneInstances(project.assembly.instances);
-    const partCache = mergePartCache(new Map(), evaluation.parts, loadedInstances);
-
-    set({
-      name: project.name,
-      fileName,
-      fileHandle: handle,
-      isDirty: false,
-      lastStorageError: null,
-      settings: {
-        units: project.settings.units,
-        kerf: project.settings.kerf,
-        gridSnap: { ...project.settings.gridSnap },
-        angleSnap: { ...project.settings.angleSnap },
-      },
-      cutScript: project.cutScript,
-      activeCursorLine: 1,
-      evaluation,
-      partCache,
-      instances: loadedInstances,
-      selectedInstanceId: null,
-      activeTool: null,
-      assemblyExploded: false,
-      facePickA: null,
-      facePickB: null,
-      edgePickA: null,
-      lastParallelPair: null,
-      mateFeedback: null,
-      past: [],
-      future: [],
-    });
+    sessionGeneration += 1;
+    set(
+      buildLoadedProjectPatch(project, fileName, handle, {
+        isDirty: false,
+        autosaveStatus: 'saved',
+        pendingReconnect: null,
+        hasPersistedSession: true,
+      }),
+    );
   },
 
   openProject: async () => {
@@ -1483,6 +1564,17 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       const result = await openProjectFromDisk();
       if (!result) return false;
       get().loadProjectFile(result.project, result.fileName, result.handle);
+      saveAutosaveSnapshot({
+        project: get().getProjectFile(),
+        fileName: result.fileName,
+        savedAt: Date.now(),
+        hasUnsavedDiskChanges: false,
+      });
+      if (result.handle) {
+        void saveLastFileHandle(result.handle);
+      } else {
+        void clearLastFileHandle();
+      }
       return true;
     } catch (err) {
       const message =
@@ -1493,31 +1585,71 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
   },
 
   saveProject: async (forceSaveAs = false) => {
+    const state = get();
+    const targetSession = sessionGeneration;
+    const targetRevision = state.editRevision;
+    const project = state.getProjectFile();
+    set({ autosaveStatus: 'saving' });
+
     try {
-      const state = get();
-      const project = state.getProjectFile();
       const result = await saveProjectToDisk(
         project,
         state.fileHandle,
         forceSaveAs,
       );
-      if (!result) return false;
+      if (!result) {
+        if (sessionGeneration === targetSession) {
+          set((curr) => ({
+            autosaveStatus: curr.isDirty ? 'idle' : 'saved',
+          }));
+        }
+        return false;
+      }
+
+      if (sessionGeneration !== targetSession) {
+        return true;
+      }
+
+      const stillSameRevision = get().editRevision === targetRevision;
       set({
         fileName: result.fileName,
         fileHandle: result.handle,
-        isDirty: false,
+        pendingReconnect: null,
+        isDirty: !stillSameRevision,
+        autosaveStatus: stillSameRevision ? 'saved' : 'idle',
+        hasPersistedSession: true,
         lastStorageError: null,
       });
+
+      saveAutosaveSnapshot({
+        project: get().getProjectFile(),
+        fileName: result.fileName,
+        savedAt: Date.now(),
+        hasUnsavedDiskChanges: !stillSameRevision,
+      });
+
+      if (result.handle) {
+        void saveLastFileHandle(result.handle);
+      } else {
+        void clearLastFileHandle();
+      }
+
       return true;
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Failed to save project file.';
-      set({ lastStorageError: message });
+      if (sessionGeneration === targetSession) {
+        set({
+          autosaveStatus: 'error',
+          lastStorageError: message,
+        });
+      }
       return false;
     }
   },
 
   newProject: () => {
+    sessionGeneration += 1;
     const settings = createDefaultSettings();
     const evaluation = evaluateCutScript(NEW_PROJECT_DSL, {
       kerf: settings.kerf,
@@ -1528,6 +1660,10 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       fileHandle: null,
       isDirty: false,
       lastStorageError: null,
+      autosaveStatus: 'idle',
+      pendingReconnect: null,
+      hasPersistedSession: true,
+      editRevision: 0,
       settings,
       cutScript: NEW_PROJECT_DSL,
       mode: 'cut-editor',
@@ -1547,9 +1683,350 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       past: [],
       future: [],
     });
+
+    saveAutosaveSnapshot({
+      project: get().getProjectFile(),
+      fileName: null,
+      savedAt: Date.now(),
+      hasUnsavedDiskChanges: false,
+    });
+    void clearLastFileHandle();
   },
 
   resetProject: () => {
+    sessionGeneration += 1;
+    hasHydrated = false;
+    hydrationPromise = null;
+    activeDiskAutosave = null;
     set(buildInitialState());
+  },
+
+  hydrateFromAutosave: () => {
+    if (hasHydrated) {
+      return hydrationPromise ?? Promise.resolve();
+    }
+    hasHydrated = true;
+
+    const sessionAtStart = sessionGeneration;
+
+    // 1. Synchronously restore browser autosave snapshot (zero flash of default Sawhorse)
+    const snapshot = loadAutosaveSnapshot();
+    if (snapshot) {
+      set(
+        buildLoadedProjectPatch(snapshot.project, snapshot.fileName, null, {
+          isDirty: snapshot.hasUnsavedDiskChanges,
+          autosaveStatus: snapshot.hasUnsavedDiskChanges ? 'idle' : 'saved',
+          pendingReconnect: null,
+          hasPersistedSession: true,
+        }),
+      );
+    }
+
+    const revisionAfterSnapshot = get().editRevision;
+
+    // 2. Asynchronously check IndexedDB for the last FileSystemFileHandle
+    const run = (async () => {
+      const handle = await loadLastFileHandle();
+      if (!handle || sessionGeneration !== sessionAtStart) {
+        return;
+      }
+
+      const readPerm = await queryHandlePermission(handle, 'read');
+      if (sessionGeneration !== sessionAtStart) {
+        return;
+      }
+
+      if (readPerm === 'denied') {
+        await clearLastFileHandle();
+        return;
+      }
+
+      if (readPerm === 'prompt') {
+        set({
+          pendingReconnect: {
+            handle,
+            fileName: snapshot?.fileName ?? handle.name,
+          },
+        });
+        return;
+      }
+
+      // readPerm === 'granted'
+      const writePerm = await queryHandlePermission(handle, 'readwrite');
+      if (sessionGeneration !== sessionAtStart) {
+        return;
+      }
+
+      const userEditedSinceBoot = get().editRevision !== revisionAfterSnapshot;
+      const hasLocalUnsavedChanges =
+        Boolean(snapshot?.hasUnsavedDiskChanges) || userEditedSinceBoot;
+
+      if (!snapshot || !hasLocalUnsavedChanges) {
+        try {
+          const { project, fileName } = await readProjectFromHandle(handle);
+          if (
+            sessionGeneration !== sessionAtStart ||
+            get().editRevision !== revisionAfterSnapshot
+          ) {
+            return;
+          }
+
+          const canWrite = writePerm === 'granted';
+          set(
+            buildLoadedProjectPatch(
+              project,
+              fileName,
+              canWrite ? handle : null,
+              {
+                isDirty: false,
+                autosaveStatus: 'saved',
+                pendingReconnect: canWrite ? null : { handle, fileName },
+                hasPersistedSession: true,
+              },
+            ),
+          );
+
+          saveAutosaveSnapshot({
+            project,
+            fileName,
+            savedAt: Date.now(),
+            hasUnsavedDiskChanges: false,
+          });
+        } catch {
+          // Stale/deleted file (e.g. NotFoundError) or corrupt disk file:
+          // silently clear the stale handle while keeping the restored browser snapshot safe.
+          await clearLastFileHandle();
+        }
+        return;
+      }
+
+      // Local snapshot has unsaved draft changes: keep local snapshot active and attach/flush if writable
+      const resolvedFileName = get().fileName ?? handle.name;
+      if (writePerm === 'granted') {
+        set({
+          fileHandle: handle,
+          fileName: resolvedFileName,
+          pendingReconnect: null,
+          hasPersistedSession: true,
+        });
+        await get().flushDiskAutosave();
+      } else if (writePerm === 'prompt') {
+        set({
+          fileHandle: null,
+          pendingReconnect: {
+            handle,
+            fileName: resolvedFileName,
+          },
+        });
+      } else {
+        await clearLastFileHandle();
+      }
+    })();
+
+    hydrationPromise = run;
+    return run;
+  },
+
+  reconnectLastFile: async () => {
+    const pending = get().pendingReconnect;
+    if (!pending) return false;
+
+    const { handle } = pending;
+    const sessionAtStart = sessionGeneration;
+    const revAtStart = get().editRevision;
+
+    const perm = await requestHandlePermission(handle, 'readwrite');
+    if (sessionGeneration !== sessionAtStart) {
+      return false;
+    }
+
+    if (perm === 'denied') {
+      set({ pendingReconnect: null });
+      await clearLastFileHandle();
+      return false;
+    }
+
+    if (perm !== 'granted') {
+      return false;
+    }
+
+    const curr = get();
+    if (curr.isDirty) {
+      set({
+        fileHandle: handle,
+        fileName: handle.name || curr.fileName,
+        pendingReconnect: null,
+        hasPersistedSession: true,
+        lastStorageError: null,
+      });
+      await saveLastFileHandle(handle);
+      return get().flushDiskAutosave();
+    }
+
+    try {
+      const { project, fileName } = await readProjectFromHandle(handle);
+      if (sessionGeneration !== sessionAtStart) {
+        return false;
+      }
+
+      if (get().editRevision !== revAtStart) {
+        set({
+          fileHandle: handle,
+          fileName,
+          pendingReconnect: null,
+          hasPersistedSession: true,
+          lastStorageError: null,
+        });
+        await saveLastFileHandle(handle);
+        return get().flushDiskAutosave();
+      }
+
+      set(
+        buildLoadedProjectPatch(project, fileName, handle, {
+          isDirty: false,
+          autosaveStatus: 'saved',
+          pendingReconnect: null,
+          hasPersistedSession: true,
+        }),
+      );
+      saveAutosaveSnapshot({
+        project,
+        fileName,
+        savedAt: Date.now(),
+        hasUnsavedDiskChanges: false,
+      });
+      await saveLastFileHandle(handle);
+      return true;
+    } catch (err) {
+      if (sessionGeneration !== sessionAtStart) {
+        return false;
+      }
+      const errName = getErrorName(err);
+      if (errName === 'NotFoundError' || errName === 'NotAllowedError') {
+        set({ pendingReconnect: null });
+        await clearLastFileHandle();
+        return false;
+      }
+      const message =
+        err instanceof Error ? err.message : 'Failed to reconnect project file.';
+      set({ lastStorageError: message });
+      return false;
+    }
+  },
+
+  dismissPendingReconnect: () => {
+    set({ pendingReconnect: null });
+  },
+
+  flushBrowserAutosave: () => {
+    const state = get();
+    const project = state.getProjectFile();
+    const ok = saveAutosaveSnapshot({
+      project,
+      fileName: state.fileName,
+      savedAt: Date.now(),
+      hasUnsavedDiskChanges: state.isDirty,
+    });
+    if (ok && !state.hasPersistedSession) {
+      set({ hasPersistedSession: true });
+    }
+    return ok;
+  },
+
+  flushDiskAutosave: async () => {
+    const initial = get();
+    if (!initial.fileHandle || !initial.isDirty) {
+      return false;
+    }
+
+    if (activeDiskAutosave) {
+      return activeDiskAutosave;
+    }
+
+    const run = (async (): Promise<boolean> => {
+      let wroteAny = false;
+      while (true) {
+        const curr = get();
+        const handle = curr.fileHandle;
+        if (!handle || !curr.isDirty) {
+          return wroteAny;
+        }
+
+        const targetSession = sessionGeneration;
+        const targetRevision = curr.editRevision;
+        const project = curr.getProjectFile();
+
+        set({ autosaveStatus: 'saving' });
+
+        try {
+          const result = await writeProjectToHandle(handle, project);
+          wroteAny = true;
+
+          const after = get();
+          if (
+            sessionGeneration !== targetSession ||
+            after.fileHandle !== handle
+          ) {
+            return wroteAny;
+          }
+
+          if (after.editRevision === targetRevision) {
+            set({
+              fileName: result.fileName,
+              isDirty: false,
+              autosaveStatus: 'saved',
+              hasPersistedSession: true,
+              lastStorageError: null,
+            });
+            saveAutosaveSnapshot({
+              project,
+              fileName: result.fileName,
+              savedAt: Date.now(),
+              hasUnsavedDiskChanges: false,
+            });
+            return true;
+          }
+          // A newer edit arrived while writing; loop to flush latest state
+        } catch (err) {
+          const after = get();
+          if (
+            sessionGeneration !== targetSession ||
+            after.fileHandle !== handle
+          ) {
+            return false;
+          }
+          const errName = getErrorName(err);
+          if (errName === 'NotAllowedError' || errName === 'SecurityError') {
+            set({
+              fileHandle: null,
+              pendingReconnect: {
+                handle,
+                fileName: after.fileName ?? handle.name,
+              },
+              autosaveStatus: 'error',
+            });
+            return false;
+          }
+          const message =
+            err instanceof Error
+              ? err.message
+              : 'Failed to autosave project file.';
+          set({
+            autosaveStatus: 'error',
+            lastStorageError: message,
+          });
+          return false;
+        }
+      }
+    })();
+
+    activeDiskAutosave = run;
+    try {
+      return await run;
+    } finally {
+      if (activeDiskAutosave === run) {
+        activeDiskAutosave = null;
+      }
+    }
   },
 }));

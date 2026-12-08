@@ -1,7 +1,18 @@
 import { Quaternion, Vector3 } from 'three';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { extractPartEdges, getWorldEdgeFrame, getWorldFaceFrame } from '../geometry/alignment';
 import { computeAssemblyInterferences } from '../geometry/interference';
+import {
+  AUTOSAVE_HANDLE_STORE,
+  AUTOSAVE_LAST_HANDLE_KEY,
+  AUTOSAVE_STORAGE_KEY,
+  loadAutosaveSnapshot,
+  saveAutosaveSnapshot,
+  saveLastFileHandle,
+  type FileHandlePermissionMode,
+  type FileHandlePermissionState,
+} from '../storage/autosave';
+import { serializeProject } from '../storage/fileSystem';
 import type { ConvexPart, PartInstance, ProjectFile } from '../types';
 import {
   createDefaultSawhorseInstances,
@@ -779,5 +790,572 @@ describe('projectStore', () => {
     expect(useProjectStore.getState().assemblyExploded).toBe(true);
     useProjectStore.getState().newProject();
     expect(useProjectStore.getState().assemblyExploded).toBe(false);
+  });
+});
+
+function createMemoryStorage(): Storage {
+  const store = new Map<string, string>();
+  return {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.has(key) ? store.get(key)! : null;
+    },
+    key(index: number) {
+      return Array.from(store.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+    setItem(key: string, value: string) {
+      store.set(key, String(value));
+    },
+  };
+}
+
+function createMemoryIndexedDB() {
+  const stores = new Map<string, Map<string, unknown>>();
+  const mockIdb = {
+    open(_name: string, _version?: number) {
+      const request: {
+        result: unknown;
+        error: unknown;
+        onupgradeneeded: null | (() => void);
+        onsuccess: null | (() => void);
+        onerror: null | (() => void);
+      } = {
+        result: null,
+        error: null,
+        onupgradeneeded: null,
+        onsuccess: null,
+        onerror: null,
+      };
+      const db = {
+        objectStoreNames: {
+          contains: (storeName: string) => stores.has(storeName),
+        },
+        createObjectStore: (storeName: string) => {
+          if (!stores.has(storeName)) {
+            stores.set(storeName, new Map());
+          }
+          return {};
+        },
+        transaction: (storeName: string) => {
+          const map = stores.get(storeName) ?? new Map<string, unknown>();
+          const tx: {
+            oncomplete: null | (() => void);
+            onerror: null | (() => void);
+            onabort: null | (() => void);
+            objectStore: () => {
+              put: (val: unknown, key: string) => { onerror: null | (() => void) };
+              get: (key: string) => {
+                result: unknown;
+                onsuccess: null | (() => void);
+                onerror: null | (() => void);
+              };
+              delete: (key: string) => { onerror: null | (() => void) };
+            };
+          } = {
+            oncomplete: null,
+            onerror: null,
+            onabort: null,
+            objectStore: () => ({
+              put: (val: unknown, key: string) => {
+                map.set(key, val);
+                queueMicrotask(() => tx.oncomplete?.());
+                return { onerror: null };
+              },
+              get: (key: string) => {
+                const req = {
+                  result: map.get(key),
+                  onsuccess: null as null | (() => void),
+                  onerror: null as null | (() => void),
+                };
+                queueMicrotask(() => req.onsuccess?.());
+                return req;
+              },
+              delete: (key: string) => {
+                map.delete(key);
+                queueMicrotask(() => tx.oncomplete?.());
+                return { onerror: null };
+              },
+            }),
+          };
+          return tx;
+        },
+        close: vi.fn(),
+      };
+      queueMicrotask(() => {
+        request.result = db;
+        request.onupgradeneeded?.();
+        request.onsuccess?.();
+      });
+      return request;
+    },
+  } as unknown as IDBFactory;
+
+  return { mockIdb, stores };
+}
+
+function makeSampleProjectFile(name: string, lengthIn = 40): ProjectFile {
+  return {
+    schemaVersion: 1,
+    name,
+    settings: {
+      units: 'imperial',
+      kerf: 0.125,
+      gridSnap: { enabled: true, step: 0.125 },
+      angleSnap: { enabled: true, stepDeg: 15 },
+    },
+    cutScript: `stock 2x4 8'\ncrosscut ${lengthIn}" -> beam, _\n`,
+    assembly: {
+      instances: [
+        {
+          id: 'beam-1',
+          label: 'beam #1',
+          partId: 'beam',
+          position: [2, 0.75, 4],
+          quaternion: [0, 0, 0, 1],
+        },
+      ],
+    },
+  };
+}
+
+function makeMockDiskHandle(options: {
+  name: string;
+  initialText: string;
+  readPerm?: FileHandlePermissionState;
+  writePerm?: FileHandlePermissionState;
+  requestPerm?: FileHandlePermissionState;
+  missingFile?: boolean;
+}) {
+  let content = options.initialText;
+  let readPerm: FileHandlePermissionState = options.readPerm ?? 'granted';
+  let writePerm: FileHandlePermissionState = options.writePerm ?? 'granted';
+
+  const queryPermission = vi.fn(
+    async (desc?: { mode?: FileHandlePermissionMode }) =>
+      desc?.mode === 'readwrite' ? writePerm : readPerm,
+  );
+  const requestPermission = vi.fn(
+    async (_desc?: { mode?: FileHandlePermissionMode }) => {
+      const next = options.requestPerm ?? 'granted';
+      if (next === 'granted') {
+        readPerm = 'granted';
+        writePerm = 'granted';
+      } else if (next === 'denied') {
+        readPerm = 'denied';
+        writePerm = 'denied';
+      }
+      return next;
+    },
+  );
+  const getFile = vi.fn(async () => {
+    if (options.missingFile) {
+      const err = new Error('File not found');
+      err.name = 'NotFoundError';
+      throw err;
+    }
+    return {
+      name: options.name,
+      text: async () => content,
+    };
+  });
+  const createWritable = vi.fn(async () => {
+    let staged = '';
+    return {
+      write: async (chunk: string) => {
+        staged += chunk;
+      },
+      close: async () => {
+        content = staged;
+      },
+      abort: async () => {},
+    };
+  });
+
+  const handle = {
+    kind: 'file',
+    name: options.name,
+    getFile,
+    createWritable,
+    queryPermission,
+    requestPermission,
+  } as unknown as FileSystemFileHandle;
+
+  return {
+    handle,
+    queryPermission,
+    requestPermission,
+    getFile,
+    createWritable,
+    getContent: () => content,
+    setContent: (next: string) => {
+      content = next;
+    },
+  };
+}
+
+describe('projectStore hybrid autosave & automatic reopen', () => {
+  const originalLocalStorage = globalThis.localStorage;
+  const originalIndexedDB = globalThis.indexedDB;
+
+  let storage: Storage;
+  let idbStores: Map<string, Map<string, unknown>>;
+
+  beforeEach(() => {
+    storage = createMemoryStorage();
+    const idb = createMemoryIndexedDB();
+    idbStores = idb.stores;
+
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: storage,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(globalThis, 'indexedDB', {
+      value: idb.mockIdb,
+      configurable: true,
+      writable: true,
+    });
+
+    useProjectStore.getState().resetProject();
+  });
+
+  afterEach(() => {
+    useProjectStore.getState().resetProject();
+    if (originalLocalStorage === undefined) {
+      delete (globalThis as Record<string, unknown>).localStorage;
+    } else {
+      Object.defineProperty(globalThis, 'localStorage', {
+        value: originalLocalStorage,
+        configurable: true,
+        writable: true,
+      });
+    }
+    if (originalIndexedDB === undefined) {
+      delete (globalThis as Record<string, unknown>).indexedDB;
+    } else {
+      Object.defineProperty(globalThis, 'indexedDB', {
+        value: originalIndexedDB,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
+
+  it('keeps default Sawhorse demo untouched on first-time boot without writing localStorage', async () => {
+    await useProjectStore.getState().hydrateFromAutosave();
+
+    const state = useProjectStore.getState();
+    expect(state.name).toBe('Sawhorse');
+    expect(state.hasPersistedSession).toBe(false);
+    expect(state.isDirty).toBe(false);
+    expect(state.pendingReconnect).toBeNull();
+    expect(storage.getItem(AUTOSAVE_STORAGE_KEY)).toBeNull();
+  });
+
+  it('synchronously restores localStorage autosave snapshot on boot and is idempotent', async () => {
+    const draft = makeSampleProjectFile('Draft Cabinet', 44);
+    saveAutosaveSnapshot({
+      project: draft,
+      fileName: 'draft-cabinet.knifeline.json',
+      savedAt: 1700000001000,
+      hasUnsavedDiskChanges: true,
+    });
+
+    // Synchronous portion runs immediately before awaiting the returned promise
+    const promise = useProjectStore.getState().hydrateFromAutosave();
+    const immediate = useProjectStore.getState();
+    expect(immediate.name).toBe('Draft Cabinet');
+    expect(immediate.fileName).toBe('draft-cabinet.knifeline.json');
+    expect(immediate.isDirty).toBe(true);
+    expect(immediate.hasPersistedSession).toBe(true);
+    expect(immediate.evaluation.parts.get('beam')?.dimensions.length).toBeCloseTo(
+      44,
+      4,
+    );
+
+    await promise;
+
+    // Second call is idempotent and does not clobber subsequent edits
+    useProjectStore.getState().setProjectName('Edited After Hydrate');
+    await useProjectStore.getState().hydrateFromAutosave();
+    expect(useProjectStore.getState().name).toBe('Edited After Hydrate');
+  });
+
+  it('silently reloads latest file from disk and attaches handle when readwrite permission is granted and local snapshot is clean', async () => {
+    const staleSnapshot = makeSampleProjectFile('Shop Table', 36);
+    const freshDisk = makeSampleProjectFile('Shop Table (Disk Newer)', 48);
+
+    saveAutosaveSnapshot({
+      project: staleSnapshot,
+      fileName: 'shop-table.knifeline.json',
+      savedAt: 1700000001000,
+      hasUnsavedDiskChanges: false,
+    });
+
+    const mock = makeMockDiskHandle({
+      name: 'shop-table.knifeline.json',
+      initialText: serializeProject(freshDisk),
+      readPerm: 'granted',
+      writePerm: 'granted',
+    });
+    await saveLastFileHandle(mock.handle);
+
+    await useProjectStore.getState().hydrateFromAutosave();
+
+    const state = useProjectStore.getState();
+    expect(state.name).toBe('Shop Table (Disk Newer)');
+    expect(state.evaluation.parts.get('beam')?.dimensions.length).toBeCloseTo(
+      48,
+      4,
+    );
+    expect(state.fileHandle).toBe(mock.handle);
+    expect(state.pendingReconnect).toBeNull();
+    expect(state.isDirty).toBe(false);
+    expect(state.autosaveStatus).toBe('saved');
+    expect(loadAutosaveSnapshot()?.project.name).toBe('Shop Table (Disk Newer)');
+  });
+
+  it('flushes unsaved local edits immediately to disk on boot when readwrite permission is already granted', async () => {
+    const diskOld = makeSampleProjectFile('Bench', 30);
+    const localNewer = makeSampleProjectFile('Bench Draft', 42);
+
+    saveAutosaveSnapshot({
+      project: localNewer,
+      fileName: 'bench.knifeline.json',
+      savedAt: 1700000002000,
+      hasUnsavedDiskChanges: true,
+    });
+
+    const mock = makeMockDiskHandle({
+      name: 'bench.knifeline.json',
+      initialText: serializeProject(diskOld),
+      readPerm: 'granted',
+      writePerm: 'granted',
+    });
+    await saveLastFileHandle(mock.handle);
+
+    await useProjectStore.getState().hydrateFromAutosave();
+
+    const state = useProjectStore.getState();
+    expect(state.name).toBe('Bench Draft');
+    expect(state.fileHandle).toBe(mock.handle);
+    expect(state.isDirty).toBe(false);
+    expect(state.autosaveStatus).toBe('saved');
+    expect(JSON.parse(mock.getContent()).name).toBe('Bench Draft');
+    expect(loadAutosaveSnapshot()?.hasUnsavedDiskChanges).toBe(false);
+  });
+
+  it('sets pendingReconnect when permission is prompt and syncs cleanly on reconnectLastFile()', async () => {
+    const saved = makeSampleProjectFile('Cabinet', 34);
+    const diskUpdated = makeSampleProjectFile('Cabinet v2', 50);
+
+    saveAutosaveSnapshot({
+      project: saved,
+      fileName: 'cabinet.knifeline.json',
+      savedAt: 1700000003000,
+      hasUnsavedDiskChanges: false,
+    });
+
+    const mock = makeMockDiskHandle({
+      name: 'cabinet.knifeline.json',
+      initialText: serializeProject(diskUpdated),
+      readPerm: 'prompt',
+      writePerm: 'prompt',
+      requestPerm: 'granted',
+    });
+    await saveLastFileHandle(mock.handle);
+
+    await useProjectStore.getState().hydrateFromAutosave();
+
+    const beforeReconnect = useProjectStore.getState();
+    expect(beforeReconnect.name).toBe('Cabinet');
+    expect(beforeReconnect.fileHandle).toBeNull();
+    expect(beforeReconnect.pendingReconnect).toEqual({
+      handle: mock.handle,
+      fileName: 'cabinet.knifeline.json',
+    });
+
+    const reconnected = await useProjectStore.getState().reconnectLastFile();
+    expect(reconnected).toBe(true);
+    expect(mock.requestPermission).toHaveBeenCalledWith({ mode: 'readwrite' });
+
+    const afterReconnect = useProjectStore.getState();
+    expect(afterReconnect.name).toBe('Cabinet v2');
+    expect(afterReconnect.fileHandle).toBe(mock.handle);
+    expect(afterReconnect.pendingReconnect).toBeNull();
+    expect(afterReconnect.isDirty).toBe(false);
+    expect(afterReconnect.autosaveStatus).toBe('saved');
+  });
+
+  it('flushes dirty local edits when reconnecting a pending handle', async () => {
+    const localDirty = makeSampleProjectFile('Dirty Desk', 46);
+    const diskOld = makeSampleProjectFile('Old Desk', 36);
+
+    saveAutosaveSnapshot({
+      project: localDirty,
+      fileName: 'desk.knifeline.json',
+      savedAt: 1700000004000,
+      hasUnsavedDiskChanges: true,
+    });
+
+    const mock = makeMockDiskHandle({
+      name: 'desk.knifeline.json',
+      initialText: serializeProject(diskOld),
+      readPerm: 'prompt',
+      writePerm: 'prompt',
+      requestPerm: 'granted',
+    });
+    await saveLastFileHandle(mock.handle);
+
+    await useProjectStore.getState().hydrateFromAutosave();
+    expect(useProjectStore.getState().isDirty).toBe(true);
+    expect(useProjectStore.getState().pendingReconnect?.fileName).toBe(
+      'desk.knifeline.json',
+    );
+
+    const ok = await useProjectStore.getState().reconnectLastFile();
+    expect(ok).toBe(true);
+
+    const state = useProjectStore.getState();
+    expect(state.name).toBe('Dirty Desk');
+    expect(state.fileHandle).toBe(mock.handle);
+    expect(state.pendingReconnect).toBeNull();
+    expect(state.isDirty).toBe(false);
+    expect(JSON.parse(mock.getContent()).name).toBe('Dirty Desk');
+  });
+
+  it('silently clears stale IndexedDB handles on denied permission or NotFoundError while keeping browser snapshot safe', async () => {
+    const localSnapshot = makeSampleProjectFile('Kept Snapshot', 38);
+    saveAutosaveSnapshot({
+      project: localSnapshot,
+      fileName: 'deleted.knifeline.json',
+      savedAt: 1700000005000,
+      hasUnsavedDiskChanges: false,
+    });
+
+    // Case 1: permission denied
+    const deniedMock = makeMockDiskHandle({
+      name: 'deleted.knifeline.json',
+      initialText: serializeProject(localSnapshot),
+      readPerm: 'denied',
+      writePerm: 'denied',
+    });
+    await saveLastFileHandle(deniedMock.handle);
+
+    await useProjectStore.getState().hydrateFromAutosave();
+    expect(useProjectStore.getState().name).toBe('Kept Snapshot');
+    expect(useProjectStore.getState().pendingReconnect).toBeNull();
+    expect(useProjectStore.getState().lastStorageError).toBeNull();
+    expect(
+      idbStores.get(AUTOSAVE_HANDLE_STORE)?.get(AUTOSAVE_LAST_HANDLE_KEY),
+    ).toBeUndefined();
+
+    // Case 2: file deleted on disk (NotFoundError)
+    useProjectStore.getState().resetProject();
+    const missingMock = makeMockDiskHandle({
+      name: 'missing.knifeline.json',
+      initialText: '',
+      readPerm: 'granted',
+      writePerm: 'granted',
+      missingFile: true,
+    });
+    await saveLastFileHandle(missingMock.handle);
+
+    await useProjectStore.getState().hydrateFromAutosave();
+    expect(useProjectStore.getState().name).toBe('Kept Snapshot');
+    expect(useProjectStore.getState().fileHandle).toBeNull();
+    expect(useProjectStore.getState().lastStorageError).toBeNull();
+    expect(
+      idbStores.get(AUTOSAVE_HANDLE_STORE)?.get(AUTOSAVE_LAST_HANDLE_KEY),
+    ).toBeUndefined();
+  });
+
+  it('coalesces concurrent edits during in-flight flushDiskAutosave without dropping edits or falsely clearing isDirty', async () => {
+    let releaseFirstWrite!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirstWrite = resolve;
+    });
+    let writeCount = 0;
+    let diskContent = '';
+
+    const handle = {
+      kind: 'file',
+      name: 'coalesce.knifeline.json',
+      getFile: vi.fn(),
+      createWritable: vi.fn(async () => {
+        writeCount += 1;
+        const callIndex = writeCount;
+        let buf = '';
+        return {
+          write: async (data: string) => {
+            if (callIndex === 1) {
+              await firstGate;
+            }
+            buf = data;
+          },
+          close: async () => {
+            diskContent = buf;
+          },
+          abort: async () => {},
+        };
+      }),
+    } as unknown as FileSystemFileHandle;
+
+    useProjectStore
+      .getState()
+      .loadProjectFile(
+        makeSampleProjectFile('Initial', 30),
+        'coalesce.knifeline.json',
+        handle,
+      );
+
+    useProjectStore.getState().setProjectName('Edit One');
+    const flushPromise = useProjectStore.getState().flushDiskAutosave();
+
+    // Wait a tick so write #1 is in-flight
+    await Promise.resolve();
+    expect(useProjectStore.getState().autosaveStatus).toBe('saving');
+
+    // Make a second edit while write #1 is still in progress
+    useProjectStore.getState().setProjectName('Edit Two');
+    releaseFirstWrite();
+
+    const ok = await flushPromise;
+    expect(ok).toBe(true);
+    expect(writeCount).toBe(2);
+    expect(JSON.parse(diskContent).name).toBe('Edit Two');
+    expect(useProjectStore.getState().isDirty).toBe(false);
+    expect(useProjectStore.getState().autosaveStatus).toBe('saved');
+  });
+
+  it('persists blank project and clears IndexedDB handle on newProject(), without leaking on resetProject()', async () => {
+    const mock = makeMockDiskHandle({
+      name: 'old.knifeline.json',
+      initialText: serializeProject(makeSampleProjectFile('Old')),
+    });
+    await saveLastFileHandle(mock.handle);
+
+    useProjectStore.getState().newProject();
+    // Wait a tick for async clearLastFileHandle microtask
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(loadAutosaveSnapshot()?.project.name).toBe('Untitled');
+    expect(loadAutosaveSnapshot()?.fileName).toBeNull();
+    expect(
+      idbStores.get(AUTOSAVE_HANDLE_STORE)?.get(AUTOSAVE_LAST_HANDLE_KEY),
+    ).toBeUndefined();
+
+    // resetProject() clears in-memory state without touching localStorage
+    storage.clear();
+    useProjectStore.getState().resetProject();
+    expect(storage.getItem(AUTOSAVE_STORAGE_KEY)).toBeNull();
   });
 });

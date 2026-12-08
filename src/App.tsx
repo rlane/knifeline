@@ -20,12 +20,45 @@ function hasOpenModal(): boolean {
   return Boolean(document.querySelector('[aria-modal="true"]'));
 }
 
+const BROWSER_AUTOSAVE_DEBOUNCE_MS = 400;
+const DISK_AUTOSAVE_DEBOUNCE_MS = 1500;
+
 export function App() {
   const mode = useProjectStore((s) => s.mode);
   const name = useProjectStore((s) => s.name);
   const isDirty = useProjectStore((s) => s.isDirty);
+  const fileHandle = useProjectStore((s) => s.fileHandle);
+  const hasPersistedSession = useProjectStore((s) => s.hasPersistedSession);
+  const editRevision = useProjectStore((s) => s.editRevision);
   const lastStorageError = useProjectStore((s) => s.lastStorageError);
   const clearStorageError = useProjectStore((s) => s.clearStorageError);
+
+  // Idempotent startup hydration (restores localStorage snapshot + checks IndexedDB handle)
+  useEffect(() => {
+    void useProjectStore.getState().hydrateFromAutosave();
+  }, []);
+
+  // Debounced browser storage autosave (~400ms) after edits
+  useEffect(() => {
+    if (!hasPersistedSession || editRevision === 0) return;
+    const timer = window.setTimeout(() => {
+      useProjectStore.getState().flushBrowserAutosave();
+    }, BROWSER_AUTOSAVE_DEBOUNCE_MS);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [hasPersistedSession, editRevision]);
+
+  // Debounced direct-to-disk autosave (~1500ms) when a FileSystemFileHandle is active
+  useEffect(() => {
+    if (!fileHandle || !isDirty) return;
+    const timer = window.setTimeout(() => {
+      void useProjectStore.getState().flushDiskAutosave();
+    }, DISK_AUTOSAVE_DEBOUNCE_MS);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [fileHandle, isDirty, editRevision]);
 
   // Sync browser document title with project name and dirty status
   useEffect(() => {
@@ -77,18 +110,31 @@ export function App() {
     };
   }, []);
 
-  // Warn before closing/reloading tab with unsaved changes
+  // Synchronously flush browser autosave on reload/tab close;
+  // only warn if browser storage fails while unsaved changes exist.
   useEffect(() => {
-    if (!isDirty) return;
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      event.returnValue = '';
+      const state = useProjectStore.getState();
+      if (!state.hasPersistedSession && !state.isDirty) return;
+      const savedToBrowser = state.flushBrowserAutosave();
+      if (!savedToBrowser && state.isDirty) {
+        event.preventDefault();
+        event.returnValue = '';
+      }
+    };
+    const handlePageHide = () => {
+      const state = useProjectStore.getState();
+      if (state.hasPersistedSession || state.isDirty) {
+        state.flushBrowserAutosave();
+      }
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
+    window.addEventListener('pagehide', handlePageHide);
     return () => {
       window.removeEventListener('beforeunload', handleBeforeUnload);
+      window.removeEventListener('pagehide', handlePageHide);
     };
-  }, [isDirty]);
+  }, []);
 
   return (
     <div className="flex h-screen w-screen flex-col bg-[#181B20] text-[#E6E8EC]">

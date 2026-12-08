@@ -2010,4 +2010,266 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
 
     await tracker.assertClean(page);
   });
+
+  test('Journey 10: Hybrid Autosave (Browser + Direct-to-Disk) & Automatic Reopen / Reconnect', async ({
+    page,
+  }) => {
+    const tracker = await attachErrorTrackers(page);
+
+    // Install a sessionStorage-backed File System Access + IndexedDB mock that survives page.reload()
+    await page.addInitScript(() => {
+      interface MockFsLog {
+        requestPermissionCalls: Array<{ mode?: string }>;
+        writeCount: number;
+      }
+      const log: MockFsLog = {
+        requestPermissionCalls: [],
+        writeCount: 0,
+      };
+      (window as unknown as { __mockAutosaveFs: MockFsLog }).__mockAutosaveFs = log;
+
+      const makeHandle = (name: string) => ({
+        kind: 'file',
+        name,
+        async queryPermission() {
+          return sessionStorage.getItem('__mockPermState') || 'granted';
+        },
+        async requestPermission(desc?: { mode?: string }) {
+          log.requestPermissionCalls.push(desc ?? {});
+          sessionStorage.setItem('__mockPermState', 'granted');
+          return 'granted';
+        },
+        async getFile() {
+          return {
+            name,
+            async text() {
+              return sessionStorage.getItem('__mockDiskText') || '';
+            },
+          };
+        },
+        async createWritable() {
+          let buf = '';
+          return {
+            async write(chunk: string) {
+              buf += chunk;
+            },
+            async close() {
+              sessionStorage.setItem('__mockDiskText', buf);
+              log.writeCount += 1;
+            },
+            async abort() {},
+          };
+        },
+      });
+
+      Object.defineProperty(window, 'showSaveFilePicker', {
+        configurable: true,
+        writable: true,
+        value: async (options?: { suggestedName?: string }) => {
+          const fileName = options?.suggestedName || 'project.knifeline.json';
+          sessionStorage.setItem('__mockHandleName', fileName);
+          return makeHandle(fileName);
+        },
+      });
+
+      Object.defineProperty(window, 'showOpenFilePicker', {
+        configurable: true,
+        writable: true,
+        value: async () => {
+          const fileName =
+            sessionStorage.getItem('__mockHandleName') || 'project.knifeline.json';
+          return [makeHandle(fileName)];
+        },
+      });
+
+      // Minimal IndexedDB shim for knifeline-storage so mock handles persist cleanly across page.reload()
+      const mockIndexedDB = {
+        open() {
+          const req: {
+            result: unknown;
+            error: unknown;
+            onupgradeneeded: null | (() => void);
+            onsuccess: null | (() => void);
+            onerror: null | (() => void);
+          } = {
+            result: null,
+            error: null,
+            onupgradeneeded: null,
+            onsuccess: null,
+            onerror: null,
+          };
+
+          const db = {
+            objectStoreNames: { contains: () => true },
+            createObjectStore: () => ({}),
+            transaction: () => {
+              const tx: {
+                oncomplete: null | (() => void);
+                onerror: null | (() => void);
+                onabort: null | (() => void);
+                objectStore: () => {
+                  put: (val: { name?: string }) => { onerror: null | (() => void) };
+                  get: () => {
+                    result: unknown;
+                    onsuccess: null | (() => void);
+                    onerror: null | (() => void);
+                  };
+                  delete: () => { onerror: null | (() => void) };
+                };
+              } = {
+                oncomplete: null,
+                onerror: null,
+                onabort: null,
+                objectStore: () => ({
+                  put: (val: { name?: string }) => {
+                    if (val?.name) {
+                      sessionStorage.setItem('__mockHandleName', val.name);
+                    }
+                    queueMicrotask(() => tx.oncomplete?.());
+                    return { onerror: null };
+                  },
+                  get: () => {
+                    const storedName = sessionStorage.getItem('__mockHandleName');
+                    const getReq = {
+                      result: storedName ? makeHandle(storedName) : undefined,
+                      onsuccess: null as null | (() => void),
+                      onerror: null as null | (() => void),
+                    };
+                    queueMicrotask(() => getReq.onsuccess?.());
+                    return getReq;
+                  },
+                  delete: () => {
+                    sessionStorage.removeItem('__mockHandleName');
+                    queueMicrotask(() => tx.oncomplete?.());
+                    return { onerror: null };
+                  },
+                }),
+              };
+              return tx;
+            },
+            close() {},
+          };
+
+          queueMicrotask(() => {
+            req.result = db;
+            req.onupgradeneeded?.();
+            req.onsuccess?.();
+          });
+          return req;
+        },
+      };
+
+      Object.defineProperty(window, 'indexedDB', {
+        configurable: true,
+        writable: true,
+        value: mockIndexedDB,
+      });
+    });
+
+    // 1. First-time visit loads default Sawhorse without writing browser autosave storage
+    await page.goto('/');
+    await expect(page.getByTitle('Click to rename project')).toContainText('Sawhorse');
+    await expect(page.getByTestId('part-chip-top_beam')).toContainText('36"');
+    const initialStored = await page.evaluate(() =>
+      localStorage.getItem('knifeline:autosave:v1'),
+    );
+    expect(initialStored).toBeNull();
+
+    // Edit title, Cut DSL, and Assembly WITHOUT clicking Save
+    await page.getByTitle('Click to rename project').click();
+    const titleInput = page.getByLabel('Project title');
+    await titleInput.fill('Autosave Bench');
+    await titleInput.press('Enter');
+
+    await replaceCodeMirrorContent(
+      page,
+      SAWHORSE_DSL.replace('crosscut 36" -> top_beam, @', 'crosscut 44" -> top_beam, @'),
+    );
+    await expect(page.getByTestId('part-chip-top_beam')).toContainText('44"');
+
+    await page.getByTestId('mode-tab-assembly').click();
+    await expect(page.getByTestId('library-part-brace')).toContainText('×2');
+    await page.getByTestId('add-part-brace').click();
+    await expect(page.getByTestId('library-part-brace')).toContainText('×3');
+
+    // Reload WITHOUT clicking Save -> browser autosave restores title, script, and assembly automatically
+    await page.reload();
+    await expect(page.getByTitle('Click to rename project')).toContainText(
+      'Autosave Bench',
+    );
+    await expect(page.getByTestId('part-chip-top_beam')).toContainText('44"');
+    await page.getByTestId('mode-tab-assembly').click();
+    await expect(page.getByTestId('library-part-brace')).toContainText('×3');
+
+    // 2. Save once to attach a mocked FileSystemFileHandle, then verify debounced direct-to-disk autosave
+    await page.getByTestId('mode-tab-cut-editor').click();
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.getByTestId('dirty-indicator')).toHaveCount(0);
+    await expect(page.getByTestId('autosave-status')).toContainText('Saved');
+
+    // Edit title & DSL WITHOUT clicking Save -> debounced 1500ms direct-to-disk autosave fires automatically
+    await page.getByTitle('Click to rename project').click();
+    await page.getByLabel('Project title').fill('Autosave Bench Synced');
+    await page.getByLabel('Project title').press('Enter');
+    await replaceCodeMirrorContent(
+      page,
+      SAWHORSE_DSL.replace('crosscut 36" -> top_beam, @', 'crosscut 48" -> top_beam, @'),
+    );
+    await expect(page.getByTestId('dirty-indicator')).toBeVisible();
+
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(() => {
+            const raw = sessionStorage.getItem('__mockDiskText');
+            if (!raw) return null;
+            const parsed = JSON.parse(raw) as { name: string; cutScript: string };
+            return {
+              name: parsed.name,
+              has48: parsed.cutScript.includes('48"'),
+            };
+          }),
+        { timeout: 6000 },
+      )
+      .toEqual({ name: 'Autosave Bench Synced', has48: true });
+
+    await expect(page.getByTestId('dirty-indicator')).toHaveCount(0);
+    await expect(page.getByTestId('autosave-status')).toContainText('Saved');
+
+    // 3. Reload with persisted handle returning queryPermission() === 'prompt'
+    await page.evaluate(() => {
+      sessionStorage.setItem('__mockPermState', 'prompt');
+    });
+    await page.reload();
+
+    // Restores browser snapshot immediately and shows compact one-click Reconnect pill
+    await expect(page.getByTitle('Click to rename project')).toContainText(
+      'Autosave Bench Synced',
+    );
+    await expect(page.getByTestId('part-chip-top_beam')).toContainText('48"');
+    const reconnectBtn = page.getByTestId('reconnect-file-button');
+    await expect(reconnectBtn).toBeVisible();
+    await expect(reconnectBtn).toContainText(
+      'Reconnect autosave-bench.knifeline.json',
+    );
+
+    // Clicking Reconnect calls requestPermission({ mode: 'readwrite' }) and clears the pill
+    await reconnectBtn.click();
+    await expect(reconnectBtn).toHaveCount(0);
+    await expect(page.getByTestId('autosave-status')).toContainText('Saved');
+
+    const requestCalls = await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __mockAutosaveFs: {
+              requestPermissionCalls: Array<{ mode?: string }>;
+            };
+          }
+        ).__mockAutosaveFs.requestPermissionCalls,
+    );
+    expect(requestCalls).toEqual([{ mode: 'readwrite' }]);
+
+    await tracker.assertClean(page);
+  });
 });

@@ -22,8 +22,10 @@
   - True top-down cut-shape board diagrams (with inner bevel creases and waste tracking) and interactive BOM / Parts Schedule.
   - Multi-page printable **PDF shop plans** featuring 4-view assembly drawings, BOM, Parts Schedule, vector board layouts, and per-cut shop checklists with checkboxes (including explicit `Roll 90°` steps).
 
-- **Local-First `.knifeline.json` Persistence**
+- **Local-First `.knifeline.json` Persistence, Hybrid Autosave & Automatic Reopen**
   - Human-readable `.knifeline.json` project files saved directly to disk via Chrome's File System Access API (`Ctrl+S` in-place save), with automatic upload/download fallback in other browsers or plain HTTP origins.
+  - Continuous hybrid autosave keeps drafts safely in browser storage (with instant reload restoration and zero flash of the demo project) and debounces direct-to-disk autosaves whenever a `.knifeline.json` file is open.
+  - Remembers the last opened/saved file handle in IndexedDB so returning sessions automatically reopen your previous project (or offer a one-click **`Reconnect <file>`** pill when Chrome asks to re-grant file permission).
 
 ## Cut DSL Quick Examples
 

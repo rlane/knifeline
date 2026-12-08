@@ -388,6 +388,19 @@ function openProjectWithInputFallback(): Promise<OpenProjectResult | null> {
   });
 }
 
+export async function readProjectFromHandle(
+  handle: FileSystemFileHandle,
+): Promise<{ project: ProjectFile; fileName: string }> {
+  const file = await handle.getFile();
+  const text = await file.text();
+  const project = parseProjectFile(text);
+
+  return {
+    project,
+    fileName: file.name || handle.name,
+  };
+}
+
 export async function openProjectFromDisk(): Promise<OpenProjectResult | null> {
   if (!isFileSystemAccessSupported()) {
     return openProjectWithInputFallback();
@@ -410,13 +423,11 @@ export async function openProjectFromDisk(): Promise<OpenProjectResult | null> {
     return null;
   }
 
-  const file = await handle.getFile();
-  const text = await file.text();
-  const project = parseProjectFile(text);
+  const { project, fileName } = await readProjectFromHandle(handle);
 
   return {
     project,
-    fileName: file.name || handle.name,
+    fileName,
     handle,
   };
 }
@@ -470,6 +481,8 @@ function saveProjectWithBlobFallback(
   };
 }
 
+const handleWriteLocks = new WeakMap<FileSystemFileHandle, Promise<void>>();
+
 async function writeTextToHandle(
   handle: FileSystemFileHandle,
   jsonText: string,
@@ -486,6 +499,41 @@ async function writeTextToHandle(
   }
 }
 
+async function writeTextToHandleSerialized(
+  handle: FileSystemFileHandle,
+  jsonText: string,
+): Promise<void> {
+  const previous = handleWriteLocks.get(handle) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = previous.then(() => current);
+  handleWriteLocks.set(handle, chained);
+
+  await previous;
+  try {
+    await writeTextToHandle(handle, jsonText);
+  } finally {
+    release();
+    if (handleWriteLocks.get(handle) === chained) {
+      handleWriteLocks.delete(handle);
+    }
+  }
+}
+
+export async function writeProjectToHandle(
+  handle: FileSystemFileHandle,
+  project: ProjectFile,
+): Promise<{ fileName: string }> {
+  const jsonText = serializeProject(project);
+  const suggestedName = `${slugifyProjectName(project.name)}${PROJECT_FILE_EXTENSION}`;
+  await writeTextToHandleSerialized(handle, jsonText);
+  return {
+    fileName: handle.name || suggestedName,
+  };
+}
+
 export async function saveProjectToDisk(
   project: ProjectFile,
   existingHandle: FileSystemFileHandle | null,
@@ -496,7 +544,7 @@ export async function saveProjectToDisk(
 
   if (existingHandle && !forceSaveAs) {
     try {
-      await writeTextToHandle(existingHandle, jsonText);
+      await writeTextToHandleSerialized(existingHandle, jsonText);
     } catch (error) {
       if (isAbortError(error)) {
         return null;
@@ -528,7 +576,7 @@ export async function saveProjectToDisk(
   }
 
   try {
-    await writeTextToHandle(handle, jsonText);
+    await writeTextToHandleSerialized(handle, jsonText);
   } catch (error) {
     if (isAbortError(error)) {
       return null;

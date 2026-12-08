@@ -25,6 +25,8 @@ export function TopBar() {
   const name = useProjectStore((s) => s.name);
   const fileName = useProjectStore((s) => s.fileName);
   const isDirty = useProjectStore((s) => s.isDirty);
+  const autosaveStatus = useProjectStore((s) => s.autosaveStatus);
+  const pendingReconnect = useProjectStore((s) => s.pendingReconnect);
   const mode = useProjectStore((s) => s.mode);
   const kerf = useProjectStore((s) => s.settings.kerf);
 
@@ -34,6 +36,10 @@ export function TopBar() {
   const openProject = useProjectStore((s) => s.openProject);
   const saveProject = useProjectStore((s) => s.saveProject);
   const newProject = useProjectStore((s) => s.newProject);
+  const reconnectLastFile = useProjectStore((s) => s.reconnectLastFile);
+  const dismissPendingReconnect = useProjectStore(
+    (s) => s.dismissPendingReconnect,
+  );
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState(name);
@@ -193,7 +199,9 @@ export function TopBar() {
               type="button"
               onClick={() => setEditingTitle(true)}
               title="Click to rename project"
-              className="flex max-w-[240px] cursor-pointer items-center gap-1.5 truncate rounded bg-[#181B20] px-2.5 py-1 text-xs font-medium text-[#E6E8EC] ring-1 ring-[#2E3440] transition-colors hover:ring-[#454E5E]"
+              className={`flex cursor-pointer items-center gap-1.5 truncate rounded bg-[#181B20] px-2.5 py-1 text-xs font-medium text-[#E6E8EC] ring-1 ring-[#2E3440] transition-colors hover:ring-[#454E5E] ${
+                pendingReconnect ? 'max-w-[160px]' : 'max-w-[220px]'
+              }`}
             >
               <span className="truncate">{name}</span>
               {fileName && (
@@ -209,6 +217,31 @@ export function TopBar() {
                 />
               )}
             </button>
+          )}
+
+          {autosaveStatus === 'saving' && (
+            <span
+              data-testid="autosave-status"
+              className="shrink-0 text-[11px] font-medium text-[#E08E45]"
+            >
+              Saving…
+            </span>
+          )}
+          {autosaveStatus === 'saved' && !isDirty && (
+            <span
+              data-testid="autosave-status"
+              className="shrink-0 text-[11px] font-medium text-emerald-400/80"
+            >
+              Saved
+            </span>
+          )}
+          {autosaveStatus === 'error' && (
+            <span
+              data-testid="autosave-status"
+              className="shrink-0 text-[11px] font-medium text-rose-400"
+            >
+              Autosave failed
+            </span>
           )}
         </div>
 
@@ -247,6 +280,32 @@ export function TopBar() {
             Save As
           </button>
         </div>
+
+        {pendingReconnect && (
+          <div className="flex max-w-[185px] shrink-0 items-center overflow-hidden rounded border border-[#E08E45]/60 bg-[#E08E45]/10 text-[11px] font-medium text-[#F2B272]">
+            <button
+              type="button"
+              data-testid="reconnect-file-button"
+              onClick={() => void reconnectLastFile()}
+              title={`Reconnect direct disk autosave to ${pendingReconnect.fileName}`}
+              className="flex min-w-0 cursor-pointer items-center gap-1 truncate px-2 py-1 transition-colors hover:bg-[#E08E45]/20 hover:text-[#FFE0BD]"
+            >
+              <span className="truncate">
+                Reconnect {pendingReconnect.fileName}
+              </span>
+            </button>
+            <button
+              type="button"
+              data-testid="dismiss-reconnect-button"
+              onClick={dismissPendingReconnect}
+              aria-label="Dismiss reconnect file prompt"
+              title="Dismiss"
+              className="shrink-0 cursor-pointer border-l border-[#E08E45]/35 px-1.5 py-1 text-[#E08E45] transition-colors hover:bg-[#E08E45]/20 hover:text-[#FFE0BD]"
+            >
+              ×
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Center: 3-mode Segmented Switcher */}

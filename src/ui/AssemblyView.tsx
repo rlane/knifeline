@@ -707,7 +707,7 @@ export function AssemblyView() {
           event.preventDefault();
           toggleAssemblyExploded();
           break;
-        case 'home':
+        case '0':
           event.preventDefault();
           sceneRef.current?.resetView();
           break;
@@ -1135,6 +1135,15 @@ export function AssemblyView() {
           >
             <button
               type="button"
+              data-testid="camera-view-home"
+              onClick={() => sceneRef.current?.resetView()}
+              title="Home view (0)"
+              className="cursor-pointer rounded px-2 py-1 text-xs font-medium text-[#E6E8EC] transition-colors hover:bg-[#262B34] hover:text-[#F8DFC2] active:bg-[#E08E45] active:text-[#181B20]"
+            >
+              Home
+            </button>
+            <button
+              type="button"
               data-testid="camera-view-top"
               onClick={() => sceneRef.current?.setCameraPreset('top')}
               title="Top view (1)"
@@ -1174,14 +1183,6 @@ export function AssemblyView() {
             }`}
           >
             Explode (X)
-          </button>
-          <button
-            type="button"
-            onClick={() => sceneRef.current?.resetView()}
-            title="Reset camera view (Home)"
-            className="cursor-pointer rounded-md border border-[#2E3440] bg-[#20242B]/90 px-3 py-1.5 text-xs font-medium text-[#E6E8EC] shadow-lg backdrop-blur-sm transition-colors hover:border-[#E08E45] hover:bg-[#262B34]"
-          >
-            Reset View (Home)
           </button>
         </div>
 

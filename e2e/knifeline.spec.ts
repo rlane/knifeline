@@ -209,7 +209,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await maybeCaptureScreenshot(page, 'cut-editor-topdown.png');
     await maybeCaptureScreenshot(page, 'knifeline-cut-editor.png');
 
-    // Orbit away from top-down, then press Home (outside CodeMirror) to restore top-down view
+    // Orbit away from top-down, then press 0 (outside CodeMirror) to restore top-down Home view
     await page.evaluate(() => {
       (document.activeElement as HTMLElement | null)?.blur?.();
       window.__knifelineCutPreviewTest!.orbitBy(0.5, 0.75);
@@ -219,7 +219,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     );
     expect(orbitedCam.direction.y).toBeGreaterThan(-0.85);
 
-    await page.keyboard.press('Home');
+    await page.keyboard.press('0');
     const resetCam = await page.evaluate(() =>
       window.__knifelineCutPreviewTest!.getCameraState(),
     );
@@ -365,7 +365,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     expect(await posZInput.inputValue()).toBe(idleZ);
 
     // Reset camera back to clean framing after idle orbit
-    await page.getByRole('button', { name: 'Reset View (Home)' }).click();
+    await page.getByTestId('camera-view-home').click();
 
     // 2. Test command activation & cancellation: toolbar toggle off, Space, Escape, empty-canvas click (and orbit does NOT cancel)
     await page.getByTestId('tool-move').click();
@@ -401,7 +401,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
 
     await page.mouse.click(emptyX, emptyY);
     await expect(page.getByTestId('tool-mate')).toHaveAttribute('aria-pressed', 'false');
-    await page.getByRole('button', { name: 'Reset View (Home)' }).click();
+    await page.getByTestId('camera-view-home').click();
 
     // 3. Spawn a new `brace` part via Parts Library `+ Add`, verify clear floor spawn (0 interferences), then test Always-On Interference Overlay & Auto-Mate in Move mode
     const braceCard = page.getByTestId('library-part-brace');
@@ -1396,8 +1396,8 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     ]).toEqual(trueBeamPos);
     await expect(page.getByTestId('dirty-indicator')).toHaveCount(0);
 
-    // Frame the exploded Sawhorse cleanly via Reset View (Home) and capture crisp 1280x800 screenshot
-    await page.getByRole('button', { name: 'Reset View (Home)' }).click();
+    // Frame the exploded Sawhorse cleanly via Home (0) and capture crisp 1280x800 screenshot
+    await page.getByTestId('camera-view-home').click();
     await page.evaluate(() => {
       (document.activeElement as HTMLElement | null)?.blur?.();
     });
@@ -1458,7 +1458,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     );
     expect(brace3Id).toBeTruthy();
 
-    await page.getByRole('button', { name: 'Reset View (Home)' }).click();
+    await page.getByTestId('camera-view-home').click();
     const bracePosBeforeMate = [
       await posXInput.inputValue(),
       await posYInput.inputValue(),
@@ -1517,7 +1517,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await tracker.assertClean(page);
   });
 
-  test('Journey 8: Top / Front / Right Camera Views & 1/2/3 Shortcuts (Cut Editor & Assembly)', async ({
+  test('Journey 8: Home / Top / Front / Right Camera Views & 0/1/2/3 Shortcuts (Cut Editor & Assembly)', async ({
     page,
   }) => {
     const tracker = await attachErrorTrackers(page);
@@ -1534,19 +1534,42 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
       }
     };
 
-    // --- 1. Cut Editor: buttons, 1/2/3 shortcuts, CodeMirror & modal guards, and orbiting ---
+    const assertAssemblyHomeDir = (dir: { x: number; y: number; z: number }) => {
+      const norm = Math.hypot(1.05, 0.72, 1.35);
+      expect(dir.x).toBeCloseTo(1.05 / norm, 2);
+      expect(dir.y).toBeCloseTo(0.72 / norm, 2);
+      expect(dir.z).toBeCloseTo(1.35 / norm, 2);
+    };
+
+    const assertHomeImmediatelyBeforeTop = async () => {
+      const group = page.getByRole('group', { name: 'Camera views' });
+      const labels = await group.locator('button').allInnerTexts();
+      expect(labels).toEqual(['Home', 'Top', 'Front', 'Right']);
+
+      const homeBox = await page.getByTestId('camera-view-home').boundingBox();
+      const topBox = await page.getByTestId('camera-view-top').boundingBox();
+      expect(homeBox).not.toBeNull();
+      expect(topBox).not.toBeNull();
+      expect(homeBox!.x + homeBox!.width).toBeLessThanOrEqual(topBox!.x + 2);
+      await expect(page.getByRole('button', { name: /Reset View/i })).toHaveCount(0);
+    };
+
+    // --- 1. Cut Editor: Home | Top | Front | Right buttons, 0/1/2/3 shortcuts, CodeMirror & modal guards, and orbiting ---
     await page.waitForFunction(() => Boolean(window.__knifelineCutPreviewTest));
     const cutCanvas = page.locator('[data-testid="cut-preview-viewport"] canvas');
     await assertCanvasHasRenderedPixels(page, cutCanvas);
 
+    const cutHomeBtn = page.getByTestId('camera-view-home');
     const cutTopBtn = page.getByTestId('camera-view-top');
     const cutFrontBtn = page.getByTestId('camera-view-front');
     const cutRightBtn = page.getByTestId('camera-view-right');
+    await expect(cutHomeBtn).toHaveAttribute('title', 'Home view (0)');
     await expect(cutTopBtn).toHaveAttribute('title', 'Top view (1)');
     await expect(cutFrontBtn).toHaveAttribute('title', 'Front view (2)');
     await expect(cutRightBtn).toHaveAttribute('title', 'Right view (3)');
+    await assertHomeImmediatelyBeforeTop();
 
-    // Click Front (+Z), Right (+X), Top (+Y)
+    // Click Front (+Z), Right (+X), Top (+Y), then Front (+Z) -> Home button restores top-down (+Y)
     await cutFrontBtn.click();
     assertAxis(
       await page.evaluate(() =>
@@ -1571,44 +1594,79 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
       'y',
     );
 
-    // Typing digits 1/2/3 inside CodeMirror must insert text and NOT move the camera
-    const cmContent = page.locator('[data-testid="cut-dsl-editor"] .cm-content');
-    await cmContent.click();
-    await page.keyboard.press('End');
-    await page.keyboard.type(' # 231');
-    await expect(cmContent).toContainText('# 231');
+    await cutFrontBtn.click();
     assertAxis(
       await page.evaluate(() =>
         window.__knifelineCutPreviewTest!.getCameraDirection(),
       ),
-      'y',
+      'z',
+    );
+
+    // Typing digits 0/1/2/3 inside CodeMirror must insert text and NOT reset or move the camera
+    const cmContent = page.locator('[data-testid="cut-dsl-editor"] .cm-content');
+    await cmContent.click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' # 0231');
+    await expect(cmContent).toContainText('# 0231');
+    assertAxis(
+      await page.evaluate(() =>
+        window.__knifelineCutPreviewTest!.getCameraDirection(),
+      ),
+      'z',
     );
     await page.keyboard.press('Control+z');
     await page.evaluate(() => {
       (document.activeElement as HTMLElement | null)?.blur?.();
     });
 
-    // Pressing 2 while an aria-modal dialog is open must NOT move the camera
+    // Pressing 0 or 1 while an aria-modal dialog is open must NOT reset or move the camera
     await page.getByTestId('dsl-help-button').click();
     await expect(
       page.getByRole('dialog', { name: 'Cut DSL Syntax Reference' }),
     ).toBeVisible();
-    await page.keyboard.press('2');
+    await page.keyboard.press('0');
+    await page.keyboard.press('1');
+    assertAxis(
+      await page.evaluate(() =>
+        window.__knifelineCutPreviewTest!.getCameraDirection(),
+      ),
+      'z',
+    );
+    await page.keyboard.press('Escape');
+
+    // Legacy `Home` key no longer resets the camera; clicking Home button or pressing `0` resets to top-down (+Y)
+    await page.keyboard.press('Home');
+    assertAxis(
+      await page.evaluate(() =>
+        window.__knifelineCutPreviewTest!.getCameraDirection(),
+      ),
+      'z',
+    );
+    await cutHomeBtn.click();
     assertAxis(
       await page.evaluate(() =>
         window.__knifelineCutPreviewTest!.getCameraDirection(),
       ),
       'y',
     );
-    await page.keyboard.press('Escape');
 
-    // Pressing 2, 3, 1 outside CodeMirror snaps camera to +Z, +X, +Y
+    // Pressing 2, 3, 1, 0 outside CodeMirror snaps camera to +Z, +X, +Y, and Home (+Y)
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
     await page.keyboard.press('2');
     assertAxis(
       await page.evaluate(() =>
         window.__knifelineCutPreviewTest!.getCameraDirection(),
       ),
       'z',
+    );
+    await page.keyboard.press('0');
+    assertAxis(
+      await page.evaluate(() =>
+        window.__knifelineCutPreviewTest!.getCameraDirection(),
+      ),
+      'y',
     );
     await page.keyboard.press('3');
     assertAxis(
@@ -1645,21 +1703,24 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     );
     expect(cutAfterOrbit.y).toBeLessThan(0.95);
 
-    // --- 2. Assembly View: Perspective + Orthographic buttons, 1/2/3 shortcuts, input guard & orbiting ---
+    // --- 2. Assembly View: Perspective + Orthographic Home | Top | Front | Right buttons, 0/1/2/3 shortcuts, input guards & orbiting ---
     await page.getByRole('button', { name: 'Assembly', exact: true }).click();
     await expect(page.getByTestId('assembly-viewport')).toBeVisible();
     await page.waitForFunction(() => Boolean(window.__knifelineAssemblyTest));
     const assemblyCanvas = page.locator('[data-testid="assembly-viewport"] canvas');
     await assertCanvasHasRenderedPixels(page, assemblyCanvas);
 
+    const assmHomeBtn = page.getByTestId('camera-view-home');
     const assmTopBtn = page.getByTestId('camera-view-top');
     const assmFrontBtn = page.getByTestId('camera-view-front');
     const assmRightBtn = page.getByTestId('camera-view-right');
+    await expect(assmHomeBtn).toHaveAttribute('title', 'Home view (0)');
     await expect(assmTopBtn).toHaveAttribute('title', 'Top view (1)');
     await expect(assmFrontBtn).toHaveAttribute('title', 'Front view (2)');
     await expect(assmRightBtn).toHaveAttribute('title', 'Right view (3)');
+    await assertHomeImmediatelyBeforeTop();
 
-    // Perspective mode: buttons Top (+Y), Front (+Z), Right (+X)
+    // Perspective mode: buttons Top (+Y), Front (+Z), Right (+X), Home (3/4 view)
     expect(
       await page.evaluate(() => window.__knifelineAssemblyTest!.getProjectionMode()),
     ).toBe('perspective');
@@ -1708,7 +1769,25 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
       'x',
     );
 
-    // Shortcuts 1, 2, 3 in Perspective mode
+    // Legacy `Home` key no longer resets the camera; Home button resets to 3/4 view
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('Home');
+    assertAxis(
+      await page.evaluate(() =>
+        window.__knifelineAssemblyTest!.getCameraDirection(),
+      ),
+      'x',
+    );
+    await assmHomeBtn.click();
+    assertAssemblyHomeDir(
+      await page.evaluate(() =>
+        window.__knifelineAssemblyTest!.getCameraDirection(),
+      ),
+    );
+
+    // Shortcuts 1, 2, 3, 0 in Perspective mode
     await page.evaluate(() => {
       (document.activeElement as HTMLElement | null)?.blur?.();
     });
@@ -1726,6 +1805,12 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
       ),
       'z',
     );
+    await page.keyboard.press('0');
+    assertAssemblyHomeDir(
+      await page.evaluate(() =>
+        window.__knifelineAssemblyTest!.getCameraDirection(),
+      ),
+    );
     await page.keyboard.press('3');
     assertAxis(
       await page.evaluate(() =>
@@ -1734,11 +1819,11 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
       'x',
     );
 
-    // Typing digits inside an <input> (project title) must NOT change Assembly camera
+    // Typing digits `0`, `1`, `2` inside an <input> (project title) must NOT change Assembly camera
     await page.getByTitle('Click to rename project').click();
     const titleInput = page.getByLabel('Project title');
     await expect(titleInput).toBeVisible();
-    await titleInput.type('12');
+    await titleInput.type('012');
     assertAxis(
       await page.evaluate(() =>
         window.__knifelineAssemblyTest!.getCameraDirection(),
@@ -1750,7 +1835,38 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
       (document.activeElement as HTMLElement | null)?.blur?.();
     });
 
-    // Orthographic mode: Top (+Y), Right (+X), Front (+Z), orbiting, and clean Front Ortho screenshot
+    // Typing `0` inside an Inspector input (Position X / Instance label) must NOT reset Assembly camera
+    const beamCenterPt = await page.evaluate(() =>
+      window.__knifelineAssemblyTest!.projectInstanceToScreen('sawhorse-top-beam-1'),
+    );
+    expect(beamCenterPt).not.toBeNull();
+    await page.mouse.click(beamCenterPt!.x, beamCenterPt!.y);
+    const labelInput = page.getByLabel('Instance label');
+    await expect(labelInput).toBeVisible();
+    await labelInput.click();
+    await page.keyboard.type('0');
+    assertAxis(
+      await page.evaluate(() =>
+        window.__knifelineAssemblyTest!.getCameraDirection(),
+      ),
+      'x',
+    );
+    await labelInput.press('Escape');
+    const posXInput = page.getByLabel('Position X');
+    await posXInput.click();
+    await page.keyboard.type('0');
+    assertAxis(
+      await page.evaluate(() =>
+        window.__knifelineAssemblyTest!.getCameraDirection(),
+      ),
+      'x',
+    );
+    await posXInput.press('Escape');
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+
+    // Orthographic mode: Top (+Y), Right (+X), Front (+Z), Home (0), orbiting, and clean Front Ortho screenshot
     await page.getByTestId('projection-ortho').click();
     expect(
       await page.evaluate(() => window.__knifelineAssemblyTest!.getProjectionMode()),
@@ -1782,6 +1898,13 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await page.evaluate(() => {
       (document.activeElement as HTMLElement | null)?.blur?.();
     });
+    await page.keyboard.press('0');
+    assertAssemblyHomeDir(
+      await page.evaluate(() =>
+        window.__knifelineAssemblyTest!.getCameraDirection(),
+      ),
+    );
+
     await page.keyboard.press('3');
     assertAxis(
       await page.evaluate(() =>
@@ -1947,7 +2070,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
 
     // 4. Oblique isometric view (Perspective + Grid Snap): Ctrl+Drag updates all 3 axes parallel to screen
     await page.getByTestId('projection-persp').click();
-    await page.getByRole('button', { name: 'Reset View (Home)' }).click();
+    await page.getByTestId('camera-view-home').click();
     const isoBefore = await getPos(targetId);
     const isoCamDir = await page.evaluate(() =>
       window.__knifelineAssemblyTest!.getCameraDirection(),

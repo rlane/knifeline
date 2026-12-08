@@ -15,7 +15,7 @@
 - **3D Assembly Workspace**
   - Command-first manipulation with **`Move (G)`** (`XZ` drag, `Shift`-drag vertical `Y`, `Ctrl`-drag camera screen plane) and **`Rotate (R)`**, plus grid and angle snap.
   - Two-click **`Parallel (P)`**, **`Mate (M)`** (face-to-face and zero-rotation edge-to-edge), and **`Flush (F)`** alignment, plus zero-rotation **`Auto-Mate`** snapping in Move mode.
-  - Exact 3D **`Measure (D)`** face-to-face distance and angle readout, display-only **`Explode (X)`** view for picking hidden faces/edges, **`Persp | Ortho`** toggle with `Top (1)` / `Front (2)` / `Right (3)` views, and an always-on **red crosshatched interference overlay** highlighting physical overlaps.
+  - Exact 3D **`Measure (D)`** face-to-face distance and angle readout, display-only **`Explode (X)`** view for picking hidden faces/edges, **`Persp | Ortho`** toggle with `Home (0)` / `Top (1)` / `Front (2)` / `Right (3)` views, and an always-on **red crosshatched interference overlay** highlighting physical overlaps.
 
 - **Stock-Grouped 1D Cut List & Shop PDF Export**
   - Groups pieces from the same `stock` sequence into indivisible Stock Units that preserve shared angled cuts, packing onto standard 8' boards (stepping up to 10'–16' only when needed) with kerf-aware accounting.

@@ -477,7 +477,7 @@ export function CutEditorView() {
     );
   }, [evaluation, activeCursorLine, cutPreviewExploded, effectiveSelectedId]);
 
-  // Camera view shortcuts (Home, 1=Top, 2=Front, 3=Right) outside text inputs / CodeMirror / modals
+  // Camera view shortcuts (0=Home, 1=Top, 2=Front, 3=Right) outside text inputs / CodeMirror / modals
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (
@@ -493,7 +493,7 @@ export function CutEditorView() {
       }
 
       switch (event.key) {
-        case 'Home':
+        case '0':
           event.preventDefault();
           sceneRef.current?.resetView();
           break;
@@ -708,6 +708,15 @@ export function CutEditorView() {
           >
             <button
               type="button"
+              data-testid="camera-view-home"
+              onClick={() => sceneRef.current?.resetView()}
+              title="Home view (0)"
+              className="cursor-pointer rounded px-2 py-1 text-xs font-medium text-[#E6E8EC] transition-colors hover:bg-[#262B34] hover:text-[#F8DFC2] active:bg-[#E08E45] active:text-[#181B20]"
+            >
+              Home
+            </button>
+            <button
+              type="button"
               data-testid="camera-view-top"
               onClick={() => sceneRef.current?.setCameraPreset('top')}
               title="Top view (1)"
@@ -734,38 +743,6 @@ export function CutEditorView() {
               Right
             </button>
           </div>
-
-          <button
-            type="button"
-            onClick={() => sceneRef.current?.resetView()}
-            title="Reset View (Home)"
-            aria-label="Reset View"
-            className="pointer-events-auto flex cursor-pointer items-center gap-1.5 rounded-md border border-[#2E3440] bg-[#20242B]/90 px-2.5 py-1.5 text-xs font-medium text-[#E6E8EC] shadow-md backdrop-blur-sm transition-colors hover:border-[#454E5E] hover:bg-[#262B34]"
-          >
-            <svg
-              aria-hidden="true"
-              viewBox="0 0 20 20"
-              className="h-3.5 w-3.5 text-[#9AA2B1]"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.6"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                d="M10 2.5L16.5 6.25V13.75L10 17.5L3.5 13.75V6.25L10 2.5Z"
-              />
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                d="M10 10L16.5 6.25M10 10L3.5 6.25M10 10V17.5"
-              />
-            </svg>
-            <span>Reset View</span>
-            <kbd className="hidden rounded bg-[#181B20] px-1 py-0.5 font-mono text-[10px] text-[#7B8494] sm:inline">
-              Home
-            </kbd>
-          </button>
 
           <div
             role="group"

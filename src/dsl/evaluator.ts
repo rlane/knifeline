@@ -15,6 +15,7 @@ import type {
   CutPlaneMeta,
   Diagnostic,
   EvaluationResult,
+  Face,
   Vec3,
 } from '../types.ts';
 import {
@@ -29,9 +30,13 @@ import {
   splitPartByPlane,
   vec3,
   vecAdd,
+  vecCross,
   vecDot,
   vecNeg,
+  vecNormalize,
   vecScale,
+  vecSub,
+  type BoundingBox3,
 } from '../geometry/halfSpace.ts';
 import { formatAngle, formatInches } from './units.ts';
 import { isDiscardedName, parseCutScript, type OutputBinding } from './parser.ts';
@@ -130,6 +135,102 @@ function projectPointToPlane(point: Vec3, normal: Vec3, distance: number): Vec3 
   return vecAdd(point, vecScale(normal, -signed));
 }
 
+/**
+ * Right-handed orthonormal basis (u -> local width, v -> local height, n -> plane normal)
+ * shared by the Cut DSL evaluator and CutPreviewScene so cut-plane quads align identically.
+ */
+export function computeCutPlaneBasis(normal: Vec3): {
+  u: Vec3;
+  v: Vec3;
+  n: Vec3;
+} {
+  const n = vecNormalize(normal);
+  const refUp = Math.abs(n.y) < 0.99 ? vec3(0, 1, 0) : vec3(1, 0, 0);
+  const u = vecNormalize(vecCross(refUp, n));
+  const v = vecNormalize(vecCross(n, u));
+  return { u, v, n };
+}
+
+function findCutFace(part: ConvexPart, lineNumber: number): Face | undefined {
+  return part.faces.find(
+    (f) => f.origin === 'cut' && f.cutMeta?.lineNumber === lineNumber,
+  );
+}
+
+function computeCutPlaneGeometry(
+  normal: Vec3,
+  fallbackDistance: number,
+  fallbackBbox: BoundingBox3,
+  faceA?: Face,
+  faceB?: Face,
+): { center: Vec3; distance: number; size: { width: number; height: number } } {
+  const { u, v, n } = computeCutPlaneBasis(normal);
+
+  let center: Vec3;
+  if (faceA && faceB) {
+    center = vecScale(vecAdd(faceA.centroid, faceB.centroid), 0.5);
+  } else if (faceA) {
+    center = faceA.centroid;
+  } else if (faceB) {
+    center = faceB.centroid;
+  } else {
+    center = projectPointToPlane(fallbackBbox.center, n, fallbackDistance);
+  }
+
+  const distance = vecDot(n, center);
+
+  const faces: Face[] = [];
+  if (faceA) faces.push(faceA);
+  if (faceB) faces.push(faceB);
+
+  if (faces.length === 0) {
+    return {
+      center,
+      distance,
+      size: { width: fallbackBbox.size.z + 2, height: fallbackBbox.size.y + 2 },
+    };
+  }
+
+  let maxAbsU = 0;
+  let maxAbsV = 0;
+  for (const face of faces) {
+    for (const vert of face.vertices) {
+      const rel = vecSub(vert, center);
+      const du = Math.abs(vecDot(rel, u));
+      const dv = Math.abs(vecDot(rel, v));
+      if (du > maxAbsU) maxAbsU = du;
+      if (dv > maxAbsV) maxAbsV = dv;
+    }
+  }
+
+  return {
+    center,
+    distance,
+    size: {
+      width: 2 * maxAbsU + 2,
+      height: 2 * maxAbsV + 2,
+    },
+  };
+}
+
+function averageLeafOffsets(
+  keys: readonly string[],
+  leafOffsets: Map<string, Vec3>,
+): Vec3 {
+  if (keys.length === 0) return vec3(0, 0, 0);
+  let sx = 0;
+  let sy = 0;
+  let sz = 0;
+  for (const k of keys) {
+    const o = leafOffsets.get(k) ?? vec3(0, 0, 0);
+    sx += o.x;
+    sy += o.y;
+    sz += o.z;
+  }
+  const inv = 1 / keys.length;
+  return vec3(sx * inv, sy * inv, sz * inv);
+}
+
 function collectLeafKeys(node: TreeNode, out: string[]): void {
   if (node.kind === 'leaf') {
     out.push(node.pieceKey);
@@ -165,6 +266,7 @@ function resolveTreeExplosion(
   node: TreeNode,
   gap: number,
   leafOffsets: Map<string, Vec3>,
+  pieces: Map<string, WorkingPiece>,
 ): void {
   if (node.kind === 'leaf') {
     if (!leafOffsets.has(node.pieceKey)) {
@@ -173,8 +275,8 @@ function resolveTreeExplosion(
     return;
   }
 
-  resolveTreeExplosion(node.left, gap, leafOffsets);
-  resolveTreeExplosion(node.right, gap, leafOffsets);
+  resolveTreeExplosion(node.left, gap, leafOffsets, pieces);
+  resolveTreeExplosion(node.right, gap, leafOffsets, pieces);
 
   const leftKeys: string[] = [];
   const rightKeys: string[] = [];
@@ -202,11 +304,43 @@ function resolveTreeExplosion(
     shiftSubtree(node.right, vecScale(node.normal, 0.5 * needed), leafOffsets);
   }
 
-  // Place this split's cut plane midway between the left & right subtrees along `normal`
-  const leftMaxAfter = leftMax - 0.5 * needed;
-  const rightMinAfter = rightMin + 0.5 * needed;
-  const midAlongN = 0.5 * (leftMaxAfter + rightMinAfter);
-  node.cutPlane.explodeOffset = vecScale(node.normal, midAlongN);
+  // Place this split's cut plane at the exact full-3D midpoint between the exploded
+  // leaves on each side that own this cut's faces (preserving perpendicular shifts
+  // from chained mixed-angle cuts).
+  const lineNumber = node.cutPlane.lineNumber;
+  let leftRefKeys = leftKeys.filter((k) => {
+    const wp = pieces.get(k);
+    return wp !== undefined && findCutFace(wp.part, lineNumber) !== undefined;
+  });
+  let rightRefKeys = rightKeys.filter((k) => {
+    const wp = pieces.get(k);
+    return wp !== undefined && findCutFace(wp.part, lineNumber) !== undefined;
+  });
+
+  if (leftRefKeys.length === 0) {
+    const leftMaxAfter = leftMax - 0.5 * needed;
+    leftRefKeys = leftKeys.filter(
+      (k) =>
+        Math.abs(
+          vecDot(leafOffsets.get(k) ?? vec3(0, 0, 0), node.normal) - leftMaxAfter,
+        ) <= 1e-5,
+    );
+    if (leftRefKeys.length === 0) leftRefKeys = leftKeys;
+  }
+  if (rightRefKeys.length === 0) {
+    const rightMinAfter = rightMin + 0.5 * needed;
+    rightRefKeys = rightKeys.filter(
+      (k) =>
+        Math.abs(
+          vecDot(leafOffsets.get(k) ?? vec3(0, 0, 0), node.normal) - rightMinAfter,
+        ) <= 1e-5,
+    );
+    if (rightRefKeys.length === 0) rightRefKeys = rightKeys;
+  }
+
+  const avgLeft = averageLeafOffsets(leftRefKeys, leafOffsets);
+  const avgRight = averageLeafOffsets(rightRefKeys, leafOffsets);
+  node.cutPlane.explodeOffset = vecScale(vecAdd(avgLeft, avgRight), 0.5);
 }
 
 /**
@@ -275,8 +409,22 @@ export function evaluateCutScript(
     const oldLeaf = leafNodes.get(parentKey);
     if (!oldLeaf) return;
 
-    const leftLeaf: LeafNode = { kind: 'leaf', pieceKey: leftKey, extraPlanes: [...oldLeaf.extraPlanes] };
-    const rightLeaf: LeafNode = { kind: 'leaf', pieceKey: rightKey, extraPlanes: [] };
+    const leftPiece = pieces.get(leftKey);
+    const rightPiece = pieces.get(rightKey);
+    const leftExtraPlanes: CutPlaneMeta[] = [];
+    const rightExtraPlanes: CutPlaneMeta[] = [];
+    for (const p of oldLeaf.extraPlanes) {
+      const onLeft = leftPiece ? findCutFace(leftPiece.part, p.lineNumber) !== undefined : false;
+      const onRight = rightPiece ? findCutFace(rightPiece.part, p.lineNumber) !== undefined : false;
+      if (onRight && !onLeft) {
+        rightExtraPlanes.push(p);
+      } else {
+        leftExtraPlanes.push(p);
+      }
+    }
+
+    const leftLeaf: LeafNode = { kind: 'leaf', pieceKey: leftKey, extraPlanes: leftExtraPlanes };
+    const rightLeaf: LeafNode = { kind: 'leaf', pieceKey: rightKey, extraPlanes: rightExtraPlanes };
     leafNodes.delete(parentKey);
     leafNodes.set(leftKey, leftLeaf);
     leafNodes.set(rightKey, rightLeaf);
@@ -451,36 +599,42 @@ export function evaluateCutScript(
           continue;
         }
 
-        const cutFace =
+        // Compute optional discarded sliver for Cut Editor preview before building cutPlane
+        const wasteRes =
           keepRes.status === 'clipped'
-            ? keepRes.part.faces.find(
-                (f) => f.origin === 'cut' && f.cutMeta?.lineNumber === stmt.lineNumber,
-              )
+            ? clipPartByHalfSpace(active.part, vecNeg(keepOutNormal), -(dKeep + kerf), wasteCutMeta)
+            : { status: 'empty' as const, part: null };
+
+        const cutFaceKeep =
+          keepRes.status === 'clipped'
+            ? findCutFace(keepRes.part, stmt.lineNumber)
             : undefined;
-        const planeCenter = cutFace
-          ? cutFace.centroid
-          : projectPointToPlane(bbox.center, keepOutNormal, dKeep);
+        const cutFaceWaste =
+          wasteRes.part && wasteRes.status === 'clipped'
+            ? findCutFace(wasteRes.part, stmt.lineNumber)
+            : undefined;
+        const planeGeom = computeCutPlaneGeometry(
+          keepOutNormal,
+          dKeep,
+          bbox,
+          cutFaceKeep,
+          cutFaceWaste,
+        );
         const cutPlane: CutPlaneMeta = {
           lineNumber: stmt.lineNumber,
           stockIndex: active.stockIndex,
           kind: 'trim',
           normal: keepOutNormal,
-          distance: dKeep,
-          center: planeCenter,
+          distance: planeGeom.distance,
+          center: planeGeom.center,
           explodeOffset: vec3(0, 0, 0),
-          size: { width: bbox.size.z + 2, height: bbox.size.y + 2 },
+          size: planeGeom.size,
           measuredDistance: stmt.distance,
           miterDeg: stmt.miterDeg,
           bevelDeg: stmt.bevelDeg,
           label: formatCutLabel(stmt.distance, stmt.miterDeg, stmt.bevelDeg, active.rollDeg),
         };
         cutPlanes.push(cutPlane);
-
-        // Compute optional discarded sliver for Cut Editor preview
-        const wasteRes =
-          keepRes.status === 'clipped'
-            ? clipPartByHalfSpace(active.part, vecNeg(keepOutNormal), -(dKeep + kerf), wasteCutMeta)
-            : { status: 'empty' as const, part: null };
 
         if (keepRes.status === 'unchanged') {
           if (stmt.distance < 0) {
@@ -590,16 +744,24 @@ export function evaluateCutScript(
           continue;
         }
 
-        const planeCenter = projectPointToPlane(bbox.center, nCut, dCut);
+        const cutFaceA = findCutFace(split.partA, stmt.lineNumber);
+        const cutFaceB = findCutFace(split.partB, stmt.lineNumber);
+        const planeGeom = computeCutPlaneGeometry(
+          nCut,
+          dCut + 0.5 * kerf,
+          bbox,
+          cutFaceA,
+          cutFaceB,
+        );
         const cutPlane: CutPlaneMeta = {
           lineNumber: stmt.lineNumber,
           stockIndex: active.stockIndex,
           kind: 'crosscut',
           normal: nCut,
-          distance: dCut,
-          center: planeCenter,
+          distance: planeGeom.distance,
+          center: planeGeom.center,
           explodeOffset: vec3(0, 0, 0),
-          size: { width: bbox.size.z + 2, height: bbox.size.y + 2 },
+          size: planeGeom.size,
           measuredDistance: stmt.distance,
           miterDeg: stmt.miterDeg,
           bevelDeg: stmt.bevelDeg,
@@ -708,23 +870,24 @@ export function evaluateCutScript(
           continue;
         }
 
-        const planeCenter = projectPointToPlane(bbox.center, nRip, dRip);
-        const ripPlaneSize =
-          Math.abs(nRip.y) >= 0.99
-            ? { width: bbox.size.z + 2, height: bbox.size.x + 2 }
-            : {
-                width: bbox.size.x + 2,
-                height: (ripAxis === 'y' ? bbox.size.z : bbox.size.y) + 2,
-              };
+        const cutFaceA = findCutFace(split.partA, stmt.lineNumber);
+        const cutFaceB = findCutFace(split.partB, stmt.lineNumber);
+        const planeGeom = computeCutPlaneGeometry(
+          nRip,
+          dRip + 0.5 * kerf,
+          bbox,
+          cutFaceA,
+          cutFaceB,
+        );
         const cutPlane: CutPlaneMeta = {
           lineNumber: stmt.lineNumber,
           stockIndex: active.stockIndex,
           kind: 'rip',
           normal: nRip,
-          distance: dRip,
-          center: planeCenter,
+          distance: planeGeom.distance,
+          center: planeGeom.center,
           explodeOffset: vec3(0, 0, 0),
-          size: ripPlaneSize,
+          size: planeGeom.size,
           measuredDistance: stmt.width,
           miterDeg: 0,
           bevelDeg: stmt.bevelDeg,
@@ -770,7 +933,7 @@ export function evaluateCutScript(
   // Resolve collision-free cumulative explode offsets for every stock board tree
   const leafOffsets = new Map<string, Vec3>();
   for (const root of stockTrees) {
-    resolveTreeExplosion(root, explodeGap, leafOffsets);
+    resolveTreeExplosion(root, explodeGap, leafOffsets, pieces);
   }
 
   // Emit centered ConvexParts (kept map + full preview list)

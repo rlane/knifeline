@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseCutScript } from './parser.ts';
 import {
+  computeCutPlaneBasis,
   computeStockLayoutOffsets,
   evaluateCutScript,
   SAWHORSE_DSL,
@@ -9,8 +10,11 @@ import type { ConvexPart, Vec3 } from '../types.ts';
 import {
   computeBoundingBox,
   computePartVolume,
+  vecAdd,
   vecDistSq,
   vecDot,
+  vecLength,
+  vecScale,
   vecSub,
 } from '../geometry/halfSpace.ts';
 
@@ -356,12 +360,13 @@ describe('Negative trim distances (corner chamfers & partial end bevels)', () =>
     expect(miterCutFace!.normal.x).toBeCloseTo(-Math.SQRT1_2, 6);
     expect(miterCutFace!.normal.z).toBeCloseTo(Math.SQRT1_2, 6);
 
-    // Cursor-synced cutPlane sits cleanly on the actual cut intersection (0.5, 0.75, 3.0)
+    // Cursor-synced cutPlane sits cleanly midway between kept & waste chamfer faces (kerf centerline)
     expect(res.cutPlanes).toHaveLength(1);
     const cp = res.cutPlanes[0];
-    expect(cp.center.x).toBeCloseTo(0.5, 5);
+    const halfKerfDiag = 0.5 * 0.125 * Math.SQRT1_2;
+    expect(cp.center.x).toBeCloseTo(0.5 - halfKerfDiag, 5);
     expect(cp.center.y).toBeCloseTo(0.75, 5);
-    expect(cp.center.z).toBeCloseTo(3.0, 5);
+    expect(cp.center.z).toBeCloseTo(3.0 + halfKerfDiag, 5);
     expect(vecDot(cp.normal, cp.center)).toBeCloseTo(cp.distance, 6);
   });
 
@@ -418,12 +423,13 @@ describe('Negative trim distances (corner chamfers & partial end bevels)', () =>
       ),
     ).toBe(true);
 
-    // Cut plane centered on right-end chamfer intersection (23.5, 0.75, 0.5)
+    // Cut plane centered on right-end chamfer kerf centerline midway between kept & waste faces
     expect(res.cutPlanes).toHaveLength(1);
     const cp = res.cutPlanes[0];
-    expect(cp.center.x).toBeCloseTo(23.5, 5);
+    const halfKerfDiag = 0.5 * 0.125 * Math.SQRT1_2;
+    expect(cp.center.x).toBeCloseTo(23.5 + halfKerfDiag, 5);
     expect(cp.center.y).toBeCloseTo(0.75, 5);
-    expect(cp.center.z).toBeCloseTo(0.5, 5);
+    expect(cp.center.z).toBeCloseTo(0.5 - halfKerfDiag, 5);
     expect(vecDot(cp.normal, cp.center)).toBeCloseTo(cp.distance, 6);
   });
 
@@ -927,5 +933,134 @@ describe('roll [<deg>] command (90° saw-plane rotation)', () => {
       (f) => f.origin === 'cut' && f.cutMeta?.kind === 'crosscut',
     )!;
     expect(crosscutFace.cutMeta?.rollDeg).toBe(270);
+  });
+});
+
+describe('Angled cut-plane centering, sizing, and 3D explosion', () => {
+  function assertCutPlaneCenteredBetweenParts(
+    lineNumber: number,
+    partA: ConvexPart,
+    partB: ConvexPart,
+    res: ReturnType<typeof evaluateCutScript>,
+  ): void {
+    const cp = res.cutPlanes.find((p) => p.lineNumber === lineNumber);
+    expect(cp, `Expected cutPlane on line ${lineNumber}`).toBeDefined();
+    if (!cp) return;
+
+    const faceA = partA.faces.find(
+      (f) => f.origin === 'cut' && f.cutMeta?.lineNumber === lineNumber,
+    );
+    const faceB = partB.faces.find(
+      (f) => f.origin === 'cut' && f.cutMeta?.lineNumber === lineNumber,
+    );
+    expect(faceA, `Expected cutFace on partA for line ${lineNumber}`).toBeDefined();
+    expect(faceB, `Expected cutFace on partB for line ${lineNumber}`).toBeDefined();
+    if (!faceA || !faceB) return;
+
+    // Convert part-local centroids back to unexploded stock space and exploded stock space
+    const stockCentroidA = vecAdd(faceA.centroid, partA.previewTransform.stockCenter);
+    const stockCentroidB = vecAdd(faceB.centroid, partB.previewTransform.stockCenter);
+    const stockMid = vecScale(vecAdd(stockCentroidA, stockCentroidB), 0.5);
+
+    // 1. Unexploded cutPlane.center sits at exact midpoint (< 1e-4") and 0 normal offset to kerf centerline
+    expect(vecLength(vecSub(cp.center, stockMid))).toBeLessThan(1e-4);
+    const kerfCenterDist = 0.5 * (vecDot(cp.normal, stockCentroidA) + vecDot(cp.normal, stockCentroidB));
+    expect(vecDot(cp.normal, cp.center) - kerfCenterDist).toBeCloseTo(0, 8);
+    expect(cp.distance).toBeCloseTo(kerfCenterDist, 8);
+
+    // 2. Exploded cutPlane.center + explodeOffset sits at exact midpoint of exploded cut faces
+    const explodedCentroidA = vecAdd(stockCentroidA, partA.previewTransform.explodeOffset);
+    const explodedCentroidB = vecAdd(stockCentroidB, partB.previewTransform.explodeOffset);
+    const explodedMid = vecScale(vecAdd(explodedCentroidA, explodedCentroidB), 0.5);
+    const explodedPlaneCenter = vecAdd(cp.center, cp.explodeOffset);
+
+    expect(vecLength(vecSub(explodedPlaneCenter, explodedMid))).toBeLessThan(1e-4);
+    const explodedKerfCenterDist =
+      0.5 * (vecDot(cp.normal, explodedCentroidA) + vecDot(cp.normal, explodedCentroidB));
+    expect(vecDot(cp.normal, explodedPlaneCenter) - explodedKerfCenterDist).toBeCloseTo(0, 8);
+
+    // 3. cutPlane.size spans all projected cut-face vertices along (u, v) + 2" margin
+    const { u, v } = computeCutPlaneBasis(cp.normal);
+    let maxAbsU = 0;
+    let maxAbsV = 0;
+    for (const [part, face] of [
+      [partA, faceA],
+      [partB, faceB],
+    ] as const) {
+      for (const vert of face.vertices) {
+        const stockVert = vecAdd(vert, part.previewTransform.stockCenter);
+        const rel = vecSub(stockVert, cp.center);
+        maxAbsU = Math.max(maxAbsU, Math.abs(vecDot(rel, u)));
+        maxAbsV = Math.max(maxAbsV, Math.abs(vecDot(rel, v)));
+      }
+    }
+    expect(cp.size.width).toBeCloseTo(2 * maxAbsU + 2, 5);
+    expect(cp.size.height).toBeCloseTo(2 * maxAbsV + 2, 5);
+  }
+
+  it('centers and sizes crosscut 12" miter 60 accurately in Assembled and Exploded modes', () => {
+    const script = [
+      `stock 2x4 8'`,
+      `crosscut 12" miter 60 -> a, b`,
+    ].join('\n');
+    const res = evaluateCutScript(script, { kerf: 0.125, explodeGap: 2.0 });
+    expect(res.diagnostics).toEqual([]);
+    assertCutPlaneCenteredBetweenParts(2, res.parts.get('a')!, res.parts.get('b')!, res);
+    // 3.5" / cos(60°) = 7.0" diagonal face span + 2" margin = 9.0"
+    expect(res.cutPlanes[0].size.width).toBeGreaterThanOrEqual(8.99);
+  });
+
+  it('centers and sizes crosscut 12" bevel 45 accurately in Assembled and Exploded modes', () => {
+    const script = [
+      `stock 2x4 8'`,
+      `crosscut 12" bevel 45 -> a, b`,
+    ].join('\n');
+    const res = evaluateCutScript(script, { kerf: 0.125, explodeGap: 2.0 });
+    expect(res.diagnostics).toEqual([]);
+    assertCutPlaneCenteredBetweenParts(2, res.parts.get('a')!, res.parts.get('b')!, res);
+    // 1.5" / cos(45°) ≈ 2.1213" beveled height + 2" margin ≈ 4.1213"
+    expect(res.cutPlanes[0].size.height).toBeGreaterThanOrEqual(4.11);
+  });
+
+  it('centers and sizes compound crosscut 12" miter 45 bevel 30 accurately in Assembled and Exploded modes', () => {
+    const script = [
+      `stock 2x4 8'`,
+      `crosscut 12" miter 45 bevel 30 -> a, b`,
+    ].join('\n');
+    const res = evaluateCutScript(script, { kerf: 0.125, explodeGap: 2.0 });
+    expect(res.diagnostics).toEqual([]);
+    assertCutPlaneCenteredBetweenParts(2, res.parts.get('a')!, res.parts.get('b')!, res);
+  });
+
+  it('centers and sizes rip 1.5" bevel 45 accurately in Assembled and Exploded modes', () => {
+    const script = [
+      `stock 2x4 8'`,
+      `rip 1.5" bevel 45 -> a, b`,
+    ].join('\n');
+    const res = evaluateCutScript(script, { kerf: 0.125, explodeGap: 2.0 });
+    expect(res.diagnostics).toEqual([]);
+    assertCutPlaneCenteredBetweenParts(2, res.parts.get('a')!, res.parts.get('b')!, res);
+    expect(res.cutPlanes[0].size.width).toBeCloseTo(98, 4);
+    expect(res.cutPlanes[0].size.height).toBeGreaterThanOrEqual(4.11);
+  });
+
+  it('preserves full 3D cut-plane explodeOffset across chained mixed-angle splits (miter -45 then miter 45)', () => {
+    const script = [
+      `stock 2x4 8'`,
+      `crosscut 12" miter -45 -> a, @`,
+      `crosscut 12" miter 45 -> b, _`,
+    ].join('\n');
+    const res = evaluateCutScript(script, { kerf: 0.125, explodeGap: 2.0 });
+    expect(res.diagnostics).toEqual([]);
+
+    const partA = res.parts.get('a')!;
+    const partB = res.parts.get('b')!;
+    const partDiscard = res.previewParts.find((p) => p.discarded)!;
+    expect(partDiscard).toBeDefined();
+
+    // Line 2 split sits between `a` and `b` even though `b` was shifted along miter +45°'s perpendicular normal
+    assertCutPlaneCenteredBetweenParts(2, partA, partB, res);
+    // Line 3 split sits between `b` and `_` even though both were shifted along miter -45°'s normal
+    assertCutPlaneCenteredBetweenParts(3, partB, partDiscard, res);
   });
 });

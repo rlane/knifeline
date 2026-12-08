@@ -9,7 +9,10 @@
 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { computeStockLayoutOffsets } from '../dsl/evaluator';
+import {
+  computeCutPlaneBasis,
+  computeStockLayoutOffsets,
+} from '../dsl/evaluator';
 import { buildPartGeometry } from '../geometry/meshBuilder';
 import type {
   CameraViewPreset,
@@ -773,21 +776,17 @@ export class CutPreviewScene {
   }
 
   private addCutPlaneVisual(cutPlane: CutPlaneMeta, exploded: boolean): void {
-    const n = new THREE.Vector3(
-      cutPlane.normal.x,
-      cutPlane.normal.y,
-      cutPlane.normal.z,
-    );
-    if (n.lengthSq() < 1e-8) return;
-    n.normalize();
+    const lenSq =
+      cutPlane.normal.x * cutPlane.normal.x +
+      cutPlane.normal.y * cutPlane.normal.y +
+      cutPlane.normal.z * cutPlane.normal.z;
+    if (lenSq < 1e-8) return;
 
-    // Right-handed orthonormal plane basis (uAxis -> local X/width, vAxis -> local Y/height, n -> local Z)
-    const refUp =
-      Math.abs(n.y) < 0.99
-        ? new THREE.Vector3(0, 1, 0)
-        : new THREE.Vector3(1, 0, 0);
-    const uAxis = new THREE.Vector3().crossVectors(refUp, n).normalize();
-    const vAxis = new THREE.Vector3().crossVectors(n, uAxis).normalize();
+    // Shared right-handed orthonormal plane basis (u -> local width, v -> local height, n -> local Z)
+    const planeBasis = computeCutPlaneBasis(cutPlane.normal);
+    const uAxis = new THREE.Vector3(planeBasis.u.x, planeBasis.u.y, planeBasis.u.z);
+    const vAxis = new THREE.Vector3(planeBasis.v.x, planeBasis.v.y, planeBasis.v.z);
+    const n = new THREE.Vector3(planeBasis.n.x, planeBasis.n.y, planeBasis.n.z);
 
     const basis = new THREE.Matrix4().makeBasis(uAxis, vAxis, n);
 

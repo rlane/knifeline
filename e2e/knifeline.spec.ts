@@ -1703,7 +1703,54 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     );
     expect(cutAfterOrbit.y).toBeLessThan(0.95);
 
-    // --- 2. Assembly View: Perspective + Orthographic Home | Top | Front | Right buttons, 0/1/2/3 shortcuts, input guards & orbiting ---
+    // Verify subtle orbit pivot sphere exists, is visible, has small positive radius, and tracks controls.target across pan & Home (0)
+    const cutPivotBeforePan = await page.evaluate(() => ({
+      pivot: window.__knifelineCutPreviewTest!.getOrbitPivotInfo(),
+      target: window.__knifelineCutPreviewTest!.getCameraState().target,
+    }));
+    expect(cutPivotBeforePan.pivot.visible).toBe(true);
+    expect(cutPivotBeforePan.pivot.radius).toBeGreaterThanOrEqual(0.08);
+    expect(cutPivotBeforePan.pivot.radius).toBeLessThanOrEqual(3.0);
+    expect(cutPivotBeforePan.pivot.position.x).toBeCloseTo(cutPivotBeforePan.target.x, 4);
+    expect(cutPivotBeforePan.pivot.position.y).toBeCloseTo(cutPivotBeforePan.target.y, 4);
+    expect(cutPivotBeforePan.pivot.position.z).toBeCloseTo(cutPivotBeforePan.target.z, 4);
+
+    // Pan Cut Editor camera via Right-drag and verify orbit pivot sphere tracks the updated controls.target
+    await page.mouse.move(cutCx, cutCy);
+    await page.mouse.down({ button: 'right' });
+    await page.mouse.move(cutCx + 95, cutCy + 65, { steps: 6 });
+    await page.mouse.up({ button: 'right' });
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    const cutPivotAfterPan = await page.evaluate(() => ({
+      pivot: window.__knifelineCutPreviewTest!.getOrbitPivotInfo(),
+      target: window.__knifelineCutPreviewTest!.getCameraState().target,
+    }));
+    const cutPanShift = Math.hypot(
+      cutPivotAfterPan.target.x - cutPivotBeforePan.target.x,
+      cutPivotAfterPan.target.y - cutPivotBeforePan.target.y,
+      cutPivotAfterPan.target.z - cutPivotBeforePan.target.z,
+    );
+    expect(cutPanShift).toBeGreaterThan(1);
+    expect(cutPivotAfterPan.pivot.position.x).toBeCloseTo(cutPivotAfterPan.target.x, 4);
+    expect(cutPivotAfterPan.pivot.position.y).toBeCloseTo(cutPivotAfterPan.target.y, 4);
+    expect(cutPivotAfterPan.pivot.position.z).toBeCloseTo(cutPivotAfterPan.target.z, 4);
+
+    await page.keyboard.press('0');
+    const cutPivotAfterReset = await page.evaluate(() => ({
+      pivot: window.__knifelineCutPreviewTest!.getOrbitPivotInfo(),
+      target: window.__knifelineCutPreviewTest!.getCameraState().target,
+    }));
+    expect(cutPivotAfterReset.pivot.position.x).toBeCloseTo(cutPivotAfterReset.target.x, 4);
+    expect(cutPivotAfterReset.pivot.position.y).toBeCloseTo(cutPivotAfterReset.target.y, 4);
+    expect(cutPivotAfterReset.pivot.position.z).toBeCloseTo(cutPivotAfterReset.target.z, 4);
+    expect(cutPivotAfterReset.pivot.position.x).toBeCloseTo(cutPivotBeforePan.target.x, 2);
+
+    // --- 2. Assembly View: Perspective + Orthographic Home | Top | Front | Right buttons, 0/1/2/3 shortcuts, input guards, orbit pivot & orbiting ---
     await page.getByRole('button', { name: 'Assembly', exact: true }).click();
     await expect(page.getByTestId('assembly-viewport')).toBeVisible();
     await page.waitForFunction(() => Boolean(window.__knifelineAssemblyTest));
@@ -1719,6 +1766,67 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await expect(assmFrontBtn).toHaveAttribute('title', 'Front view (2)');
     await expect(assmRightBtn).toHaveAttribute('title', 'Right view (3)');
     await assertHomeImmediatelyBeforeTop();
+
+    // Verify subtle translucent orbit pivot sphere in Assembly Perspective Home view + capture crisp 1280x800 screenshot
+    const assmPivotInitial = await page.evaluate(() => ({
+      pivot: window.__knifelineAssemblyTest!.getOrbitPivotInfo(),
+      target: window.__knifelineAssemblyTest!.getCameraTarget(),
+    }));
+    expect(assmPivotInitial.pivot.visible).toBe(true);
+    expect(assmPivotInitial.pivot.radius).toBeGreaterThanOrEqual(0.08);
+    expect(assmPivotInitial.pivot.radius).toBeLessThanOrEqual(3.0);
+    expect(assmPivotInitial.pivot.position.x).toBeCloseTo(assmPivotInitial.target.x, 4);
+    expect(assmPivotInitial.pivot.position.y).toBeCloseTo(assmPivotInitial.target.y, 4);
+    expect(assmPivotInitial.pivot.position.z).toBeCloseTo(assmPivotInitial.target.z, 4);
+
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    await maybeCaptureScreenshot(page, 'assembly-home0-pivot.png');
+
+    // Middle-drag pan Assembly camera and verify orbit pivot sphere tracks controls.target, then press 0 to restore
+    const assmInitBox = await assemblyCanvas.boundingBox();
+    expect(assmInitBox).not.toBeNull();
+    const panStartX = assmInitBox!.x + assmInitBox!.width * 0.5;
+    const panStartY = assmInitBox!.y + assmInitBox!.height * 0.5;
+    await page.mouse.move(panStartX, panStartY);
+    await page.mouse.down({ button: 'middle' });
+    await page.mouse.move(panStartX + 90, panStartY - 60, { steps: 6 });
+    await page.mouse.up({ button: 'middle' });
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    const assmPivotAfterPan = await page.evaluate(() => ({
+      pivot: window.__knifelineAssemblyTest!.getOrbitPivotInfo(),
+      target: window.__knifelineAssemblyTest!.getCameraTarget(),
+    }));
+    const assmPanShift = Math.hypot(
+      assmPivotAfterPan.target.x - assmPivotInitial.target.x,
+      assmPivotAfterPan.target.y - assmPivotInitial.target.y,
+      assmPivotAfterPan.target.z - assmPivotInitial.target.z,
+    );
+    expect(assmPanShift).toBeGreaterThan(1);
+    expect(assmPivotAfterPan.pivot.position.x).toBeCloseTo(assmPivotAfterPan.target.x, 4);
+    expect(assmPivotAfterPan.pivot.position.y).toBeCloseTo(assmPivotAfterPan.target.y, 4);
+    expect(assmPivotAfterPan.pivot.position.z).toBeCloseTo(assmPivotAfterPan.target.z, 4);
+
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('0');
+    const assmPivotAfterReset = await page.evaluate(() => ({
+      pivot: window.__knifelineAssemblyTest!.getOrbitPivotInfo(),
+      target: window.__knifelineAssemblyTest!.getCameraTarget(),
+    }));
+    expect(assmPivotAfterReset.pivot.position.x).toBeCloseTo(assmPivotInitial.target.x, 2);
+    expect(assmPivotAfterReset.pivot.position.y).toBeCloseTo(assmPivotInitial.target.y, 2);
+    expect(assmPivotAfterReset.pivot.position.z).toBeCloseTo(assmPivotInitial.target.z, 2);
 
     // Perspective mode: buttons Top (+Y), Front (+Z), Right (+X), Home (3/4 view)
     expect(
@@ -1866,11 +1974,21 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
       (document.activeElement as HTMLElement | null)?.blur?.();
     });
 
-    // Orthographic mode: Top (+Y), Right (+X), Front (+Z), Home (0), orbiting, and clean Front Ortho screenshot
+    // Orthographic mode: Top (+Y), Right (+X), Front (+Z), Home (0), orbit pivot, orbiting, and clean Front Ortho screenshot
     await page.getByTestId('projection-ortho').click();
     expect(
       await page.evaluate(() => window.__knifelineAssemblyTest!.getProjectionMode()),
     ).toBe('orthographic');
+    const orthoPivot = await page.evaluate(() => ({
+      pivot: window.__knifelineAssemblyTest!.getOrbitPivotInfo(),
+      target: window.__knifelineAssemblyTest!.getCameraTarget(),
+    }));
+    expect(orthoPivot.pivot.visible).toBe(true);
+    expect(orthoPivot.pivot.radius).toBeGreaterThanOrEqual(0.08);
+    expect(orthoPivot.pivot.radius).toBeLessThanOrEqual(3.0);
+    expect(orthoPivot.pivot.position.x).toBeCloseTo(orthoPivot.target.x, 4);
+    expect(orthoPivot.pivot.position.y).toBeCloseTo(orthoPivot.target.y, 4);
+    expect(orthoPivot.pivot.position.z).toBeCloseTo(orthoPivot.target.z, 4);
 
     await assmTopBtn.click();
     assertAxis(

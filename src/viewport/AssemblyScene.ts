@@ -33,6 +33,12 @@ import {
   getScreenDragPlaneLabel,
   type ScreenDragPlaneLabel,
 } from './dragMath';
+import {
+  createOrbitPivotSphere,
+  readOrbitPivotInfo,
+  updateOrbitPivotSphere,
+  type OrbitPivotInfo,
+} from './orbitPivot';
 
 export interface AssemblySceneState {
   instances: PartInstance[];
@@ -112,6 +118,8 @@ export interface AssemblyTestHelper {
   getInterferenceCount: () => number;
   getProjectionMode: () => ProjectionMode;
   getCameraDirection: () => Vec3;
+  getCameraTarget: () => Vec3;
+  getOrbitPivotInfo: () => OrbitPivotInfo;
   isExploded: () => boolean;
   getDisplayedPosition: (instanceId: string) => Vec3 | null;
 }
@@ -368,6 +376,10 @@ export class AssemblyScene {
   private helpersGroup: THREE.Group;
   private dropLine: THREE.Line;
   private dropMarker: THREE.Mesh;
+  private orbitPivot: THREE.Mesh<
+    THREE.SphereGeometry,
+    THREE.MeshBasicMaterial
+  >;
 
   private woodTexture: THREE.CanvasTexture | null;
   private interferenceTexture: THREE.CanvasTexture | null;
@@ -556,6 +568,11 @@ export class AssemblyScene {
     this.orbitControls.target.set(0, 14, 0);
     this.orbitControls.update();
 
+    // Subtle non-raycastable translucent sphere at OrbitControls.target
+    this.orbitPivot = createOrbitPivotSphere();
+    this.scene.add(this.orbitPivot);
+    this.updateOrbitPivot();
+
     // TransformControls for Rotate (R) tool
     this.transformControls = new TransformControls(this.activeCamera, dom);
     this.transformControls.setMode('rotate');
@@ -586,6 +603,12 @@ export class AssemblyScene {
       getInterferenceCount: () => this.interferenceCount,
       getProjectionMode: () => this.projectionMode,
       getCameraDirection: this.getCameraDirection.bind(this),
+      getCameraTarget: () => ({
+        x: cleanZero(this.orbitControls.target.x),
+        y: cleanZero(this.orbitControls.target.y),
+        z: cleanZero(this.orbitControls.target.z),
+      }),
+      getOrbitPivotInfo: () => readOrbitPivotInfo(this.orbitPivot),
       isExploded: () => Boolean(this.state?.exploded),
       getDisplayedPosition: this.getDisplayedPosition.bind(this),
     };
@@ -767,6 +790,7 @@ export class AssemblyScene {
     this.orbitControls.update();
     this.transformControls.camera = this.activeCamera;
     this.activeCamera.updateMatrixWorld(true);
+    this.updateOrbitPivot();
     this.emitFaceBadges(true);
   }
 
@@ -829,6 +853,7 @@ export class AssemblyScene {
     this.orbitControls.update();
     this.orbitControls.enableDamping = prevDamping;
     this.activeCamera.updateMatrixWorld(true);
+    this.updateOrbitPivot();
     this.renderer.render(this.scene, this.activeCamera);
     this.emitFaceBadges(true);
   }
@@ -901,6 +926,7 @@ export class AssemblyScene {
     this.orbitControls.enableDamping = prevDamping;
 
     this.activeCamera.updateMatrixWorld(true);
+    this.updateOrbitPivot();
     this.renderer.render(this.scene, this.activeCamera);
     this.emitFaceBadges(true);
   }
@@ -1022,6 +1048,8 @@ export class AssemblyScene {
     (this.dropLine.material as THREE.Material).dispose();
     this.dropMarker.geometry.dispose();
     (this.dropMarker.material as THREE.Material).dispose();
+    this.orbitPivot.geometry.dispose();
+    this.orbitPivot.material.dispose();
 
     if (this.woodTexture) {
       this.woodTexture.dispose();
@@ -2973,11 +3001,20 @@ export class AssemblyScene {
   // Render Loop
   // ---------------------------------------------------------------------------
 
+  private updateOrbitPivot(): void {
+    updateOrbitPivotSphere(
+      this.orbitPivot,
+      this.activeCamera,
+      this.orbitControls.target,
+    );
+  }
+
   private startLoop(): void {
     const renderFrame = () => {
       if (this.disposed) return;
       this.rafId = requestAnimationFrame(renderFrame);
       this.orbitControls.update();
+      this.updateOrbitPivot();
       this.renderer.render(this.scene, this.activeCamera);
       this.emitFaceBadges(false);
     };

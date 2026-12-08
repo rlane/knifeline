@@ -19,6 +19,12 @@ import type {
   Vec3,
 } from '../types';
 import { computeCameraPresetFrame } from './cameraPresets';
+import {
+  createOrbitPivotSphere,
+  readOrbitPivotInfo,
+  updateOrbitPivotSphere,
+  type OrbitPivotInfo,
+} from './orbitPivot';
 
 export interface SelectedPartInfo {
   partId: string;
@@ -44,6 +50,7 @@ export interface CutPreviewTestHelper {
     up: { x: number; y: number; z: number };
   };
   getCameraDirection: () => Vec3;
+  getOrbitPivotInfo: () => OrbitPivotInfo;
   orbitBy: (dx: number, dy: number) => void;
 }
 
@@ -147,6 +154,10 @@ export class CutPreviewScene {
   private readonly partsGroup: THREE.Group;
   private readonly cutPlaneGroup: THREE.Group;
   private readonly gridHelper: THREE.GridHelper;
+  private readonly orbitPivot: THREE.Mesh<
+    THREE.SphereGeometry,
+    THREE.MeshBasicMaterial
+  >;
 
   // Shared materials & textures (disposed in dispose())
   private readonly woodTexture: THREE.CanvasTexture | null;
@@ -332,6 +343,11 @@ export class CutPreviewScene {
     this.cutPlaneGroup.name = 'ActiveCutPlane';
     this.scene.add(this.cutPlaneGroup);
 
+    // Subtle non-raycastable translucent sphere at OrbitControls.target
+    this.orbitPivot = createOrbitPivotSphere();
+    this.scene.add(this.orbitPivot);
+    this.updateOrbitPivot();
+
     // Event bindings
     const dom = this.renderer.domElement;
     dom.addEventListener('pointerdown', this.handlePointerDown);
@@ -363,6 +379,7 @@ export class CutPreviewScene {
         };
       },
       getCameraDirection: () => this.getCameraDirection(),
+      getOrbitPivotInfo: () => readOrbitPivotInfo(this.orbitPivot),
       orbitBy: (dx: number, dy: number) => {
         const offset = this.camera.position.clone().sub(this.controls.target);
         const spherical = new THREE.Spherical().setFromVector3(offset);
@@ -374,6 +391,7 @@ export class CutPreviewScene {
         offset.setFromSpherical(spherical);
         this.camera.position.copy(this.controls.target).add(offset);
         this.controls.update();
+        this.updateOrbitPivot();
       },
     };
     window.__knifelineCutPreviewTest = this.testHelper;
@@ -485,6 +503,7 @@ export class CutPreviewScene {
     this.controls.enableDamping = prevDamping;
 
     this.camera.updateMatrixWorld(true);
+    this.updateOrbitPivot();
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -556,6 +575,8 @@ export class CutPreviewScene {
     this.selectedEdgeMaterial.dispose();
     this.cutPlaneFillMaterial.dispose();
     this.cutPlaneOutlineMaterial.dispose();
+    this.orbitPivot.geometry.dispose();
+    this.orbitPivot.material.dispose();
 
     this.controls.dispose();
     this.renderer.dispose();
@@ -795,11 +816,16 @@ export class CutPreviewScene {
     this.renderer.domElement.style.cursor = hovered ? 'pointer' : 'grab';
   };
 
+  private updateOrbitPivot(): void {
+    updateOrbitPivotSphere(this.orbitPivot, this.camera, this.controls.target);
+  }
+
   private startLoop(): void {
     const tick = () => {
       if (this.disposed) return;
       this.rafId = requestAnimationFrame(tick);
       this.controls.update();
+      this.updateOrbitPivot();
       this.renderer.render(this.scene, this.camera);
     };
     this.rafId = requestAnimationFrame(tick);

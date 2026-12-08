@@ -4,6 +4,7 @@
  * Supported commands:
  *   stock <nominal | TxW> [<length>] [as <name>]
  *   select <name>
+ *   roll [<deg>]
  *   trim <left|right> <dist> [miter <deg>] [bevel <deg>]
  *   crosscut <dist> [from left|right] [miter <deg>] [bevel <deg>] -> <outA>, <outB>
  *   rip <width> [from front|back] [bevel <deg>] -> <outA>, <outB>
@@ -30,6 +31,12 @@ export interface SelectStatement {
   kind: 'select';
   lineNumber: number;
   name: string;
+}
+
+export interface RollStatement {
+  kind: 'roll';
+  lineNumber: number;
+  deg: number;
 }
 
 export interface TrimStatement {
@@ -65,6 +72,7 @@ export interface RipStatement {
 export type DslStatement =
   | StockStatement
   | SelectStatement
+  | RollStatement
   | TrimStatement
   | CrosscutStatement
   | RipStatement;
@@ -78,6 +86,7 @@ const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const RESERVED_KEYWORDS = new Set([
   'stock',
   'select',
+  'roll',
   'trim',
   'crosscut',
   'rip',
@@ -220,6 +229,46 @@ function parseSelectLine(tokens: string[], lineNumber: number): SelectStatement 
     kind: 'select',
     lineNumber,
     name,
+  };
+}
+
+function parseRollLine(tokens: string[], lineNumber: number): RollStatement {
+  // roll [<deg>]   (default 90°; accepts integer multiples of 90° with optional ° / deg suffix)
+  if (tokens.length === 1) {
+    return {
+      kind: 'roll',
+      lineNumber,
+      deg: 90,
+    };
+  }
+
+  let raw: string;
+  if (tokens.length === 2) {
+    raw = tokens[1];
+  } else if (tokens.length === 3 && tokens[2].toLowerCase() === 'deg') {
+    raw = `${tokens[1]}deg`;
+  } else {
+    throw new Error('Syntax: roll [<deg>]');
+  }
+
+  const match = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*(?:°|deg)?$/i.exec(raw.trim());
+  if (!match) {
+    throw new Error(`Invalid roll angle "${raw}"`);
+  }
+
+  const val = Number(match[1]);
+  if (!Number.isFinite(val)) {
+    throw new Error(`Invalid roll angle "${raw}"`);
+  }
+  if (!Number.isInteger(val) || val % 90 !== 0) {
+    throw new Error(`roll angle must be a multiple of 90° (got ${val}°)`);
+  }
+
+  const deg = Object.is(val, -0) || val === 0 ? 0 : val;
+  return {
+    kind: 'roll',
+    lineNumber,
+    deg,
   };
 }
 
@@ -452,6 +501,9 @@ export function parseCutScript(script: string): ParseScriptResult {
         case 'select':
           stmt = parseSelectLine(tokens, lineNumber);
           break;
+        case 'roll':
+          stmt = parseRollLine(tokens, lineNumber);
+          break;
         case 'trim':
           stmt = parseTrimLine(tokens, lineNumber);
           break;
@@ -462,7 +514,7 @@ export function parseCutScript(script: string): ParseScriptResult {
           stmt = parseRipLine(cleaned, lineNumber);
           break;
         default:
-          throw new Error(`Unknown command "${tokens[0]}" (expected stock, select, trim, crosscut, or rip)`);
+          throw new Error(`Unknown command "${tokens[0]}" (expected stock, select, roll, trim, crosscut, or rip)`);
       }
       parsedStatements.push(stmt);
     } catch (err) {
@@ -531,6 +583,22 @@ export function parseCutScript(script: string): ParseScriptResult {
         hasActive = true;
         activeName = stmt.name;
         clearedBySplit = false;
+        validStatements.push(stmt);
+        break;
+      }
+
+      case 'roll': {
+        if (!hasActive) {
+          diagnostics.push({
+            lineNumber: stmt.lineNumber,
+            severity: 'error',
+            message: clearedBySplit
+              ? `roll requires an active piece; previous split did not bind '@' or '@name'`
+              : `roll requires an active piece; declare 'stock' or 'select' a piece first`,
+          });
+          continue;
+        }
+        // roll preserves active piece in place
         validStatements.push(stmt);
         break;
       }

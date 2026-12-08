@@ -162,10 +162,28 @@ function deriveAnglesFromNormal(face: Face, side: 'left' | 'right'): { miterDeg:
   return { miterDeg, bevelDeg };
 }
 
+type RollAngle = 0 | 90 | 180 | 270;
+
+function normalizeRollAngle(deg?: number): RollAngle {
+  if (deg === undefined || !Number.isFinite(deg)) return 0;
+  const mod = ((Math.round(deg) % 360) + 360) % 360;
+  if (mod === 90 || mod === 180 || mod === 270) return mod;
+  return 0;
+}
+
+function formatRollStepDescription(fromDeg: RollAngle, toDeg: RollAngle): string | null {
+  const delta = (((toDeg - fromDeg) % 360) + 360) % 360;
+  if (delta === 0) return null;
+  if (delta === 90) return 'Roll 90°';
+  if (delta === 180) return 'Roll 180°';
+  return 'Roll -90°';
+}
+
 interface SecondaryTrimSpec {
   side: 'left' | 'right';
   distance?: number;
   lineNumber: number;
+  rollDeg: RollAngle;
   spec: EndCutSpec;
 }
 
@@ -206,9 +224,13 @@ function selectEndFace(faces: Face[], side: 'left' | 'right'): Face | null {
     return null;
   }
 
-  // Prefer non-negative faces so negative-offset dog-ear trims never override the primary end cut
+  // Exclude negative-offset trims so dog-ears / 4-sided pyramid trims never override
+  // the primary end cut (even when negative trims completely replace the square end face).
   const nonNegCandidates = candidates.filter((face) => !isNegativeTrimFace(face));
-  const eligible = nonNegCandidates.length > 0 ? nonNegCandidates : candidates;
+  if (nonNegCandidates.length === 0) {
+    return null;
+  }
+  const eligible = nonNegCandidates;
 
   const cutCandidates = eligible.filter((face) => face.origin === 'cut');
   const pool = cutCandidates.length > 0 ? cutCandidates : eligible;
@@ -236,6 +258,8 @@ function faceToEndCutSpec(face: Face | null, side: 'left' | 'right'): EndCutSpec
 function extractPartEndCuts(part: ConvexPart): {
   leftEnd: EndCutSpec;
   rightEnd: EndCutSpec;
+  leftRollDeg: RollAngle;
+  rightRollDeg: RollAngle;
   secondaryTrims: SecondaryTrimSpec[];
 } {
   const leftFace = selectEndFace(part.faces, 'left');
@@ -259,6 +283,7 @@ function extractPartEndCuts(part: ConvexPart): {
       side,
       distance: face.cutMeta?.kind === 'trim' ? face.cutMeta.distance : undefined,
       lineNumber: face.cutMeta?.lineNumber ?? Number.MAX_SAFE_INTEGER,
+      rollDeg: normalizeRollAngle(face.cutMeta?.rollDeg),
       spec: faceToEndCutSpec(face, side),
     });
   }
@@ -272,6 +297,8 @@ function extractPartEndCuts(part: ConvexPart): {
   return {
     leftEnd: faceToEndCutSpec(leftFace, 'left'),
     rightEnd: faceToEndCutSpec(rightFace, 'right'),
+    leftRollDeg: normalizeRollAngle(leftFace?.cutMeta?.rollDeg),
+    rightRollDeg: normalizeRollAngle(rightFace?.cutMeta?.rollDeg),
     secondaryTrims,
   };
 }
@@ -325,7 +352,7 @@ export function extractTopDownOutline(
   }
 
   const ripped =
-    isRipped ?? (hasRipCutFace(part) && part.stockProfile.width - part.dimensions.width > RIP_TOLERANCE);
+    isRipped ?? (hasWidthRipFace(part) && part.stockProfile.width - part.dimensions.width > RIP_TOLERANCE);
 
   let widthRefInches = spanZ;
   let mapZ: (vz: number) => number;
@@ -450,10 +477,11 @@ export function extractTopDownOutline(
     if (face.origin !== 'cut' || Math.abs(face.normal.x) <= 0.1 || face.vertices.length < 3) {
       continue;
     }
+    const hasNormalTiltY = Math.abs(face.normal.y) > 1e-3;
     const bevelDeg = face.cutMeta
       ? face.cutMeta.bevelDeg
       : deriveAnglesFromNormal(face, face.normal.x > 0 ? 'right' : 'left').bevelDeg;
-    if (Math.abs(bevelDeg) <= ANGLE_ZERO_EPS) {
+    if (!hasNormalTiltY && Math.abs(bevelDeg) <= ANGLE_ZERO_EPS) {
       continue;
     }
 
@@ -542,7 +570,8 @@ function formatEndCutsSummary(
   }
   const extras = secondaryTrims.map((trim) => {
     const distPart = trim.distance !== undefined ? ` ${formatInchesFraction(trim.distance)}` : '';
-    return `+${trim.side}${distPart} ${compactEndAngleTag(trim.spec)}`;
+    const rollPart = trim.rollDeg !== 0 ? ` @${trim.rollDeg}°` : '';
+    return `+${trim.side}${distPart} ${compactEndAngleTag(trim.spec)}${rollPart}`;
   });
   return `${base} (${extras.join(', ')})`;
 }
@@ -560,8 +589,13 @@ interface DemandItem {
   cutLength: number;
   leftEnd: EndCutSpec;
   rightEnd: EndCutSpec;
+  leftRollDeg: RollAngle;
+  rightRollDeg: RollAngle;
   secondaryTrims: SecondaryTrimSpec[];
   ripBevelDeg?: number;
+  ripRollDeg?: RollAngle;
+  resawBevelDeg?: number;
+  resawRollDeg?: RollAngle;
   leftKx: number;
   rightKx: number;
   outline?: OutlinePoint2D[];
@@ -573,12 +607,19 @@ interface PartDemand {
   cutLength: number;
   stockMinX: number;
   stockMaxX: number;
+  stockMinY: number;
+  stockMaxY: number;
   stockMinZ: number;
   stockMaxZ: number;
   leftEnd: EndCutSpec;
   rightEnd: EndCutSpec;
+  leftRollDeg: RollAngle;
+  rightRollDeg: RollAngle;
   secondaryTrims: SecondaryTrimSpec[];
   ripBevelDeg?: number;
+  ripRollDeg?: RollAngle;
+  resawBevelDeg?: number;
+  resawRollDeg?: RollAngle;
   leftKx: number;
   rightKx: number;
   outline?: OutlinePoint2D[];
@@ -612,6 +653,7 @@ interface DemandGroup {
   groupKey: string;
   stockProfile: StockProfile;
   rippedWidth?: number;
+  rippedThickness?: number;
   rippedNote?: string;
   headerLabel: string;
   partDemands: Map<string, PartDemand>;
@@ -1341,6 +1383,24 @@ function solveBranchAndBound(items: SolverItem[], baseKerf: number): PackSolutio
   return bestSolution;
 }
 
+function pushRollStepIfNeeded(
+  targetSteps: BoardCutStep[],
+  currentRoll: RollAngle,
+  targetRoll: RollAngle,
+  partId: string,
+): RollAngle {
+  const desc = formatRollStepDescription(currentRoll, targetRoll);
+  if (desc) {
+    targetSteps.push({
+      kind: 'roll',
+      description: desc,
+      partId,
+    });
+    return targetRoll;
+  }
+  return currentRoll;
+}
+
 function buildBoardCutSteps(
   group: DemandGroup,
   segments: BoardCutSegment[],
@@ -1348,16 +1408,21 @@ function buildBoardCutSteps(
   boardLength: number,
 ): BoardCutStep[] {
   const steps: BoardCutStep[] = [];
+  let boardRollDeg: RollAngle = 0;
 
   if (group.rippedWidth !== undefined) {
     let ripBevelDeg: number | undefined;
+    let ripRollDeg: RollAngle = 0;
     for (let i = 0; i < placedPieces.length; i++) {
       const b = placedPieces[i].item.ripBevelDeg;
-      if (b !== undefined && Math.abs(b) >= ANGLE_ZERO_EPS) {
+      if (b !== undefined && Math.abs(b) >= ANGLE_ZERO_EPS && ripBevelDeg === undefined) {
         ripBevelDeg = b;
-        break;
+      }
+      if (placedPieces[i].item.ripRollDeg !== undefined && ripRollDeg === 0) {
+        ripRollDeg = placedPieces[i].item.ripRollDeg!;
       }
     }
+    boardRollDeg = pushRollStepIfNeeded(steps, boardRollDeg, ripRollDeg, '');
     const bevelNote = ripBevelDeg !== undefined ? ` (${formatAngleDeg(ripBevelDeg)} bevel)` : '';
     steps.push({
       kind: 'rip',
@@ -1366,11 +1431,36 @@ function buildBoardCutSteps(
     });
   }
 
+  if (group.rippedThickness !== undefined) {
+    let resawBevelDeg: number | undefined;
+    let resawRollDeg: RollAngle = 90;
+    for (let i = 0; i < placedPieces.length; i++) {
+      const b = placedPieces[i].item.resawBevelDeg;
+      if (b !== undefined && Math.abs(b) >= ANGLE_ZERO_EPS && resawBevelDeg === undefined) {
+        resawBevelDeg = b;
+      }
+      if (placedPieces[i].item.resawRollDeg !== undefined) {
+        resawRollDeg = placedPieces[i].item.resawRollDeg!;
+        break;
+      }
+    }
+    boardRollDeg = pushRollStepIfNeeded(steps, boardRollDeg, resawRollDeg, '');
+    const bevelNote = resawBevelDeg !== undefined ? ` (${formatAngleDeg(resawBevelDeg)} bevel)` : '';
+    steps.push({
+      kind: 'rip',
+      description: `Rip to ${formatInchesFraction(group.rippedThickness)} thick${bevelNote}`,
+      partId: '',
+    });
+  }
+
+  const isBoardRipped = group.rippedWidth !== undefined || group.rippedThickness !== undefined;
+
   for (let i = 0; i < segments.length; i++) {
     const seg = segments[i];
     const meta = placedPieces[i];
     const item = meta.item;
     const prevSeg = i > 0 ? segments[i - 1] : null;
+    const prevMeta = i > 0 ? placedPieces[i - 1] : null;
     const segSteps: BoardCutStep[] = [];
 
     const isFullBoardUncut =
@@ -1383,7 +1473,9 @@ function buildBoardCutSteps(
     if (isFullBoardUncut) {
       segSteps.push({
         kind: 'use-full',
-        description: `Use full board (${formatInchesFraction(seg.cutLength)}, no cuts)`,
+        description: isBoardRipped
+          ? `Use full length (${formatInchesFraction(seg.cutLength)}, no crosscuts)`
+          : `Use full board (${formatInchesFraction(seg.cutLength)}, no cuts)`,
         partId: seg.partId,
       });
     } else {
@@ -1403,11 +1495,14 @@ function buildBoardCutSteps(
       const sharesPrimaryLeftCut =
         meta.preservesStockOffsetFromPrev &&
         prevSeg !== null &&
-        sameEndCutSpec(prevSeg.rightEnd, seg.leftEnd);
+        prevMeta !== null &&
+        sameEndCutSpec(prevSeg.rightEnd, seg.leftEnd) &&
+        (seg.leftEnd.isSquare || prevMeta.item.rightRollDeg === item.leftRollDeg);
 
       // Step A: Left end (primary angled cut, square-off after prior angled piece, and non-negative left trims)
       if (!sharesPrimaryLeftCut) {
         if (!seg.leftEnd.isSquare) {
+          boardRollDeg = pushRollStepIfNeeded(segSteps, boardRollDeg, item.leftRollDeg, seg.partId);
           segSteps.push({
             kind: 'trim',
             description: `Trim left end at ${formatInchesFraction(seg.start)} (${seg.leftEnd.label})`,
@@ -1424,6 +1519,9 @@ function buildBoardCutSteps(
 
       for (let t = 0; t < preLeftTrims.length; t++) {
         const trim = preLeftTrims[t];
+        if (!trim.spec.isSquare) {
+          boardRollDeg = pushRollStepIfNeeded(segSteps, boardRollDeg, trim.rollDeg, seg.partId);
+        }
         segSteps.push({
           kind: 'trim',
           description: `Trim left ${formatInchesFraction(trim.distance!)} (${trim.spec.label})`,
@@ -1432,15 +1530,23 @@ function buildBoardCutSteps(
       }
 
       // Step B: Primary length / right-end crosscut
+      if (!seg.rightEnd.isSquare) {
+        boardRollDeg = pushRollStepIfNeeded(segSteps, boardRollDeg, item.rightRollDeg, seg.partId);
+      }
       segSteps.push({
         kind: 'crosscut',
         description: `Crosscut at ${formatInchesFraction(seg.end)} (${formatInchesFraction(seg.cutLength)} long, ${seg.rightEnd.label})`,
         partId: seg.partId,
       });
 
-      // Step C: Secondary / negative-offset trims (left or right)
+      // Step C: Secondary / negative-offset trims on the severed piece
+      // Tracks piece-local roll without altering boardRollDeg for subsequent segments on the board.
+      let pieceRollDeg: RollAngle = boardRollDeg;
       for (let t = 0; t < postTrims.length; t++) {
         const trim = postTrims[t];
+        if (!trim.spec.isSquare) {
+          pieceRollDeg = pushRollStepIfNeeded(segSteps, pieceRollDeg, trim.rollDeg, seg.partId);
+        }
         const distPart =
           trim.distance !== undefined ? ` ${formatInchesFraction(trim.distance)}` : ' end';
         segSteps.push({
@@ -1452,7 +1558,12 @@ function buildBoardCutSteps(
     }
 
     if (segSteps.length > 0) {
-      segSteps[segSteps.length - 1].finishedPartId = seg.partId;
+      for (let k = segSteps.length - 1; k >= 0; k--) {
+        if (segSteps[k].kind !== 'roll') {
+          segSteps[k].finishedPartId = seg.partId;
+          break;
+        }
+      }
       steps.push(...segSteps);
     }
   }
@@ -1531,6 +1642,7 @@ function buildBoardCutPlan(
     groupKey: group.groupKey,
     stockProfile: group.stockProfile,
     ...(group.rippedWidth !== undefined ? { rippedWidth: group.rippedWidth } : {}),
+    ...(group.rippedThickness !== undefined ? { rippedThickness: group.rippedThickness } : {}),
     headerLabel: group.headerLabel,
     boardLength,
     isCustomLength,
@@ -1571,32 +1683,59 @@ function buildStockUnitsForGroup(group: DemandGroup): StockUnit[] {
   const sortedStockIndices = Array.from(byStockIndex.keys()).sort((a, b) => a - b);
   for (let s = 0; s < sortedStockIndices.length; s++) {
     const stockParts = byStockIndex.get(sortedStockIndices[s])!;
-    if (group.rippedWidth === undefined || stockParts.length <= 1) {
+    const hasWidthRip = group.rippedWidth !== undefined;
+    const hasThicknessRip = group.rippedThickness !== undefined;
+    if ((!hasWidthRip && !hasThicknessRip) || stockParts.length <= 1) {
       buckets.push(stockParts);
       continue;
     }
 
-    // For ripped groups, cluster parts from the same stock by overlapping Z-lane
-    // so crosscuts from one ripped strip stay together while side-by-side rip strips stay 1D-separate.
-    const byZ = stockParts
-      .slice()
-      .sort((a, b) => a.stockMinZ - b.stockMinZ || a.stockMinX - b.stockMinX);
-    let cluster: PartDemand[] = [byZ[0]];
-    let clusterMaxZ = byZ[0].stockMaxZ;
-    for (let i = 1; i < byZ.length; i++) {
-      const pd = byZ[i];
-      if (pd.stockMinZ < clusterMaxZ - RIP_TOLERANCE) {
-        cluster.push(pd);
-        if (pd.stockMaxZ > clusterMaxZ) {
-          clusterMaxZ = pd.stockMaxZ;
+    // For width-ripped or thickness-resawn groups, cluster parts from the same stock by
+    // overlapping Z-lane (and/or Y-lane) so crosscuts from one ripped strip stay together
+    // while side-by-side rip strips stay 1D-separate.
+    const clusterByRange = (
+      items: PartDemand[],
+      getMin: (pd: PartDemand) => number,
+      getMax: (pd: PartDemand) => number,
+    ): PartDemand[][] => {
+      if (items.length <= 1) return [items];
+      const sorted = items
+        .slice()
+        .sort((a, b) => getMin(a) - getMin(b) || a.stockMinX - b.stockMinX);
+      const out: PartDemand[][] = [];
+      let cluster: PartDemand[] = [sorted[0]];
+      let clusterMax = getMax(sorted[0]);
+      for (let i = 1; i < sorted.length; i++) {
+        const pd = sorted[i];
+        if (getMin(pd) < clusterMax - RIP_TOLERANCE) {
+          cluster.push(pd);
+          if (getMax(pd) > clusterMax) {
+            clusterMax = getMax(pd);
+          }
+        } else {
+          out.push(cluster);
+          cluster = [pd];
+          clusterMax = getMax(pd);
         }
-      } else {
-        buckets.push(cluster);
-        cluster = [pd];
-        clusterMaxZ = pd.stockMaxZ;
       }
+      out.push(cluster);
+      return out;
+    };
+
+    let currentClusters: PartDemand[][] = [stockParts];
+    if (hasWidthRip) {
+      currentClusters = currentClusters.flatMap((c) =>
+        clusterByRange(c, (pd) => pd.stockMinZ, (pd) => pd.stockMaxZ),
+      );
     }
-    buckets.push(cluster);
+    if (hasThicknessRip) {
+      currentClusters = currentClusters.flatMap((c) =>
+        clusterByRange(c, (pd) => pd.stockMinY, (pd) => pd.stockMaxY),
+      );
+    }
+    for (const c of currentClusters) {
+      buckets.push(c);
+    }
   }
 
   const units: StockUnit[] = [];
@@ -1666,8 +1805,13 @@ function buildStockUnitsForGroup(group: DemandGroup): StockUnit[] {
             cutLength: pd.cutLength,
             leftEnd: pd.leftEnd,
             rightEnd: pd.rightEnd,
+            leftRollDeg: pd.leftRollDeg,
+            rightRollDeg: pd.rightRollDeg,
             secondaryTrims: pd.secondaryTrims,
             ...(pd.ripBevelDeg !== undefined ? { ripBevelDeg: pd.ripBevelDeg } : {}),
+            ...(pd.ripRollDeg !== undefined ? { ripRollDeg: pd.ripRollDeg } : {}),
+            ...(pd.resawBevelDeg !== undefined ? { resawBevelDeg: pd.resawBevelDeg } : {}),
+            ...(pd.resawRollDeg !== undefined ? { resawRollDeg: pd.resawRollDeg } : {}),
             leftKx: pd.leftKx,
             rightKx: pd.rightKx,
             outline: pd.outline,
@@ -1697,23 +1841,54 @@ function buildStockUnitsForGroup(group: DemandGroup): StockUnit[] {
   return units;
 }
 
-function getRipCutBevelDeg(part: ConvexPart): number | undefined {
-  for (let i = 0; i < part.faces.length; i++) {
-    const f = part.faces[i];
-    if (f.origin === 'cut' && f.cutMeta?.kind === 'rip' && Math.abs(f.cutMeta.bevelDeg) >= ANGLE_ZERO_EPS) {
-      return f.cutMeta.bevelDeg;
+function isWidthRipFace(f: Face): boolean {
+  if (f.origin !== 'cut') return false;
+  if (f.cutMeta?.kind === 'rip') {
+    if (f.cutMeta.rollDeg !== undefined) {
+      return f.cutMeta.rollDeg === 0 || f.cutMeta.rollDeg === 180;
     }
+    return Math.abs(f.normal.z) >= Math.abs(f.normal.y);
   }
-  return undefined;
+  return !f.cutMeta && Math.abs(f.normal.x) < 0.1 && Math.abs(f.normal.z) > 0.1;
 }
 
-function hasRipCutFace(part: ConvexPart): boolean {
-  return part.faces.some(
-    (f) =>
-      f.origin === 'cut' &&
-      (f.cutMeta?.kind === 'rip' ||
-        (!f.cutMeta && Math.abs(f.normal.x) < 0.1 && Math.abs(f.normal.z) > 0.1)),
-  );
+function isThicknessRipFace(f: Face): boolean {
+  if (f.origin !== 'cut') return false;
+  if (f.cutMeta?.kind === 'rip') {
+    if (f.cutMeta.rollDeg !== undefined) {
+      return f.cutMeta.rollDeg === 90 || f.cutMeta.rollDeg === 270;
+    }
+    return Math.abs(f.normal.y) > Math.abs(f.normal.z);
+  }
+  return !f.cutMeta && Math.abs(f.normal.x) < 0.1 && Math.abs(f.normal.y) > 0.1;
+}
+
+function hasWidthRipFace(part: ConvexPart): boolean {
+  return part.faces.some(isWidthRipFace);
+}
+
+function hasThicknessRipFace(part: ConvexPart): boolean {
+  return part.faces.some(isThicknessRipFace);
+}
+
+function getRipFaceMeta(
+  part: ConvexPart,
+  axis: 'width' | 'thickness',
+): { bevelDeg?: number; rollDeg: RollAngle } {
+  const pred = axis === 'width' ? isWidthRipFace : isThicknessRipFace;
+  let bevelDeg: number | undefined;
+  let rollDeg: RollAngle = axis === 'thickness' ? 90 : 0;
+  for (let i = 0; i < part.faces.length; i++) {
+    const f = part.faces[i];
+    if (!pred(f)) continue;
+    if (f.cutMeta?.rollDeg !== undefined) {
+      rollDeg = normalizeRollAngle(f.cutMeta.rollDeg);
+    }
+    if (f.cutMeta && Math.abs(f.cutMeta.bevelDeg) >= ANGLE_ZERO_EPS && bevelDeg === undefined) {
+      bevelDeg = f.cutMeta.bevelDeg;
+    }
+  }
+  return { bevelDeg, rollDeg };
 }
 
 /**
@@ -1753,7 +1928,13 @@ export function optimizeCutList(
   const scheduleMap = new Map<string, PartsScheduleRow>();
   const endCutsCache = new Map<
     string,
-    { leftEnd: EndCutSpec; rightEnd: EndCutSpec; secondaryTrims: SecondaryTrimSpec[] }
+    {
+      leftEnd: EndCutSpec;
+      rightEnd: EndCutSpec;
+      leftRollDeg: RollAngle;
+      rightRollDeg: RollAngle;
+      secondaryTrims: SecondaryTrimSpec[];
+    }
   >();
   const outlineCache = new Map<string, { outline?: OutlinePoint2D[]; bevelLines?: BevelLine2D[] }>();
 
@@ -1780,23 +1961,42 @@ export function optimizeCutList(
       endCutsCache.set(part.id, endCuts);
     }
 
-    const isRipped =
-      hasRipCutFace(part) && part.stockProfile.width - part.dimensions.width > RIP_TOLERANCE;
-    const ripBevelDeg = isRipped ? getRipCutBevelDeg(part) : undefined;
+    const isWidthRipped =
+      hasWidthRipFace(part) && part.stockProfile.width - part.dimensions.width > RIP_TOLERANCE;
+    const isThicknessRipped =
+      hasThicknessRipFace(part) &&
+      part.stockProfile.thickness - part.dimensions.thickness > RIP_TOLERANCE;
+    const widthRipMeta = isWidthRipped ? getRipFaceMeta(part, 'width') : undefined;
+    const thicknessRipMeta = isThicknessRipped ? getRipFaceMeta(part, 'thickness') : undefined;
     let shape = outlineCache.get(part.id);
     if (!shape) {
-      shape = extractTopDownOutline(part, isRipped);
+      shape = extractTopDownOutline(part, isWidthRipped);
       outlineCache.set(part.id, shape);
     }
-    const rippedWidth = isRipped
+    const rippedWidth = isWidthRipped
       ? Math.round(part.dimensions.width * RIP_BUCKET_SCALE) / RIP_BUCKET_SCALE
       : undefined;
-    const rippedNote =
-      rippedWidth !== undefined ? `rip to ${formatInchesFraction(rippedWidth)}` : undefined;
-    const groupKey =
-      rippedWidth !== undefined
-        ? `${part.stockProfile.label}@${rippedWidth}`
-        : part.stockProfile.label;
+    const rippedThickness = isThicknessRipped
+      ? Math.round(part.dimensions.thickness * RIP_BUCKET_SCALE) / RIP_BUCKET_SCALE
+      : undefined;
+
+    let rippedNote: string | undefined;
+    if (rippedWidth !== undefined && rippedThickness !== undefined) {
+      rippedNote = `rip to ${formatInchesFraction(rippedWidth)} wide, ${formatInchesFraction(rippedThickness)} thick`;
+    } else if (rippedWidth !== undefined) {
+      rippedNote = `rip to ${formatInchesFraction(rippedWidth)}`;
+    } else if (rippedThickness !== undefined) {
+      rippedNote = `rip to ${formatInchesFraction(rippedThickness)} thick`;
+    }
+
+    let groupKey = part.stockProfile.label;
+    if (rippedWidth !== undefined) {
+      groupKey += `@${rippedWidth}`;
+    }
+    if (rippedThickness !== undefined) {
+      groupKey += `@t${rippedThickness}`;
+    }
+
     const headerLabel =
       rippedNote !== undefined
         ? `${part.stockProfile.label} (${rippedNote})`
@@ -1808,6 +2008,7 @@ export function optimizeCutList(
         groupKey,
         stockProfile: part.stockProfile,
         rippedWidth,
+        rippedThickness,
         rippedNote,
         headerLabel,
         partDemands: new Map<string, PartDemand>(),
@@ -1825,6 +2026,12 @@ export function optimizeCutList(
           ? stockCenterX - part.dimensions.length / 2
           : 0;
       const stockMaxX = stockMinX + part.dimensions.length;
+      const stockCenterY = part.previewTransform?.stockCenter?.y;
+      const stockMinY =
+        typeof stockCenterY === 'number' && Number.isFinite(stockCenterY)
+          ? stockCenterY - part.dimensions.thickness / 2
+          : 0;
+      const stockMaxY = stockMinY + part.dimensions.thickness;
       const stockCenterZ = part.previewTransform?.stockCenter?.z;
       const stockMinZ =
         typeof stockCenterZ === 'number' && Number.isFinite(stockCenterZ)
@@ -1837,12 +2044,21 @@ export function optimizeCutList(
         cutLength,
         stockMinX,
         stockMaxX,
+        stockMinY,
+        stockMaxY,
         stockMinZ,
         stockMaxZ,
         leftEnd: endCuts.leftEnd,
         rightEnd: endCuts.rightEnd,
+        leftRollDeg: endCuts.leftRollDeg,
+        rightRollDeg: endCuts.rightRollDeg,
         secondaryTrims: endCuts.secondaryTrims,
-        ...(ripBevelDeg !== undefined ? { ripBevelDeg } : {}),
+        ...(widthRipMeta?.bevelDeg !== undefined ? { ripBevelDeg: widthRipMeta.bevelDeg } : {}),
+        ...(widthRipMeta ? { ripRollDeg: widthRipMeta.rollDeg } : {}),
+        ...(thicknessRipMeta?.bevelDeg !== undefined
+          ? { resawBevelDeg: thicknessRipMeta.bevelDeg }
+          : {}),
+        ...(thicknessRipMeta ? { resawRollDeg: thicknessRipMeta.rollDeg } : {}),
         leftKx,
         rightKx,
         outline: shape.outline,
@@ -1862,6 +2078,7 @@ export function optimizeCutList(
         quantity: 1,
         stockLabel: part.stockProfile.label,
         ...(rippedWidth !== undefined ? { rippedWidth } : {}),
+        ...(rippedThickness !== undefined ? { rippedThickness } : {}),
         cutLength,
         leftEnd: endCuts.leftEnd,
         rightEnd: endCuts.rightEnd,
@@ -1874,14 +2091,23 @@ export function optimizeCutList(
     }
   }
 
-  // Sort groups deterministically: stockLabel asc, unripped before ripped, wider rips first
+  // Sort groups deterministically: stockLabel asc, unripped before ripped, wider/thicker rips first
   const sortedGroups = Array.from(groupsMap.values()).sort((a, b) => {
     const labelCmp = a.stockProfile.label.localeCompare(b.stockProfile.label);
     if (labelCmp !== 0) return labelCmp;
-    if (a.rippedWidth === undefined && b.rippedWidth !== undefined) return -1;
-    if (a.rippedWidth !== undefined && b.rippedWidth === undefined) return 1;
-    if (a.rippedWidth !== undefined && b.rippedWidth !== undefined) {
+    const aRipped = a.rippedWidth !== undefined || a.rippedThickness !== undefined;
+    const bRipped = b.rippedWidth !== undefined || b.rippedThickness !== undefined;
+    if (!aRipped && bRipped) return -1;
+    if (aRipped && !bRipped) return 1;
+    if (a.rippedWidth !== b.rippedWidth) {
+      if (a.rippedWidth === undefined) return -1;
+      if (b.rippedWidth === undefined) return 1;
       return b.rippedWidth - a.rippedWidth;
+    }
+    if (a.rippedThickness !== b.rippedThickness) {
+      if (a.rippedThickness === undefined) return -1;
+      if (b.rippedThickness === undefined) return 1;
+      return b.rippedThickness - a.rippedThickness;
     }
     return 0;
   });

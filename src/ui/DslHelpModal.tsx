@@ -141,6 +141,35 @@ export function DslHelpModal({ open, onClose }: DslHelpModalProps) {
 
               <div className="px-3.5 py-2.5">
                 <code className="block font-mono text-[12px] text-[#E6E8EC]">
+                  <span className="font-semibold text-[#E08E45]">roll</span>{' '}
+                  <span className="text-[#9AA2B1]">
+                    [<span className="text-[#F2C97D]">&lt;deg&gt;</span>]
+                  </span>
+                </code>
+                <p className="mt-1 text-[#B0B7C5]">
+                  Rolls the active piece around its grain axis (
+                  <code className="font-mono text-[#E6E8EC]">+X</code>) by an integer multiple of{' '}
+                  <code className="font-mono text-[#F2C97D]">90°</code> (defaults to{' '}
+                  <code className="font-mono text-[#F2C97D]">90°</code>; accepts e.g.{' '}
+                  <code className="font-mono text-[#F2C97D]">-90</code>,{' '}
+                  <code className="font-mono text-[#F2C97D]">180</code>,{' '}
+                  <code className="font-mono text-[#F2C97D]">270</code>) while{' '}
+                  <strong className="font-medium text-[#E6E8EC]">
+                    preserving the active piece
+                  </strong>
+                  . Keeps the board flat in the Cut Editor preview by rotating subsequent saw
+                  planes around <code className="font-mono text-[#E6E8EC]">X</code> — ideal for
+                  4-sided pyramid post caps, on-edge miters, and resawing thickness with{' '}
+                  <code className="font-mono text-[#E08E45]">rip</code>. Emits explicit{' '}
+                  <code className="font-mono text-[#E6E8EC]">Roll 90°</code> /{' '}
+                  <code className="font-mono text-[#E6E8EC]">Roll -90°</code> /{' '}
+                  <code className="font-mono text-[#E6E8EC]">Roll 180°</code> checklist steps in
+                  PDF plans.
+                </p>
+              </div>
+
+              <div className="px-3.5 py-2.5">
+                <code className="block font-mono text-[12px] text-[#E6E8EC]">
                   <span className="font-semibold text-[#E08E45]">trim</span>{' '}
                   <span className="text-[#D9B07E]">&lt;left|right&gt;</span>{' '}
                   <span className="text-[#F2C97D]">&lt;dist&gt;</span>{' '}
@@ -288,7 +317,8 @@ export function DslHelpModal({ open, onClose }: DslHelpModalProps) {
                 Omitting <code className="font-mono text-[#38BDF8]">@</code> /{' '}
                 <code className="font-mono text-[#38BDF8]">@name</code> (e.g.,{' '}
                 <code className="font-mono text-[#E6E8EC]">-&gt; brace, _</code>) clears the active
-                piece. Calling <code className="font-mono text-[#E08E45]">trim</code>,{' '}
+                piece. Calling <code className="font-mono text-[#E08E45]">roll</code>,{' '}
+                <code className="font-mono text-[#E08E45]">trim</code>,{' '}
                 <code className="font-mono text-[#E08E45]">crosscut</code>, or{' '}
                 <code className="font-mono text-[#E08E45]">rip</code> without an active piece is a
                 static error — declare a new{' '}
@@ -297,10 +327,12 @@ export function DslHelpModal({ open, onClose }: DslHelpModalProps) {
               </p>
               <p>
                 <strong className="font-semibold text-[#E6E8EC]">
-                  In-place <code className="font-mono text-[#E08E45]">trim</code>:
+                  In-place <code className="font-mono text-[#E08E45]">trim</code> &amp;{' '}
+                  <code className="font-mono text-[#E08E45]">roll</code>:
                 </strong>{' '}
-                <code className="font-mono text-[#E08E45]">trim</code> modifies the active piece
-                in place and leaves it active (whether anonymous{' '}
+                Both <code className="font-mono text-[#E08E45]">trim</code> and{' '}
+                <code className="font-mono text-[#E08E45]">roll</code> operate on the active piece
+                in place and leave it active (whether anonymous{' '}
                 <code className="font-mono text-[#38BDF8]">@</code>, bound via{' '}
                 <code className="font-mono text-[#38BDF8]">@name</code>, or selected via{' '}
                 <code className="font-mono text-[#E08E45]">select</code>).
@@ -500,6 +532,50 @@ export function DslHelpModal({ open, onClose }: DslHelpModalProps) {
                 <span className="text-[#F2C97D]">0&quot;</span>{' '}
                 <span className="text-[#D9B07E]">miter</span>{' '}
                 <span className="text-[#F2C97D]">-45</span>
+                {'\n\n'}
+                <span className="italic text-[#6A7485]">
+                  # 4-sided pyramid cap on a 4x4 post using roll (90° increments)
+                </span>
+                {'\n'}
+                <span className="font-semibold text-[#E08E45]">stock</span>{' '}
+                <span className="text-[#7DD3FC]">4x4</span>{' '}
+                <span className="text-[#F2C97D]">4&apos;</span>
+                {'\n'}
+                <span className="font-semibold text-[#E08E45]">crosscut</span>{' '}
+                <span className="text-[#F2C97D]">12&quot;</span>{' '}
+                <span className="font-semibold text-[#E08E45]">-&gt;</span>{' '}
+                <span className="font-bold text-[#38BDF8]">@post</span>,{' '}
+                <span className="text-[#7B8494]">_</span>
+                {'\n'}
+                <span className="font-semibold text-[#E08E45]">trim</span>{' '}
+                <span className="text-[#D9B07E]">left</span>{' '}
+                <span className="text-[#F2C97D]">-1 3/4&quot;</span>{' '}
+                <span className="text-[#D9B07E]">miter</span>{' '}
+                <span className="text-[#F2C97D]">45</span>
+                {'\n'}
+                <span className="font-semibold text-[#E08E45]">roll</span>
+                {'\n'}
+                <span className="font-semibold text-[#E08E45]">trim</span>{' '}
+                <span className="text-[#D9B07E]">left</span>{' '}
+                <span className="text-[#F2C97D]">-1 3/4&quot;</span>{' '}
+                <span className="text-[#D9B07E]">miter</span>{' '}
+                <span className="text-[#F2C97D]">45</span>
+                {'\n'}
+                <span className="font-semibold text-[#E08E45]">roll</span>
+                {'\n'}
+                <span className="font-semibold text-[#E08E45]">trim</span>{' '}
+                <span className="text-[#D9B07E]">left</span>{' '}
+                <span className="text-[#F2C97D]">-1 3/4&quot;</span>{' '}
+                <span className="text-[#D9B07E]">miter</span>{' '}
+                <span className="text-[#F2C97D]">45</span>
+                {'\n'}
+                <span className="font-semibold text-[#E08E45]">roll</span>
+                {'\n'}
+                <span className="font-semibold text-[#E08E45]">trim</span>{' '}
+                <span className="text-[#D9B07E]">left</span>{' '}
+                <span className="text-[#F2C97D]">-1 3/4&quot;</span>{' '}
+                <span className="text-[#D9B07E]">miter</span>{' '}
+                <span className="text-[#F2C97D]">45</span>
               </code>
             </pre>
           </section>

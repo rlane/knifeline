@@ -803,9 +803,20 @@ export function CutListView() {
                       </td>
                       <td className="px-3.5 py-2 text-[#E6E8EC]">
                         {row.stockLabel}
-                        {row.rippedWidth !== undefined && (
+                        {(row.rippedWidth !== undefined || row.rippedThickness !== undefined) && (
                           <span className="ml-1 text-[#9AA2B1]">
-                            (rip {formatInches(row.rippedWidth)})
+                            (
+                            {[
+                              row.rippedWidth !== undefined
+                                ? `rip ${formatInches(row.rippedWidth)}`
+                                : null,
+                              row.rippedThickness !== undefined
+                                ? `rip ${formatInches(row.rippedThickness)} thick`
+                                : null,
+                            ]
+                              .filter(Boolean)
+                              .join(', ')}
+                            )
                           </span>
                         )}
                       </td>

@@ -472,6 +472,61 @@ crosscut 12" -> b, _`;
     expect(hugeDecoded).toContain('Crosscut #60 at 60"');
   });
 
+  it('renders explicit Roll 90° checklist steps for the 4x4 pyramid post cap and resawn 2x4 boards', () => {
+    const pyramidDsl = `stock 4x4 4'
+crosscut 12" -> @post, _
+trim left -1 3/4" miter 45
+roll
+trim left -1 3/4" miter 45
+roll
+trim left -1 3/4" miter 45
+roll
+trim left -1 3/4" miter 45
+
+stock 2x4 8'
+roll
+rip 3/4" -> @thin, _
+crosscut 24" -> slat, _`;
+
+    const evalResult = evaluateCutScript(pyramidDsl, 0.125);
+    expect(evalResult.diagnostics).toEqual([]);
+
+    const instances: PartInstance[] = [
+      makeInstance('p1', 'post', 'post #1'),
+      makeInstance('s1', 'slat', 'slat #1'),
+    ];
+    const cutList = optimizeCutList(evalResult.parts, instances, 0.125);
+    expect(cutList.boards).toHaveLength(2);
+
+    const doc = generatePlanPdf({
+      projectName: 'Pyramid Post & Resaw',
+      kerf: 0.125,
+      cutList,
+      capturedViews: makeStubCapturedViews({ length: 24, width: 3.5, height: 3.5 }),
+      date: new Date('2026-12-08T12:00:00Z'),
+    });
+
+    const rawPdf = doc.output();
+    const decodedPdf = decodePdfStreams(rawPdf);
+    expect(rawPdf.startsWith('%PDF-')).toBe(true);
+
+    // Pyramid post cap checklist lines & exact single completion arrow
+    expect(decodedPdf).toContain('Crosscut at 12" (12" long, Square)');
+    expect(decodedPdf).toContain('Trim left -1 3/4" (45° miter)');
+    expect(decodedPdf).toContain('Roll 90°');
+    expect(decodedPdf).toContain('Rip to 3/4" thick');
+    expect(decodedPdf).toContain('rip 3/4" thick');
+
+    // `-> post` and `-> slat` appear ONLY once each (never on Roll 90° steps)
+    const arrowPostMatches = decodedPdf.match(/ -> post\)/g) ?? [];
+    const arrowSlatMatches = decodedPdf.match(/ -> slat\)/g) ?? [];
+    expect(arrowPostMatches).toHaveLength(1);
+    expect(arrowSlatMatches).toHaveLength(1);
+
+    // Rolled 90° miter crease emits dashed line operator in PDF
+    expect(rawPdf).toMatch(/\[[0-9.]+ [0-9.]+\] 0\.? d/);
+  });
+
   it('sanitizes project names into clean download filenames', () => {
     expect(buildPlanPdfFileName('Sawhorse')).toBe('sawhorse-plan.pdf');
     expect(buildPlanPdfFileName('Shop Workbench #2!')).toBe('shop-workbench-2-plan.pdf');

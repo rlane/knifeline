@@ -25,6 +25,7 @@ import {
   computeCrosscutNormal,
   computeRipNormal,
   createBoxPart,
+  rotateVecAroundX,
   splitPartByPlane,
   vec3,
   vecAdd,
@@ -67,6 +68,14 @@ export interface EvaluateOptions {
   explodeGap?: number;
 }
 
+type RollAngle = 0 | 90 | 180 | 270;
+
+function normalizeRollDeg(deg: number): RollAngle {
+  const mod = ((Math.round(deg) % 360) + 360) % 360;
+  if (mod === 90 || mod === 180 || mod === 270) return mod;
+  return 0;
+}
+
 interface WorkingPiece {
   key: string;
   /** User-facing part name if named, or undefined if anonymous (`@` / unnamed stock) */
@@ -74,6 +83,8 @@ interface WorkingPiece {
   discarded: boolean;
   stockIndex: number;
   sourceLine: number;
+  /** Cumulative 90° roll around grain axis +X (board stays flat; saw plane rotates by R_X(-rollDeg)) */
+  rollDeg: RollAngle;
   /** Uncentered stock-local polyhedron */
   part: ConvexPart;
 }
@@ -95,13 +106,21 @@ interface SplitNode {
 
 type TreeNode = LeafNode | SplitNode;
 
-function formatCutLabel(distance: number, miterDeg: number, bevelDeg: number): string {
+function formatCutLabel(
+  distance: number,
+  miterDeg: number,
+  bevelDeg: number,
+  rollDeg: RollAngle = 0,
+): string {
   const parts = [formatInches(distance)];
   if (Math.abs(miterDeg) > 1e-6) {
     parts.push(`${formatAngle(miterDeg)} miter`);
   }
   if (Math.abs(bevelDeg) > 1e-6) {
     parts.push(`${formatAngle(bevelDeg)} bevel`);
+  }
+  if (rollDeg !== 0) {
+    parts.push(`rolled ${rollDeg}°`);
   }
   return parts.join(' · ');
 }
@@ -290,6 +309,7 @@ export function evaluateCutScript(
     part: ConvexPart,
     stockIndex: number,
     lineNumber: number,
+    rollDeg: RollAngle,
   ): WorkingPiece => {
     const key = allocKey(
       binding.kind === 'part'
@@ -315,6 +335,7 @@ export function evaluateCutScript(
       discarded,
       stockIndex,
       sourceLine: lineNumber,
+      rollDeg,
       part: {
         ...part,
         id: displayId,
@@ -349,6 +370,7 @@ export function evaluateCutScript(
           discarded: isDiscarded,
           stockIndex,
           sourceLine: stmt.lineNumber,
+          rollDeg: 0,
           part: box,
         };
 
@@ -379,6 +401,14 @@ export function evaluateCutScript(
         break;
       }
 
+      case 'roll': {
+        if (!activeKey) continue;
+        const active = pieces.get(activeKey);
+        if (!active) continue;
+        active.rollDeg = normalizeRollDeg(active.rollDeg + stmt.deg);
+        break;
+      }
+
       case 'trim': {
         if (!activeKey) continue;
         const active = pieces.get(activeKey);
@@ -390,9 +420,11 @@ export function evaluateCutScript(
             ? bbox.min.x + stmt.distance
             : bbox.max.x - stmt.distance;
 
-        // Outward normal of the kept piece pointing toward the discarded end
+        // Outward normal of the kept piece pointing toward the discarded end,
+        // rotated by R_X(-rollDeg) into flat-board stock space
         const baseNormal = computeCrosscutNormal(stmt.miterDeg, stmt.bevelDeg, 'left');
-        const keepOutNormal = stmt.end === 'left' ? vecNeg(baseNormal) : baseNormal;
+        const sawKeepOutNormal = stmt.end === 'left' ? vecNeg(baseNormal) : baseNormal;
+        const keepOutNormal = rotateVecAroundX(sawKeepOutNormal, -active.rollDeg);
         const dKeep = anchorCutPlane(active.part, keepOutNormal, 'x', targetX);
 
         const cutMeta: CutMeta = {
@@ -402,6 +434,7 @@ export function evaluateCutScript(
           bevelDeg: stmt.bevelDeg,
           side: stmt.end,
           distance: stmt.distance,
+          rollDeg: active.rollDeg,
         };
         const wasteCutMeta: CutMeta = {
           ...cutMeta,
@@ -439,7 +472,7 @@ export function evaluateCutScript(
           measuredDistance: stmt.distance,
           miterDeg: stmt.miterDeg,
           bevelDeg: stmt.bevelDeg,
-          label: formatCutLabel(stmt.distance, stmt.miterDeg, stmt.bevelDeg),
+          label: formatCutLabel(stmt.distance, stmt.miterDeg, stmt.bevelDeg, active.rollDeg),
         };
         cutPlanes.push(cutPlane);
 
@@ -464,7 +497,7 @@ export function evaluateCutScript(
           break;
         }
 
-        // Update active piece in place (preserving name, discarded flag, and active status)
+        // Update active piece in place (preserving name, discarded flag, rollDeg, and active status)
         const keptKey = allocKey('trim_keep');
         const keptPiece: WorkingPiece = {
           ...active,
@@ -491,6 +524,7 @@ export function evaluateCutScript(
             discarded: true,
             stockIndex: active.stockIndex,
             sourceLine: stmt.lineNumber,
+            rollDeg: active.rollDeg,
             part: {
               ...wasteRes.part,
               id: `__trim_L${stmt.lineNumber}_${nextKeyId}`,
@@ -528,7 +562,8 @@ export function evaluateCutScript(
             ? bbox.min.x + stmt.distance
             : bbox.max.x - stmt.distance;
 
-        const nCut = computeCrosscutNormal(stmt.miterDeg, stmt.bevelDeg, stmt.from);
+        const sawCutNormal = computeCrosscutNormal(stmt.miterDeg, stmt.bevelDeg, stmt.from);
+        const nCut = rotateVecAroundX(sawCutNormal, -active.rollDeg);
         const dCut = anchorCutPlane(active.part, nCut, 'x', targetX);
 
         const cutMetaA: CutMeta = {
@@ -538,6 +573,7 @@ export function evaluateCutScript(
           bevelDeg: stmt.bevelDeg,
           side: stmt.from === 'left' ? 'right' : 'left',
           distance: stmt.distance,
+          rollDeg: active.rollDeg,
         };
         const cutMetaB: CutMeta = {
           ...cutMetaA,
@@ -567,7 +603,7 @@ export function evaluateCutScript(
           measuredDistance: stmt.distance,
           miterDeg: stmt.miterDeg,
           bevelDeg: stmt.bevelDeg,
-          label: formatCutLabel(stmt.distance, stmt.miterDeg, stmt.bevelDeg),
+          label: formatCutLabel(stmt.distance, stmt.miterDeg, stmt.bevelDeg, active.rollDeg),
         };
         cutPlanes.push(cutPlane);
 
@@ -577,8 +613,20 @@ export function evaluateCutScript(
           namedLookup.delete(active.name);
         }
 
-        const wpA = makeOutputPiece(stmt.outA, split.partA, active.stockIndex, stmt.lineNumber);
-        const wpB = makeOutputPiece(stmt.outB, split.partB, active.stockIndex, stmt.lineNumber);
+        const wpA = makeOutputPiece(
+          stmt.outA,
+          split.partA,
+          active.stockIndex,
+          stmt.lineNumber,
+          active.rollDeg,
+        );
+        const wpB = makeOutputPiece(
+          stmt.outB,
+          split.partB,
+          active.stockIndex,
+          stmt.lineNumber,
+          active.rollDeg,
+        );
 
         replaceLeafWithSplit(active.key, nCut, wpA.key, wpB.key, cutPlane);
 
@@ -598,13 +646,43 @@ export function evaluateCutScript(
         if (!active) continue;
 
         const bbox = computeBoundingBox(active.part.faces);
-        const targetZ =
-          stmt.from === 'front'
-            ? bbox.max.z - stmt.width
-            : bbox.min.z + stmt.width;
+        const sawRipNormal = computeRipNormal(stmt.bevelDeg, stmt.from);
+        const nRip = rotateVecAroundX(sawRipNormal, -active.rollDeg);
 
-        const nRip = computeRipNormal(stmt.bevelDeg, stmt.from);
-        const dRip = anchorCutPlane(active.part, nRip, 'z', targetZ);
+        let ripAxis: 'y' | 'z';
+        let targetCoord: number;
+        let remainingSpan: number;
+        let spanLabel: 'width' | 'thickness';
+
+        if (active.rollDeg === 0) {
+          ripAxis = 'z';
+          targetCoord =
+            stmt.from === 'front' ? bbox.max.z - stmt.width : bbox.min.z + stmt.width;
+          remainingSpan = bbox.size.z;
+          spanLabel = 'width';
+        } else if (active.rollDeg === 180) {
+          ripAxis = 'z';
+          targetCoord =
+            stmt.from === 'front' ? bbox.min.z + stmt.width : bbox.max.z - stmt.width;
+          remainingSpan = bbox.size.z;
+          spanLabel = 'width';
+        } else if (active.rollDeg === 90) {
+          // Saw +Z (front) maps via R_X(-90°) to board +Y (top)
+          ripAxis = 'y';
+          targetCoord =
+            stmt.from === 'front' ? bbox.max.y - stmt.width : bbox.min.y + stmt.width;
+          remainingSpan = bbox.size.y;
+          spanLabel = 'thickness';
+        } else {
+          // rollDeg === 270: saw +Z (front) maps via R_X(-270°) to board -Y (bottom)
+          ripAxis = 'y';
+          targetCoord =
+            stmt.from === 'front' ? bbox.min.y + stmt.width : bbox.max.y - stmt.width;
+          remainingSpan = bbox.size.y;
+          spanLabel = 'thickness';
+        }
+
+        const dRip = anchorCutPlane(active.part, nRip, ripAxis, targetCoord);
 
         const cutMetaA: CutMeta = {
           lineNumber: stmt.lineNumber,
@@ -613,6 +691,7 @@ export function evaluateCutScript(
           bevelDeg: stmt.bevelDeg,
           side: stmt.from === 'front' ? 'back' : 'front',
           distance: stmt.width,
+          rollDeg: active.rollDeg,
         };
         const cutMetaB: CutMeta = {
           ...cutMetaA,
@@ -624,12 +703,19 @@ export function evaluateCutScript(
           diagnostics.push({
             lineNumber: stmt.lineNumber,
             severity: 'error',
-            message: `rip ${formatInches(stmt.width)} exceeds remaining width ${formatInches(bbox.size.z)}`,
+            message: `rip ${formatInches(stmt.width)} exceeds remaining ${spanLabel} ${formatInches(remainingSpan)}`,
           });
           continue;
         }
 
         const planeCenter = projectPointToPlane(bbox.center, nRip, dRip);
+        const ripPlaneSize =
+          Math.abs(nRip.y) >= 0.99
+            ? { width: bbox.size.z + 2, height: bbox.size.x + 2 }
+            : {
+                width: bbox.size.x + 2,
+                height: (ripAxis === 'y' ? bbox.size.z : bbox.size.y) + 2,
+              };
         const cutPlane: CutPlaneMeta = {
           lineNumber: stmt.lineNumber,
           stockIndex: active.stockIndex,
@@ -638,11 +724,11 @@ export function evaluateCutScript(
           distance: dRip,
           center: planeCenter,
           explodeOffset: vec3(0, 0, 0),
-          size: { width: bbox.size.x + 2, height: bbox.size.y + 2 },
+          size: ripPlaneSize,
           measuredDistance: stmt.width,
           miterDeg: 0,
           bevelDeg: stmt.bevelDeg,
-          label: formatCutLabel(stmt.width, 0, stmt.bevelDeg),
+          label: formatCutLabel(stmt.width, 0, stmt.bevelDeg, active.rollDeg),
         };
         cutPlanes.push(cutPlane);
 
@@ -652,8 +738,20 @@ export function evaluateCutScript(
           namedLookup.delete(active.name);
         }
 
-        const wpA = makeOutputPiece(stmt.outA, split.partA, active.stockIndex, stmt.lineNumber);
-        const wpB = makeOutputPiece(stmt.outB, split.partB, active.stockIndex, stmt.lineNumber);
+        const wpA = makeOutputPiece(
+          stmt.outA,
+          split.partA,
+          active.stockIndex,
+          stmt.lineNumber,
+          active.rollDeg,
+        );
+        const wpB = makeOutputPiece(
+          stmt.outB,
+          split.partB,
+          active.stockIndex,
+          stmt.lineNumber,
+          active.rollDeg,
+        );
 
         replaceLeafWithSplit(active.key, nRip, wpA.key, wpB.key, cutPlane);
 

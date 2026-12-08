@@ -27,7 +27,7 @@ import {
 } from '../viewport/CutPreviewScene';
 import { DslHelpModal } from './DslHelpModal';
 
-const PRIMARY_KEYWORDS = new Set(['stock', 'select', 'trim', 'crosscut', 'rip']);
+const PRIMARY_KEYWORDS = new Set(['stock', 'select', 'roll', 'trim', 'crosscut', 'rip']);
 const MODIFIER_KEYWORDS = new Set([
   'from',
   'left',

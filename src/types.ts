@@ -30,6 +30,8 @@ export interface CutMeta {
   side?: 'left' | 'right' | 'front' | 'back';
   /** Exact requested cut distance/offset in inches (may be negative for dog-ear trims) */
   distance?: number;
+  /** Cumulative 90° board roll around grain axis X active when this cut was made */
+  rollDeg?: 0 | 90 | 180 | 270;
 }
 
 export interface Face {
@@ -220,7 +222,7 @@ export interface BoardCutSegment {
 }
 
 export interface BoardCutStep {
-  kind: 'rip' | 'crosscut' | 'trim' | 'square' | 'use-full';
+  kind: 'rip' | 'crosscut' | 'trim' | 'square' | 'roll' | 'use-full';
   /** Clean single-line cut instruction (WinAnsi-safe for jsPDF Helvetica) */
   description: string;
   /** Set ONLY on the final cut that produces a finished piece */
@@ -236,6 +238,8 @@ export interface BoardCutPlan {
   stockProfile: StockProfile;
   /** Present when parts on this board are ripped narrower than stockProfile.width */
   rippedWidth?: number;
+  /** Present when parts on this board are resawn thinner than stockProfile.thickness */
+  rippedThickness?: number;
   /** Human-readable header label (e.g. '2x4' or '2x4 (rip to 1 1/2")') */
   headerLabel: string;
   /** Purchased raw board length in inches (96, 120, 144, 168, 192, or custom) */
@@ -268,6 +272,7 @@ export interface PartsScheduleRow {
   quantity: number;
   stockLabel: string;
   rippedWidth?: number;
+  rippedThickness?: number;
   cutLength: number;
   leftEnd: EndCutSpec;
   rightEnd: EndCutSpec;

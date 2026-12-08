@@ -75,6 +75,42 @@ export function vecDistSq(a: Vec3, b: Vec3): number {
   return dx * dx + dy * dy + dz * dz;
 }
 
+function cleanZero(n: number): number {
+  return Object.is(n, -0) || n === 0 ? 0 : n;
+}
+
+/**
+ * Right-handed rotation of `v` around the grain axis `+X` by `deg` degrees:
+ *   R_X(θ) · (x, y, z)^T = (x, y cos θ - z sin θ, y sin θ + z cos θ)^T
+ *
+ * Uses exact integer cos/sin values for multiples of 90° to guarantee zero
+ * floating-point drift on 90° board roll operations.
+ */
+export function rotateVecAroundX(v: Vec3, deg: number): Vec3 {
+  const nearestQuarter = Math.round(deg / 90);
+  if (Math.abs(deg - nearestQuarter * 90) < 1e-9) {
+    const mod = ((nearestQuarter % 4) + 4) % 4;
+    switch (mod) {
+      case 0:
+        return { x: cleanZero(v.x), y: cleanZero(v.y), z: cleanZero(v.z) };
+      case 1: // +90°: cos = 0, sin = 1
+        return { x: cleanZero(v.x), y: cleanZero(-v.z), z: cleanZero(v.y) };
+      case 2: // 180°: cos = -1, sin = 0
+        return { x: cleanZero(v.x), y: cleanZero(-v.y), z: cleanZero(-v.z) };
+      default: // 270° (-90°): cos = 0, sin = -1
+        return { x: cleanZero(v.x), y: cleanZero(v.z), z: cleanZero(-v.y) };
+    }
+  }
+  const rad = deg * DEG_TO_RAD;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  return {
+    x: cleanZero(v.x),
+    y: cleanZero(v.y * c - v.z * s),
+    z: cleanZero(v.y * s + v.z * c),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Polygon & Polyhedron metrics
 // ---------------------------------------------------------------------------
@@ -369,12 +405,13 @@ export function computeRipNormal(
  * Given the unit outward normal `keepOutNormal` of the new cut face on the kept
  * piece (`keepOutNormal · p <= dKeep`), returns the plane constant `dKeep` so that
  * the kept piece's extreme long-point extent along `axis` (`'x'` for crosscut/trim,
- * `'z'` for rip) equals `targetCoord` with zero discontinuity as `dist -> 0`.
+ * `'z'` for flat rip, `'y'` for 90°/270°-rolled resaw rip) equals `targetCoord`
+ * with zero discontinuity as `dist -> 0`.
  */
 export function anchorCutPlane(
   part: ConvexPart,
   keepOutNormal: Vec3,
-  axis: 'x' | 'z',
+  axis: 'x' | 'y' | 'z',
   targetCoord: number,
 ): number {
   const bbox = computeBoundingBox(part.faces);
@@ -386,6 +423,15 @@ export function anchorCutPlane(
     for (const y of ys) {
       for (const z of zs) {
         const dotVal = vecDot(keepOutNormal, vec3(targetCoord, y, z));
+        if (dotVal < minDot) minDot = dotVal;
+      }
+    }
+  } else if (axis === 'y') {
+    const xs = [bbox.min.x, bbox.max.x];
+    const zs = [bbox.min.z, bbox.max.z];
+    for (const x of xs) {
+      for (const z of zs) {
+        const dotVal = vecDot(keepOutNormal, vec3(x, targetCoord, z));
         if (dotVal < minDot) minDot = dotVal;
       }
     }

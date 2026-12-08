@@ -754,3 +754,178 @@ describe('Optional stock length (default 8\' / 96")', () => {
     }
   });
 });
+
+describe('roll [<deg>] command (90° saw-plane rotation)', () => {
+  it('parses default 90° and signed multiples of 90° while rejecting non-90° angles and missing active piece', () => {
+    const validScript = `
+      stock 2x4 8'
+      roll
+      roll -90
+      roll 180
+      roll 270
+      roll -180°
+      roll -270deg
+      roll 90 deg
+    `;
+    const parsed = parseCutScript(validScript);
+    expect(parsed.diagnostics).toEqual([]);
+    const rollStmts = parsed.statements.filter((s) => s.kind === 'roll');
+    expect(rollStmts.map((s) => s.deg)).toEqual([90, -90, 180, 270, -180, -270, 90]);
+
+    // Reject non-multiples of 90°
+    for (const badAngle of ['45', '-45°', '30deg', '135', '90.5']) {
+      const badRes = parseCutScript(`stock 2x4 8'\nroll ${badAngle}`);
+      expect(badRes.diagnostics, `Expected error for roll ${badAngle}`).toHaveLength(1);
+      expect(badRes.diagnostics[0].lineNumber).toBe(2);
+      expect(badRes.diagnostics[0].severity).toBe('error');
+      expect(badRes.diagnostics[0].message).toContain('roll angle must be a multiple of 90°');
+    }
+
+    // Reject missing active piece (at start and after split without @)
+    const noStockRes = parseCutScript(`roll`);
+    expect(noStockRes.diagnostics).toHaveLength(1);
+    expect(noStockRes.diagnostics[0].lineNumber).toBe(1);
+    expect(noStockRes.diagnostics[0].message).toMatch(/active piece/i);
+
+    const afterClearRes = parseCutScript(`
+      stock 2x4 8'
+      crosscut 12" -> a, _
+      roll
+    `);
+    expect(afterClearRes.diagnostics).toHaveLength(1);
+    expect(afterClearRes.diagnostics[0].lineNumber).toBe(4);
+    expect(afterClearRes.diagnostics[0].message).toMatch(/active piece/i);
+  });
+
+  it('produces an exact 4-sided pyramid cap on a 4x4 post with exact volume, Euler topology, and center apex', () => {
+    const script = `
+      stock 4x4 4'
+      crosscut 12" -> @post, _
+      trim left -1 3/4" miter 45
+      roll
+      trim left -1 3/4" miter 45
+      roll
+      trim left -1 3/4" miter 45
+      roll
+      trim left -1 3/4" miter 45
+    `;
+    const res = evaluateCutScript(script, 0.125);
+    expect(res.diagnostics).toEqual([]);
+    expect(Array.from(res.parts.keys())).toEqual(['post']);
+
+    const post = res.parts.get('post')!;
+    expect(post.stockProfile.label).toBe('4x4');
+    expect(post.dimensions.length).toBeCloseTo(12, 6);
+    expect(post.dimensions.thickness).toBeCloseTo(3.5, 6);
+    expect(post.dimensions.width).toBeCloseTo(3.5, 6);
+
+    // Exact watertight topology: 1 apex + 4 mid corners + 4 base corners = 9 V, 16 E, 9 F -> V - E + F = 2
+    const topo = computeEulerCharacteristic(post);
+    expect(topo.euler).toBe(2);
+    expect(topo.V).toBe(9);
+    expect(topo.E).toBe(16);
+    expect(topo.F).toBe(9);
+
+    // Exact 4 sloped pyramid faces hitting +Z, +Y, -Z, -Y with rollDeg = 0, 90, 180, 270
+    const trimFaces = post.faces.filter((f) => f.origin === 'cut' && f.cutMeta?.kind === 'trim');
+    expect(trimFaces).toHaveLength(4);
+    expect(trimFaces.map((f) => f.cutMeta?.rollDeg).sort((a, b) => (a ?? 0) - (b ?? 0))).toEqual([
+      0, 90, 180, 270,
+    ]);
+
+    const s = Math.SQRT1_2;
+    const expectedNormals = [
+      { x: -s, y: 0, z: s }, // roll 0 (+Z)
+      { x: -s, y: s, z: 0 }, // roll 90 (+Y)
+      { x: -s, y: 0, z: -s }, // roll 180 (-Z)
+      { x: -s, y: -s, z: 0 }, // roll 270 (-Y)
+    ];
+    for (const expected of expectedNormals) {
+      const match = trimFaces.find(
+        (f) =>
+          Math.abs(f.normal.x - expected.x) < 1e-6 &&
+          Math.abs(f.normal.y - expected.y) < 1e-6 &&
+          Math.abs(f.normal.z - expected.z) < 1e-6,
+      );
+      expect(match, `Missing pyramid face normal (${expected.x}, ${expected.y}, ${expected.z})`).toBeDefined();
+    }
+
+    // Exact analytical volume: 12*3.5*3.5 - (2/3)*(3.5*3.5*1.75) = 147 - 14.29166667 = 132.70833333 cu in
+    const expectedVolume = 12 * 3.5 * 3.5 - (2 / 3) * (3.5 * 3.5 * 1.75);
+    expect(computePartVolume(post)).toBeCloseTo(expectedVolume, 6);
+    expect(computePartVolume(post)).toBeCloseTo(132.708333, 5);
+
+    // Exact center apex vertex in stock space: (0, 1.75, 1.75)
+    const sc = post.previewTransform.stockCenter;
+    const stockApexVerts: Vec3[] = [];
+    for (const face of trimFaces) {
+      for (const v of face.vertices) {
+        const sv = { x: v.x + sc.x, y: v.y + sc.y, z: v.z + sc.z };
+        if (Math.abs(sv.x) < 1e-5) {
+          stockApexVerts.push(sv);
+        }
+      }
+    }
+    expect(stockApexVerts.length).toBe(4);
+    for (const apex of stockApexVerts) {
+      expect(apex.x).toBeCloseTo(0, 6);
+      expect(apex.y).toBeCloseTo(1.75, 6);
+      expect(apex.z).toBeCloseTo(1.75, 6);
+    }
+
+    // Cursor-synced cutPlanes exist for all 5 cuts with accurate rotated normals
+    expect(res.cutPlanes).toHaveLength(5);
+    const trimPlanes = res.cutPlanes.filter((cp) => cp.kind === 'trim');
+    expect(trimPlanes).toHaveLength(4);
+    for (const cp of trimPlanes) {
+      expect(vecDot(cp.normal, cp.center)).toBeCloseTo(cp.distance, 6);
+    }
+  });
+
+  it('resaws 2x4 thickness cleanly with roll + rip 3/4" and inherits rollDeg across splits', () => {
+    const script = `
+      stock 2x4 8'
+      roll
+      rip 3/4" -> thin, rem
+    `;
+    const res = evaluateCutScript(script, 0.125);
+    expect(res.diagnostics).toEqual([]);
+
+    const thin = res.parts.get('thin')!;
+    const rem = res.parts.get('rem')!;
+    expect(thin.stockProfile.label).toBe('2x4');
+    expect(thin.dimensions.thickness).toBeCloseTo(0.75, 6);
+    expect(thin.dimensions.width).toBeCloseTo(3.5, 6);
+    expect(thin.dimensions.length).toBeCloseTo(96, 6);
+    expect(computeEulerCharacteristic(thin).euler).toBe(2);
+
+    // Remainder absorbs exact 1/8" kerf: 1.5 - 0.75 - 0.125 = 0.625"
+    expect(rem.dimensions.thickness).toBeCloseTo(0.625, 6);
+    expect(rem.dimensions.width).toBeCloseTo(3.5, 6);
+
+    const ripFace = thin.faces.find((f) => f.origin === 'cut' && f.cutMeta?.kind === 'rip')!;
+    expect(ripFace).toBeDefined();
+    expect(ripFace.cutMeta?.rollDeg).toBe(90);
+    expect(ripFace.normal.y).toBeCloseTo(-1, 6);
+
+    // Verify rollDeg inheritance and roll 270 / roll 180 rip directions
+    const inheritScript = `
+      stock 2x4 4'
+      roll 270
+      rip 1/2" -> @bottom_slat, _
+      crosscut 24" miter 30 -> final_slat, _
+    `;
+    const inheritRes = evaluateCutScript(inheritScript, 0.125);
+    expect(inheritRes.diagnostics).toEqual([]);
+    const finalSlat = inheritRes.parts.get('final_slat')!;
+    expect(finalSlat.dimensions.thickness).toBeCloseTo(0.5, 6);
+    expect(finalSlat.dimensions.width).toBeCloseTo(3.5, 6);
+    expect(finalSlat.dimensions.length).toBeCloseTo(24, 6);
+    // At roll 270, front maps to -Y (bottom), so bottom_slat sits at y in [0, 0.5] -> stockCenter.y = 0.25
+    expect(finalSlat.previewTransform.stockCenter.y).toBeCloseTo(0.25, 6);
+    const crosscutFace = finalSlat.faces.find(
+      (f) => f.origin === 'cut' && f.cutMeta?.kind === 'crosscut',
+    )!;
+    expect(crosscutFace.cutMeta?.rollDeg).toBe(270);
+  });
+});

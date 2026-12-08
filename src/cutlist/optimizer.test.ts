@@ -1276,3 +1276,146 @@ rip 1.5" -> lane_b, _`;
     expect(twoLaneRes.boards).toHaveLength(2);
   });
 });
+
+describe('Rolled cuts & explicit Roll steps in cut list', () => {
+  const PYRAMID_POST_DSL = `stock 4x4 4'
+crosscut 12" -> @post, _
+trim left -1 3/4" miter 45
+roll
+trim left -1 3/4" miter 45
+roll
+trim left -1 3/4" miter 45
+roll
+trim left -1 3/4" miter 45`;
+
+  it('emits explicit Roll 90° steps between the 4 pyramid trims with -> post ONLY on the final trim and dashed bevelLines', () => {
+    const evalRes = evaluateCutScript(PYRAMID_POST_DSL, 0.125);
+    expect(evalRes.diagnostics).toEqual([]);
+
+    const post = evalRes.parts.get('post')!;
+    const shape = extractTopDownOutline(post);
+    expect(shape.outline).toBeDefined();
+    expect(shape.outline).toHaveLength(5);
+    // 90°-rolled miter faces have |normal.y| > 1e-3 -> emit dashed crease at x = 1.75"
+    expect(shape.bevelLines).toBeDefined();
+    expect(shape.bevelLines!.length).toBeGreaterThanOrEqual(1);
+    expect(shape.bevelLines![0].x1).toBeCloseTo(1.75, 3);
+    expect(shape.bevelLines![0].x2).toBeCloseTo(1.75, 3);
+
+    const cutList = optimizeCutList(evalRes.parts, makeInstances('post', 1), 0.125);
+    expect(cutList.boards).toHaveLength(1);
+
+    const board = cutList.boards[0];
+    expect(board.steps).toEqual([
+      {
+        kind: 'crosscut',
+        description: 'Crosscut at 12" (12" long, Square)',
+        partId: 'post',
+      },
+      {
+        kind: 'trim',
+        description: 'Trim left -1 3/4" (45° miter)',
+        partId: 'post',
+      },
+      {
+        kind: 'roll',
+        description: 'Roll 90°',
+        partId: 'post',
+      },
+      {
+        kind: 'trim',
+        description: 'Trim left -1 3/4" (45° miter)',
+        partId: 'post',
+      },
+      {
+        kind: 'roll',
+        description: 'Roll 90°',
+        partId: 'post',
+      },
+      {
+        kind: 'trim',
+        description: 'Trim left -1 3/4" (45° miter)',
+        partId: 'post',
+      },
+      {
+        kind: 'roll',
+        description: 'Roll 90°',
+        partId: 'post',
+      },
+      {
+        kind: 'trim',
+        description: 'Trim left -1 3/4" (45° miter)',
+        partId: 'post',
+        finishedPartId: 'post',
+      },
+    ]);
+
+    // Verify no roll step ever receives finishedPartId
+    expect(board.steps.filter((s) => s.kind === 'roll')).toHaveLength(3);
+    expect(board.steps.filter((s) => s.kind === 'roll' && s.finishedPartId)).toHaveLength(0);
+    expect(board.steps.filter((s) => s.finishedPartId === 'post')).toHaveLength(1);
+  });
+
+  it('notes resawn 2x4 thickness rips cleanly in BoardCutPlan and steps (Roll 90° -> Rip to 3/4" thick)', () => {
+    const resawDsl = `stock 2x4 8'
+roll
+rip 3/4" -> @thin, _
+crosscut 24" -> slat, _`;
+    const evalRes = evaluateCutScript(resawDsl, 0.125);
+    expect(evalRes.diagnostics).toEqual([]);
+
+    const cutList = optimizeCutList(evalRes.parts, makeInstances('slat', 1), 0.125);
+    expect(cutList.boards).toHaveLength(1);
+    const board = cutList.boards[0];
+    expect(board.rippedThickness).toBeCloseTo(0.75, 4);
+    expect(board.headerLabel).toBe('2x4 (rip to 3/4" thick)');
+    expect(board.steps).toEqual([
+      {
+        kind: 'roll',
+        description: 'Roll 90°',
+        partId: '',
+      },
+      {
+        kind: 'rip',
+        description: 'Rip to 3/4" thick',
+        partId: '',
+      },
+      {
+        kind: 'crosscut',
+        description: 'Crosscut at 24" (24" long, Square)',
+        partId: 'slat',
+        finishedPartId: 'slat',
+      },
+    ]);
+    expect(cutList.schedule[0].rippedThickness).toBeCloseTo(0.75, 4);
+    expect(cutList.bom[0].rippedNote).toBe('rip to 3/4" thick');
+  });
+
+  it('computes shortest 90° roll turns (Roll -90° and Roll 180°) for rolled angled cuts', () => {
+    const dsl = `stock 2x4 8'
+roll -90
+crosscut 20" miter 30 -> left_rolled, _
+
+stock 2x4 8'
+roll 180
+crosscut 20" miter 30 -> flipped, _`;
+    const evalRes = evaluateCutScript(dsl, 0.125);
+    expect(evalRes.diagnostics).toEqual([]);
+
+    const resNeg90 = optimizeCutList(evalRes.parts, makeInstances('left_rolled', 1), 0.125);
+    expect(resNeg90.boards[0].steps[0]).toEqual({
+      kind: 'roll',
+      description: 'Roll -90°',
+      partId: 'left_rolled',
+    });
+    expect(resNeg90.boards[0].steps[1].finishedPartId).toBe('left_rolled');
+
+    const res180 = optimizeCutList(evalRes.parts, makeInstances('flipped', 1), 0.125);
+    expect(res180.boards[0].steps[0]).toEqual({
+      kind: 'roll',
+      description: 'Roll 180°',
+      partId: 'flipped',
+    });
+    expect(res180.boards[0].steps[1].finishedPartId).toBe('flipped');
+  });
+});

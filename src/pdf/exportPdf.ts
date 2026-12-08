@@ -782,10 +782,15 @@ function renderShoppingListAndSchedulePages(doc: jsPDF, params: PlanPdfParams): 
       doc.setLineWidth(0.006);
       doc.rect(MARGIN_X, y, CONTENT_W, rowH, 'FD');
 
+      const ripParts: string[] = [];
+      if (row.rippedWidth !== undefined) {
+        ripParts.push(`rip ${formatInches(row.rippedWidth)}`);
+      }
+      if (row.rippedThickness !== undefined) {
+        ripParts.push(`rip ${formatInches(row.rippedThickness)} thick`);
+      }
       const stockDisplay =
-        row.rippedWidth !== undefined
-          ? `${row.stockLabel} (rip ${formatInches(row.rippedWidth)})`
-          : row.stockLabel;
+        ripParts.length > 0 ? `${row.stockLabel} (${ripParts.join(', ')})` : row.stockLabel;
 
       const cells = [
         row.partId,
@@ -924,6 +929,18 @@ function resolveBoardSteps(board: BoardCutPlan): BoardCutStep[] {
       partId: '',
     });
   }
+  if (board.rippedThickness !== undefined) {
+    fallback.push({
+      kind: 'roll',
+      description: 'Roll 90°',
+      partId: '',
+    });
+    fallback.push({
+      kind: 'rip',
+      description: `Rip to ${formatInches(board.rippedThickness)} thick`,
+      partId: '',
+    });
+  }
   for (let i = 0; i < board.segments.length; i++) {
     const seg = board.segments[i];
     if (!seg.leftEnd.isSquare) {
@@ -969,7 +986,7 @@ function drawCutChecklistSteps(
     doc.setLineWidth(0.008);
     doc.rect(barX, cbY, CHECKBOX_SIZE, CHECKBOX_SIZE, 'S');
 
-    if (step.finishedPartId) {
+    if (step.finishedPartId && step.kind !== 'roll') {
       const suffix = ` -> ${step.finishedPartId}`;
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(7.6);

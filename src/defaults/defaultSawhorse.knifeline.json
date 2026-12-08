@@ -1,0 +1,165 @@
+{
+  "schemaVersion": 1,
+  "name": "Sawhorse",
+  "settings": {
+    "units": "imperial",
+    "kerf": 0.125,
+    "gridSnap": {
+      "enabled": true,
+      "step": 0.125
+    },
+    "angleSnap": {
+      "enabled": true,
+      "stepDeg": 15
+    }
+  },
+  "cutScript": "# Legs & I-beam crossmembers (2 legs share one 15° bevel cut + 1 crossmember per 8' board)\nstock 2x4\ncrosscut 31 3/4\" bevel 15 -> leg_a, @\ncrosscut 31 3/4\" -> leg_b, @\ncrosscut 32 1/2\" -> crossmember, _\n\n# Trapezoidal leg gussets (9-1/4\" long point, opposite 15° miters across the 3-1/2\" face)\nstock 2x4\ntrim left 0\" miter -15\ncrosscut 9 3/8\" miter 15 -> gusset, _",
+  "assembly": {
+    "instances": [
+      {
+        "id": "0ae8815c-7148-45f3-b3f0-7147404ebc37",
+        "label": "crossmember #1",
+        "partId": "crossmember",
+        "position": [
+          0,
+          26.26495820851207,
+          0
+        ],
+        "quaternion": [
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "id": "1be947f7-ef3b-472c-891a-d041a887c74e",
+        "label": "crossmember #2",
+        "partId": "crossmember",
+        "position": [
+          -8.087406327720034e-15,
+          31.26495820851207,
+          0
+        ],
+        "quaternion": [
+          0,
+          0,
+          -1,
+          6.123233995736766e-17
+        ]
+      },
+      {
+        "id": "41786fce-ead8-4879-8a7c-bcf0b78103f3",
+        "label": "crossmember #3",
+        "partId": "crossmember",
+        "position": [
+          0,
+          28.76495820851207,
+          0
+        ],
+        "quaternion": [
+          0.7071067811865475,
+          0,
+          0,
+          0.7071067811865476
+        ]
+      },
+      {
+        "id": "8cc9a1ae-b23e-4923-9bcc-180207f5e270",
+        "label": "leg_a #1",
+        "partId": "leg_a",
+        "position": [
+          10,
+          15.13995820851207,
+          -5.75
+        ],
+        "quaternion": [
+          -0.5609855267969313,
+          0.43045933457687946,
+          0.560985526796931,
+          -0.4304593345768793
+        ]
+      },
+      {
+        "id": "dfbdd19b-268c-4275-a791-435b42f29945",
+        "label": "leg_a #2",
+        "partId": "leg_a",
+        "position": [
+          -10,
+          15.13995820851207,
+          -5.75
+        ],
+        "quaternion": [
+          -0.5609855267969313,
+          0.43045933457687946,
+          0.560985526796931,
+          -0.4304593345768793
+        ]
+      },
+      {
+        "id": "aa610ae7-e49b-404c-8781-3c90478b8007",
+        "label": "leg_b #1",
+        "partId": "leg_b",
+        "position": [
+          -10,
+          15.13995820851207,
+          5.75
+        ],
+        "quaternion": [
+          0.43045933457687935,
+          0.560985526796931,
+          0.4304593345768794,
+          0.5609855267969313
+        ]
+      },
+      {
+        "id": "83793fbe-3dc3-48ad-88e3-f42aafb3bcec",
+        "label": "leg_b #2",
+        "partId": "leg_b",
+        "position": [
+          10,
+          15.13995820851207,
+          5.75
+        ],
+        "quaternion": [
+          0.43045933457687935,
+          0.560985526796931,
+          0.4304593345768794,
+          0.5609855267969313
+        ]
+      },
+      {
+        "id": "d69ad918-903c-4d45-b2e3-e4ec07d6f5f9",
+        "label": "gusset #1",
+        "partId": "gusset",
+        "position": [
+          12.5,
+          23.76267000058661,
+          -0.00258043919066178
+        ],
+        "quaternion": [
+          0.5000000000000001,
+          -0.49999999999999983,
+          0.5,
+          0.5000000000000001
+        ]
+      },
+      {
+        "id": "62890144-919a-493f-9a96-803a095553a3",
+        "label": "gusset #2",
+        "partId": "gusset",
+        "position": [
+          -12.5,
+          23.75084020790523,
+          -0.0005893442049340059
+        ],
+        "quaternion": [
+          0.5000000000000001,
+          -0.49999999999999983,
+          0.5,
+          0.5000000000000001
+        ]
+      }
+    ]
+  }
+}

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Euler, Quaternion, Vector3 } from 'three';
-import { evaluateCutScript, SAWHORSE_DSL } from '../dsl/evaluator';
+import { DEFAULT_SAWHORSE_DSL } from '../defaults/defaultProject';
+import { evaluateCutScript } from '../dsl/evaluator';
 import { createDefaultSawhorseInstances } from '../store/projectStore';
 import type { ConvexPart, Face, PartInstance, Vec3 } from '../types';
 import {
@@ -1161,7 +1162,7 @@ describe('computeAssemblyExplodeOffsets', () => {
   });
 
   it('separates ALL pairs in the full 9-part default Sawhorse assembly with >= 2" gap, zero AABB overlap, and displayMinY >= 0', () => {
-    const evaluated = evaluateCutScript(SAWHORSE_DSL);
+    const evaluated = evaluateCutScript(DEFAULT_SAWHORSE_DSL);
     const instances = createDefaultSawhorseInstances(evaluated.parts);
     expect(instances).toHaveLength(9);
 

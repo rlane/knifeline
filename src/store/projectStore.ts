@@ -1,6 +1,13 @@
-import { Quaternion, Vector3 } from 'three';
 import { create } from 'zustand';
-import { DEFAULT_KERF, evaluateCutScript, SAWHORSE_DSL } from '../dsl/evaluator';
+import {
+  createDefaultProjectSettings,
+  createDefaultSawhorseInstances,
+  DEFAULT_FILE_NAME,
+  DEFAULT_PROJECT_NAME,
+  DEFAULT_SAWHORSE_DSL,
+} from '../defaults/defaultProject';
+import { evaluateCutScript } from '../dsl/evaluator';
+export { createDefaultSawhorseInstances };
 import {
   alignFacesParallel,
   autoMateInstance,
@@ -190,17 +197,10 @@ export interface ProjectStoreState {
 }
 
 const MAX_UNDO_HISTORY = 100;
-const DEFAULT_PROJECT_NAME = 'Sawhorse';
-const DEFAULT_FILE_NAME = `sawhorse${PROJECT_FILE_EXTENSION}`;
 const NEW_PROJECT_DSL = `# New project\nstock 2x4 8'\n`;
 
 export function createDefaultSettings(): ProjectSettings {
-  return {
-    units: 'imperial',
-    kerf: DEFAULT_KERF,
-    gridSnap: { enabled: true, step: 0.125 },
-    angleSnap: { enabled: true, stepDeg: 15 },
-  };
+  return createDefaultProjectSettings();
 }
 
 function cloneInstance(inst: PartInstance): PartInstance {
@@ -277,261 +277,11 @@ function mergePartCache(
   return merged;
 }
 
-function quatTuple(q: Quaternion): [number, number, number, number] {
-  const n = q.clone().normalize();
-  return [
-    n.x === 0 ? 0 : n.x,
-    n.y === 0 ? 0 : n.y,
-    n.z === 0 ? 0 : n.z,
-    n.w === 0 ? 0 : n.w,
-  ];
-}
-
-function computeWorldBounds(
-  instance: PartInstance,
-  part: ConvexPart,
-): { minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number } {
-  const q = new Quaternion(
-    instance.quaternion[0],
-    instance.quaternion[1],
-    instance.quaternion[2],
-    instance.quaternion[3],
-  ).normalize();
-  const pos = new Vector3(
-    instance.position[0],
-    instance.position[1],
-    instance.position[2],
-  );
-  const v = new Vector3();
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-  let minZ = Infinity;
-  let maxZ = -Infinity;
-
-  for (const face of part.faces) {
-    for (const vertex of face.vertices) {
-      v.set(vertex.x, vertex.y, vertex.z).applyQuaternion(q).add(pos);
-      if (v.x < minX) minX = v.x;
-      if (v.x > maxX) maxX = v.x;
-      if (v.y < minY) minY = v.y;
-      if (v.y > maxY) maxY = v.y;
-      if (v.z < minZ) minZ = v.z;
-      if (v.z > maxZ) maxZ = v.z;
-    }
-  }
-
-  return { minX, maxX, minY, maxY, minZ, maxZ };
-}
-
-/**
- * Builds a clean, realistic pre-assembled Sawhorse resting on the workshop floor (`Y = 0`):
- * - 1 × `top_beam` (standing on edge, 36" long along X)
- * - 4 × `leg` (splayed 15° outward in ±Z with 15° mitered feet sitting flat on `Y = 0`)
- * - 2 × `brace` (horizontal cross-braces spanning between front & back leg pairs)
- * - 2 × `gusset` (triangular end gussets under the top beam)
- */
-export function createDefaultSawhorseInstances(
-  parts: Map<string, ConvexPart>,
-): PartInstance[] {
-  const topBeamPart = parts.get('top_beam');
-  const legPart = parts.get('leg');
-  const bracePart = parts.get('brace');
-  const gussetPart = parts.get('gusset');
-
-  if (!topBeamPart || !legPart) {
-    return [];
-  }
-
-  const instances: PartInstance[] = [];
-  const deg = Math.PI / 180;
-
-  // Leg rotation:
-  // 1) Rz(+90°): local +X (grain) -> +Y, local +Y (1.5" thickness) -> -X, local +Z (3.5" width) -> +Z.
-  // 2) Rx(+15°): tilts grain toward +Z as it rises and rotates the 15° miter end-cut normal
-  //    (cos 15°, 0, -sin 15°) to exact world (0, +1, 0) so the mitered foot sits flat on Y = 0!
-  const qRz90 = new Quaternion().setFromAxisAngle(new Vector3(0, 0, 1), 90 * deg);
-  const qRx15 = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), 15 * deg);
-  const qRy180 = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), 180 * deg);
-
-  const qLegNegZ = qRx15.clone().multiply(qRz90).normalize();
-  const qLegPosZ = qRy180.clone().multiply(qLegNegZ).normalize();
-
-  // Compute exact floor-resting height and top-face Z extent of the rotated leg
-  const probeLeg = dropInstanceToFloor(
-    {
-      id: 'probe',
-      label: 'probe',
-      partId: 'leg',
-      position: [0, 0, 0],
-      quaternion: quatTuple(qLegNegZ),
-    },
-    legPart,
-  );
-  const probeBounds = computeWorldBounds(probeLeg, legPart);
-  const legHeight = probeBounds.maxY;
-
-  // Top beam stands on edge (3.5" tall along Y, 1.5" wide along Z, 36" long along X)
-  const qTopBeam = new Quaternion().setFromAxisAngle(
-    new Vector3(1, 0, 0),
-    90 * deg,
-  );
-  const beamThickness = topBeamPart.dimensions.thickness; // 1.5" (becomes Z width)
-  const beamWidth = topBeamPart.dimensions.width; // 3.5" (becomes Y height)
-  const beamCenterY = Math.max(beamWidth / 2, legHeight - beamWidth / 2);
-
-  instances.push({
-    id: 'sawhorse-top-beam-1',
-    label: 'top_beam #1',
-    partId: 'top_beam',
-    position: [0, beamCenterY, 0],
-    quaternion: quatTuple(qTopBeam),
-  });
-
-  // Compute leg center Z so the top inner edge of each leg meets the side face of top_beam
-  // at Z = ±(beamThickness / 2).
-  // For probeLeg centered at Z = 0, its maxZ vertex sits near the top inner corner.
-  const legCenterZOffset = probeBounds.maxZ + beamThickness / 2;
-  const legXOffset = Math.max(
-    6,
-    topBeamPart.dimensions.length / 2 - legPart.dimensions.thickness * 2.5,
-  ); // 14.25" for a 36" beam
-
-  const legConfigs: Array<{
-    id: string;
-    label: string;
-    x: number;
-    z: number;
-    q: Quaternion;
-  }> = [
-    {
-      id: 'sawhorse-leg-1',
-      label: 'leg #1',
-      x: -legXOffset,
-      z: -legCenterZOffset,
-      q: qLegNegZ,
-    },
-    {
-      id: 'sawhorse-leg-2',
-      label: 'leg #2',
-      x: -legXOffset,
-      z: legCenterZOffset,
-      q: qLegPosZ,
-    },
-    {
-      id: 'sawhorse-leg-3',
-      label: 'leg #3',
-      x: legXOffset,
-      z: -legCenterZOffset,
-      q: qLegNegZ,
-    },
-    {
-      id: 'sawhorse-leg-4',
-      label: 'leg #4',
-      x: legXOffset,
-      z: legCenterZOffset,
-      q: qLegPosZ,
-    },
-  ];
-
-  for (const cfg of legConfigs) {
-    const legInst = dropInstanceToFloor(
-      {
-        id: cfg.id,
-        label: cfg.label,
-        partId: 'leg',
-        position: [cfg.x, 0, cfg.z],
-        quaternion: quatTuple(cfg.q),
-      },
-      legPart,
-    );
-    instances.push(legInst);
-  }
-
-  // Horizontal braces spanning between front and back legs at each end
-  if (bracePart) {
-    // Rotate brace so 14" length runs along Z, 3.5" width runs along Y (vertical), 1.5" thickness along X
-    const qBrace = new Quaternion()
-      .setFromAxisAngle(new Vector3(0, 1, 0), 90 * deg)
-      .multiply(new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), 90 * deg))
-      .normalize();
-    const braceY = Math.max(bracePart.dimensions.width / 2, legHeight * 0.36);
-    const braceX = legXOffset - legPart.dimensions.thickness;
-
-    instances.push(
-      {
-        id: 'sawhorse-brace-1',
-        label: 'brace #1',
-        partId: 'brace',
-        position: [-braceX, braceY, 0],
-        quaternion: quatTuple(qBrace),
-      },
-      {
-        id: 'sawhorse-brace-2',
-        label: 'brace #2',
-        partId: 'brace',
-        position: [braceX, braceY, 0],
-        quaternion: quatTuple(qBrace),
-      },
-    );
-  }
-
-  // Triangular 1x6 gussets mounted on the outer face of each leg pair beneath the beam
-  if (gussetPart) {
-    // Local gusset: 10" base along X, 0.75" thickness along Y, 5" height along Z.
-    // Rotate Ry(90°) * Rx(-90°): local X -> -Z (base along Z), local Y -> -X (thickness along X), local Z -> +Y (apex up).
-    const qGusset = new Quaternion()
-      .setFromAxisAngle(new Vector3(0, 1, 0), 90 * deg)
-      .multiply(
-        new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), -90 * deg),
-      )
-      .normalize();
-
-    const probeGussetBounds = computeWorldBounds(
-      {
-        id: 'probe-gusset',
-        label: 'probe-gusset',
-        partId: 'gusset',
-        position: [0, 0, 0],
-        quaternion: quatTuple(qGusset),
-      },
-      gussetPart,
-    );
-    const beamBottomY = beamCenterY - beamWidth / 2;
-    const gussetX =
-      legXOffset +
-      probeBounds.maxX -
-      probeGussetBounds.minX;
-    const gussetY = Math.max(
-      -probeGussetBounds.minY,
-      beamBottomY - probeGussetBounds.maxY,
-    );
-
-    instances.push(
-      {
-        id: 'sawhorse-gusset-1',
-        label: 'gusset #1',
-        partId: 'gusset',
-        position: [-gussetX, gussetY, 0],
-        quaternion: quatTuple(qGusset),
-      },
-      {
-        id: 'sawhorse-gusset-2',
-        label: 'gusset #2',
-        partId: 'gusset',
-        position: [gussetX, gussetY, 0],
-        quaternion: quatTuple(qGusset),
-      },
-    );
-  }
-
-  return instances;
-}
-
 function buildInitialState() {
   const settings = createDefaultSettings();
-  const evaluation = evaluateCutScript(SAWHORSE_DSL, { kerf: settings.kerf });
+  const evaluation = evaluateCutScript(DEFAULT_SAWHORSE_DSL, {
+    kerf: settings.kerf,
+  });
   const instances = createDefaultSawhorseInstances(evaluation.parts);
   const partCache = mergePartCache(new Map(), evaluation.parts, instances);
 
@@ -546,7 +296,7 @@ function buildInitialState() {
     hasPersistedSession: false,
     editRevision: 0,
     settings,
-    cutScript: SAWHORSE_DSL,
+    cutScript: DEFAULT_SAWHORSE_DSL,
     mode: 'cut-editor' as AppMode,
     activeCursorLine: 1,
     cutPreviewExploded: true,

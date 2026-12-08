@@ -94,7 +94,7 @@ flowchart LR
 
 **Layout & Interactions:**
 - **Left / Main Column (`Optimized Cut List & Shopping List`):**
-  - **Summary KPI Cards:** Raw lumber shopping list (`3 × 2x4 @ 8'-0"`, `1 × 1x6 @ 8'-0"` + total linear feet), overall Material Yield % with progress bar, and active Saw Kerf (`1/8"` + part/board counts).
+  - **Summary KPI Cards:** Raw lumber shopping list (e.g., `3 × 2x4 @ 8'-0"` for the default 9-part stackable I-beam Sawhorse + total linear feet), overall Material Yield % with progress bar, and active Saw Kerf (`1/8"` + part/board counts).
   - **True-Shape 1D Board Cutting Diagrams:** Scaled horizontal boards (`0"` to `96"`, or `120"`/`144"`/`168"`/`192"` when an oversized stock unit requires a longer board) with proportional tick rulers, recessed diagonal-hatched waste tracks, exact **top-down 2D convex hull cut shapes** (`\` positive miters, `/` negative miters, `/ \` triangles, 5-sided dog-ear pentagons) with dashed inner bevel crease lines, centroid/chord-aware labels, dark kerf bars, and diagonal-hatched offcut remainders. Hovering any segment shows exact tape-measure start/end stops and end-cut angles.
   - **Parts Schedule Table:** Summarizes every unique part instantiated in the assembly (`Part`, `Qty`, `Stock`, `Length`, `End Cuts`, including any secondary/dog-ear trims).
 - **Right Column (`PDF Print Preview`):**
@@ -542,14 +542,14 @@ Projects are stored as a single, human-readable JSON file (`.knifeline.json`) di
     "gridSnap": { "enabled": true, "step": 0.125 },
     "angleSnap": { "enabled": true, "stepDeg": 15 }
   },
-  "cutScript": "# Sawhorse top beam, legs, and braces from 2x4 stock\nstock 2x4 8'\n...",
+  "cutScript": "# Legs & I-beam crossmembers (2 legs share one 15° bevel cut + 1 crossmember per 8' board)\nstock 2x4\ncrosscut 31 3/4\" bevel 15 -> leg_a, @\ncrosscut 31 3/4\" -> leg_b, @\ncrosscut 32 1/2\" -> crossmember, _\n\n# Trapezoidal leg gussets (9-1/4\" long point, opposite 15° miters across the 3-1/2\" face)\nstock 2x4\ntrim left 0\" miter -15\ncrosscut 9 3/8\" miter 15 -> gusset, _",
   "assembly": {
     "instances": [
       {
-        "id": "inst-1",
-        "label": "top_beam #1",
-        "partId": "top_beam",
-        "position": [0, 28.25, 0],
+        "id": "0ae8815c-7148-45f3-b3f0-7147404ebc37",
+        "label": "crossmember #1",
+        "partId": "crossmember",
+        "position": [0, 26.265, 0],
         "quaternion": [0, 0, 0, 1]
       }
     ]
@@ -567,7 +567,7 @@ Projects are stored as a single, human-readable JSON file (`.knifeline.json`) di
   - **Browser Storage Drafts (`localStorage`, `knifeline:autosave:v1`):** Debounced (`~400 ms`) on every project edit — plus immediate updates on `Open`, `Save`, and `New`, and synchronous flush on `beforeunload`/`pagehide` — so drafts survive reloads and accidental tab closures even before saving to disk. An untouched first-time boot of the Sawhorse demo does **not** overwrite browser storage.
   - **Direct-to-Disk Autosave (`~1500 ms` debounce):** Whenever an active `FileSystemFileHandle` is attached and `isDirty` is `true`, Knifeline debounces direct writes to the `.knifeline.json` file using a per-handle write serialization lock and coalesced in-flight flush loop so two `createWritable()` calls never overlap and mid-write edits are never dropped. On success, `isDirty` clears, the browser snapshot marks `hasUnsavedDiskChanges: false`, and the Top Bar reflects `Saving…` → `Saved`.
 - **Automatic Reopen & One-Click `Reconnect`:**
-  - On startup (`hydrateFromAutosave()`), Knifeline **synchronously** restores the last `localStorage` snapshot before the first render so returning users land directly where they left off with zero flash of the default Sawhorse demo (while first-time visitors still see Sawhorse).
+  - On startup (`hydrateFromAutosave()`), Knifeline **synchronously** restores the last `localStorage` snapshot before the first render so returning users land directly where they left off with zero flash of the default starter project (while first-time visitors boot directly into the floor-standing 9-part stackable I-beam Sawhorse from `src/defaults/defaultSawhorse.knifeline.json` — `2 × leg_a`, `2 × leg_b`, `3 × crossmember`, `2 × gusset`, optimizing to `3 × 2x4 @ 8'-0"`).
   - Asynchronously, Knifeline inspects IndexedDB for the last `FileSystemFileHandle`:
     - If `queryPermission({ mode: 'read' }) === 'granted'`, it silently reloads the latest file from disk (when no unsaved local draft exists) and attaches `fileHandle` immediately if `'readwrite'` is also granted (flushing any unsaved local draft edits immediately to disk).
     - If permission is `'prompt'`, it keeps the restored browser snapshot active and displays a compact amber-bordered **`Reconnect <fileName>`** button (with dismiss `×`) in the Top Bar; clicking it calls `requestPermission({ mode: 'readwrite' })` and syncs cleanly (flushing local edits if dirty, or reloading fresh from disk if clean).
@@ -614,6 +614,9 @@ woodworking/
     ├── main.tsx
     ├── App.tsx
     ├── types.ts                  # Canonical shared TS interfaces (CutMeta, ConvexPart, BoardCutStep, ...)
+    ├── defaults/
+    │   ├── defaultSawhorse.knifeline.json  # First-run 9-part stackable I-beam Sawhorse starter project
+    │   └── defaultProject.ts     # Typed default starter project loader & floor-elevation helper
     ├── store/
     │   ├── projectStore.ts       # Single Zustand store, command-first state, scoped Assembly undo/redo
     │   └── projectStore.test.ts

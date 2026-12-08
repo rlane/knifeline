@@ -4,23 +4,20 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 
 const SCREENSHOT_DIR = process.env.KNIFELINE_SCREENSHOT_DIR;
 
-const SAWHORSE_DSL = `# Sawhorse top beam, legs, and braces from 2x4 stock
-stock 2x4 8'
-trim left 1/4"
-crosscut 32" miter 15 -> leg, @
-crosscut 36" -> top_beam, @
-crosscut 14" -> brace, _
+const DEFAULT_SAWHORSE_PROJECT = JSON.parse(
+  fs.readFileSync(
+    path.resolve(process.cwd(), 'src/defaults/defaultSawhorse.knifeline.json'),
+    'utf8',
+  ),
+) as { cutScript: string };
 
-# Angle the opposite end of the leg parallel to the first cut (0" long-point trim)
-select leg
-trim left 0" miter 15
+const DEFAULT_SAWHORSE_DSL = DEFAULT_SAWHORSE_PROJECT.cutScript;
 
-# Gussets from 1x6 stock
-stock 1x6 4'
-crosscut 10" miter 45 -> gusset, _
-select gusset
-trim left 0" miter -45
-`;
+// Deterministic instance IDs from src/defaults/defaultSawhorse.knifeline.json
+const TOP_CROSSMEMBER_ID = '1be947f7-ef3b-472c-891a-d041a887c74e'; // crossmember #2 (top I-beam flange)
+const LEG_B1_ID = 'aa610ae7-e49b-404c-8781-3c90478b8007'; // leg_b #1 (front-left 15°-splayed leg)
+const LEG_B2_ID = '83793fbe-3dc3-48ad-88e3-f42aafb3bcec'; // leg_b #2 (front-right 15°-splayed leg)
+const GUSSET_1_ID = 'd69ad918-903c-4d45-b2e3-e4ec07d6f5f9'; // gusset #1 (right trapezoidal gusset)
 
 test.use({ viewport: { width: 1280, height: 800 } });
 
@@ -192,13 +189,13 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     const tracker = await attachErrorTrackers(page);
     await page.goto('/');
 
-    // Resulting Parts tray shows the 4 kept Sawhorse parts and hides `_`
+    // Resulting Parts tray shows the 4 kept I-beam Sawhorse parts and hides `_`
     const tray = page.getByTestId('resulting-parts-tray');
     await expect(tray).toBeVisible();
     await expect(tray).toContainText('Resulting Parts (4)');
-    await expect(page.getByTestId('part-chip-leg')).toBeVisible();
-    await expect(page.getByTestId('part-chip-top_beam')).toBeVisible();
-    await expect(page.getByTestId('part-chip-brace')).toBeVisible();
+    await expect(page.getByTestId('part-chip-leg_a')).toBeVisible();
+    await expect(page.getByTestId('part-chip-leg_b')).toBeVisible();
+    await expect(page.getByTestId('part-chip-crossmember')).toBeVisible();
     await expect(page.getByTestId('part-chip-gusset')).toBeVisible();
     await expect(page.getByTestId('part-chip-_')).toHaveCount(0);
     await expect(page.getByTestId('cut-diagnostics-banner')).toHaveCount(0);
@@ -263,10 +260,10 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await page.keyboard.press('Escape');
     await expect(helpDialog).toHaveCount(0);
 
-    // Edit CodeMirror to remove `@` before a subsequent cut (`-> leg, _` instead of `-> leg, @`)
-    const brokenDsl = SAWHORSE_DSL.replace(
-      'crosscut 32" miter 15 -> leg, @',
-      'crosscut 32" miter 15 -> leg, _',
+    // Edit CodeMirror to remove `@` before a subsequent cut (`-> leg_a, _` instead of `-> leg_a, @`)
+    const brokenDsl = DEFAULT_SAWHORSE_DSL.replace(
+      'crosscut 31 3/4" bevel 15 -> leg_a, @',
+      'crosscut 31 3/4" bevel 15 -> leg_a, _',
     );
     await replaceCodeMirrorContent(page, brokenDsl);
 
@@ -276,10 +273,10 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await expect(diagBanner).toContainText(/active piece/i);
 
     // Restore valid Sawhorse DSL and verify diagnostics clear
-    await replaceCodeMirrorContent(page, SAWHORSE_DSL);
+    await replaceCodeMirrorContent(page, DEFAULT_SAWHORSE_DSL);
     await expect(diagBanner).toHaveCount(0);
-    await expect(page.getByTestId('part-chip-top_beam')).toBeVisible();
-    await expect(page.getByTestId('part-chip-brace')).toBeVisible();
+    await expect(page.getByTestId('part-chip-crossmember')).toBeVisible();
+    await expect(page.getByTestId('part-chip-gusset')).toBeVisible();
 
     await tracker.assertClean(page);
   });
@@ -370,9 +367,9 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     const posZInput = page.getByLabel('Position Z');
 
     // 1. Idle mode: clicking a part selects it, and dragging does NOT move it
-    const beamTopIdle = await pickVisibleFace('sawhorse-top-beam-1', 'top');
+    const beamTopIdle = await pickVisibleFace(TOP_CROSSMEMBER_ID, 'top');
     await page.mouse.click(beamTopIdle.x, beamTopIdle.y);
-    await expect(page.getByLabel('Instance label')).toHaveValue('top_beam #1');
+    await expect(page.getByLabel('Instance label')).toHaveValue('crossmember #2');
     const idleX = await posXInput.inputValue();
     const idleY = await posYInput.inputValue();
     const idleZ = await posZInput.inputValue();
@@ -426,11 +423,11 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await page.getByTestId('camera-view-home').click();
     await waitForAssemblyCameraSettled(page);
 
-    // 3. Spawn a new `brace` part via Parts Library `+ Add`, verify clear floor spawn (0 interferences), then test Always-On Interference Overlay & Auto-Mate in Move mode
-    const braceCard = page.getByTestId('library-part-brace');
-    await expect(braceCard).toContainText('×2');
-    await page.getByTestId('add-part-brace').click();
-    await expect(braceCard).toContainText('×3');
+    // 3. Spawn a new `gusset` part via Parts Library `+ Add`, verify clear floor spawn (0 interferences), then test Always-On Interference Overlay & Auto-Mate in Move mode
+    const gussetCard = page.getByTestId('library-part-gusset');
+    await expect(gussetCard).toContainText('×2');
+    await page.getByTestId('add-part-gusset').click();
+    await expect(gussetCard).toContainText('×3');
     await expect(posYInput).toHaveValue('3/4"');
     expect(
       await page.evaluate(() => window.__knifelineAssemblyTest!.getInterferenceCount()),
@@ -443,7 +440,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await expect(autoMateBtn).toBeVisible();
     await expect(autoMateBtn).toBeEnabled();
 
-    // Move `brace #3` so it visibly intersects `top_beam #1` (partial overlap for unmistakable red crosshatch) -> interference count > 0
+    // Move `gusset #3` so it visibly intersects `crossmember #2` (partial overlap for unmistakable red crosshatch) -> interference count > 0
     await posXInput.click();
     await posXInput.fill('0"');
     await posXInput.press('Enter');
@@ -468,17 +465,16 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     );
     await maybeCaptureScreenshot(page, 'assembly-interference-automate.png');
 
-    // Center `brace #3` at Z = 0" and overlap the top face of `top_beam #1` by 3/16" (< 1/4") -> click Auto-Mate to snap flush onto top_beam & clear interference!
+    // Center `gusset #3` at Z = 0" and overlap the top face of `crossmember #2` by 3/16" (< 1/4") -> click Auto-Mate to snap flush onto crossmember #2 & clear interference!
     await posZInput.click();
     await posZInput.fill('0"');
     await posZInput.press('Enter');
-    // top_beam top face = beamCenterY + 1.75", brace half-thickness = 0.75" -> flush center Y = beamCenterY + 2.5".
-    // Using Inspector math: read beamTopY from test helper
-    const beamTopY = await page.evaluate(() => {
-      const faces = window.__knifelineAssemblyTest!.listFaces('sawhorse-top-beam-1');
+    // Read crossmember #2 top face Y from test helper
+    const beamTopY = await page.evaluate((id: string) => {
+      const faces = window.__knifelineAssemblyTest!.listFaces(id);
       const top = faces.reduce((a, b) => (b.normal.y > a.normal.y ? b : a));
       return top.centroid.y;
-    });
+    }, TOP_CROSSMEMBER_ID);
     const overlapY = (beamTopY + 0.75 - 0.1875).toFixed(4);
     await posYInput.click();
     await posYInput.fill(overlapY);
@@ -498,14 +494,14 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
       )
       .toBe(0);
 
-    // Delete the extra test brace so Sawhorse is clean for XZ/Y drag & Face Alignment tests
+    // Delete the extra test gusset so Sawhorse is clean for XZ/Y drag & Face Alignment tests
     await page.getByRole('button', { name: 'Delete Instance' }).click();
-    await expect(braceCard).toContainText('×2');
+    await expect(gussetCard).toContainText('×2');
 
-    // 4. Test XZ drag on `sawhorse-top-beam-1` in Move (G) mode
-    const beamTopBefore = await pickVisibleFace('sawhorse-top-beam-1', 'top');
+    // 4. Test XZ drag on `crossmember #2` in Move (G) mode
+    const beamTopBefore = await pickVisibleFace(TOP_CROSSMEMBER_ID, 'top');
     await page.mouse.click(beamTopBefore.x, beamTopBefore.y);
-    await expect(page.getByLabel('Instance label')).toHaveValue('top_beam #1');
+    await expect(page.getByLabel('Instance label')).toHaveValue('crossmember #2');
 
     const initialX = await posXInput.inputValue();
     const initialY = await posYInput.inputValue();
@@ -524,8 +520,8 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     const afterXzZ = await posZInput.inputValue();
     expect(afterXzY).toBe(initialY);
 
-    // 5. Test Shift+drag vertical Y lift on `sawhorse-top-beam-1`
-    const beamTopAfterXz = await pickVisibleFace('sawhorse-top-beam-1', 'top');
+    // 5. Test Shift+drag vertical Y lift on `crossmember #2`
+    const beamTopAfterXz = await pickVisibleFace(TOP_CROSSMEMBER_ID, 'top');
     await page.keyboard.down('Shift');
     await page.mouse.move(beamTopAfterXz.x, beamTopAfterXz.y);
     await page.mouse.down();
@@ -541,7 +537,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
 
     // 6. Test Drop to Floor (Y=0) and scoped Ctrl+Z / Ctrl+Shift+Z undo/redo
     await page.getByRole('button', { name: 'Drop to Floor (Y=0)' }).click();
-    await expect(posYInput).toHaveValue('1 3/4"');
+    await expect(posYInput).toHaveValue('3/4"');
     const afterDropY = await posYInput.inputValue();
 
     await page.evaluate(() => {
@@ -554,9 +550,11 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await page.keyboard.press('Control+Shift+z');
     await expect(posYInput).toHaveValue(afterDropY);
 
-    // Undo drop so top_beam returns up above the legs for clear face-alignment picking
+    // Undo drop so crossmember #2 returns up above the legs, then re-frame Home view for unobstructed face picking
     await page.keyboard.press('Control+z');
     await expect(posYInput).toHaveValue(afterLiftY);
+    await page.getByTestId('camera-view-home').click();
+    await waitForAssemblyCameraSettled(page);
 
     // 7. Command-First Face Alignment: Mate (M) & Flush (F) auto-apply on 2nd face click & deselect command + faces
     const readTransform = async () => [
@@ -573,10 +571,11 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await page.getByTestId('tool-mate').click();
     await expect(page.getByTestId('tool-mate')).toHaveAttribute('aria-pressed', 'true');
 
-    const faceA = await pickVisibleFace('sawhorse-top-beam-1', 'front');
+    // Pick wide top face (32 1/2" × 3 1/2") of crossmember #2 so Mate picks the face (not a nearby edge)
+    const faceA = await pickVisibleFace(TOP_CROSSMEMBER_ID, 'top');
     await page.mouse.click(faceA.x, faceA.y);
 
-    const faceB = await pickVisibleFace('sawhorse-leg-4', 'front');
+    const faceB = await pickVisibleFace(LEG_B2_ID, 'front');
     await page.mouse.click(faceB.x, faceB.y);
 
     // Mate auto-applied immediately with NO waiting alignment popover, and deselected Mate!
@@ -593,9 +592,9 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await page.keyboard.press('f');
     await expect(page.getByTestId('tool-flush')).toHaveAttribute('aria-pressed', 'true');
 
-    const faceAFlush = await pickVisibleFace('sawhorse-top-beam-1', 'front');
+    const faceAFlush = await pickVisibleFace(TOP_CROSSMEMBER_ID, 'front');
     await page.mouse.click(faceAFlush.x, faceAFlush.y);
-    const faceBFlush = await pickVisibleFace('sawhorse-leg-4', 'front');
+    const faceBFlush = await pickVisibleFace(LEG_B2_ID, 'front');
     await page.mouse.click(faceBFlush.x, faceBFlush.y);
 
     await expect(page.getByTestId('tool-flush')).toHaveAttribute('aria-pressed', 'false');
@@ -619,22 +618,21 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     // Switch to Cut List & PDF tab
     await page.getByRole('button', { name: 'Cut List & PDF', exact: true }).click();
 
-    // Verify Shopping List KPIs match default Sawhorse assembly
+    // Verify Shopping List KPIs match default stackable I-beam Sawhorse assembly (3 × 2x4 @ 8'-0")
     await expect(page.getByText("2x4 @ 8'-0\"")).toBeVisible();
-    await expect(page.getByText("1x6 @ 8'-0\"")).toBeVisible();
     await expect(page.getByText(/9 cut parts/i)).toBeVisible();
 
-    // Verify 1D SVG board diagrams render and match assembly counts
+    // Verify 1D SVG board diagrams render and match assembly counts (3 boards)
     const boardCards = page.locator('[data-testid^="board-diagram-"]');
     const boardCount = await boardCards.count();
-    expect(boardCount).toBeGreaterThanOrEqual(3);
+    expect(boardCount).toBe(3);
     await expect(page.getByTestId('board-diagram-1').locator('svg')).toBeVisible();
 
-    // Verify Parts Schedule table contains all 4 Sawhorse parts
+    // Verify Parts Schedule table contains all 4 I-beam Sawhorse parts
     const table = page.locator('table');
-    await expect(table).toContainText('top_beam');
-    await expect(table).toContainText('leg');
-    await expect(table).toContainText('brace');
+    await expect(table).toContainText('crossmember');
+    await expect(table).toContainText('leg_a');
+    await expect(table).toContainText('leg_b');
     await expect(table).toContainText('gusset');
 
     // Verify native browser PDF preview <iframe src="blob:..."> loads
@@ -780,9 +778,12 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await page.getByLabel('Project title').press('Enter');
     await replaceCodeMirrorContent(
       page,
-      SAWHORSE_DSL.replace('crosscut 36" -> top_beam, @', 'crosscut 42" -> top_beam, @'),
+      DEFAULT_SAWHORSE_DSL.replace(
+        'crosscut 32 1/2" -> crossmember, _',
+        'crosscut 28" -> crossmember, _',
+      ),
     );
-    await expect(page.getByTestId('part-chip-top_beam')).toContainText('42"');
+    await expect(page.getByTestId('part-chip-crossmember')).toContainText('28"');
     await expect(page.getByTestId('dirty-indicator')).toBeVisible();
 
     // Open saved file via mocked showOpenFilePicker and verify restoration
@@ -790,7 +791,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await expect(page.getByTitle('Click to rename project')).toContainText(
       'Shop Sawhorse',
     );
-    await expect(page.getByTestId('part-chip-top_beam')).toContainText('36"');
+    await expect(page.getByTestId('part-chip-crossmember')).toContainText('32 1/2"');
     await expect(page.getByTestId('dirty-indicator')).toHaveCount(0);
 
     const openCalls = await page.evaluate(
@@ -936,9 +937,9 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
       return result!;
     };
 
-    // 2. Same-instance measurement: top_beam #1 top face vs front face -> 0" (Touching) & 90.0°
-    const beamTop = await pickVisibleFace('sawhorse-top-beam-1', 'top');
-    const beamFront = await pickVisibleFace('sawhorse-top-beam-1', 'front');
+    // 2. Same-instance measurement: crossmember #2 top face vs front face -> 0" (Touching) & 90.0°
+    const beamTop = await pickVisibleFace(TOP_CROSSMEMBER_ID, 'top');
+    const beamFront = await pickVisibleFace(TOP_CROSSMEMBER_ID, 'front');
     await page.mouse.click(beamTop.x, beamTop.y);
     await page.mouse.click(beamFront.x, beamFront.y);
 
@@ -955,15 +956,15 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await popover.getByRole('button', { name: 'Clear' }).click();
     await expect(popover).toHaveCount(0);
 
-    // 3. Parallel cross-instance measurement: leg #2 front face vs leg #4 front face (27" apart, co-directional)
-    const leg2Front = await pickVisibleFace('sawhorse-leg-2', 'front');
-    const leg4Front = await pickVisibleFace('sawhorse-leg-4', 'front');
+    // 3. Parallel cross-instance measurement: leg_b #1 front face vs leg_b #2 front face (16 1/2" apart, co-directional)
+    const leg2Front = await pickVisibleFace(LEG_B1_ID, 'front');
+    const leg4Front = await pickVisibleFace(LEG_B2_ID, 'front');
     await page.mouse.click(leg2Front.x, leg2Front.y);
     await page.mouse.click(leg4Front.x, leg4Front.y);
     await expect(popover).toBeVisible();
-    await expect(page.getByTestId('measurement-distance')).toContainText('27"');
+    await expect(page.getByTestId('measurement-distance')).toContainText('16 1/2"');
     await expect(page.getByTestId('measurement-distance')).toContainText(
-      '(27.000")',
+      '(16.500")',
     );
     await expect(page.getByTestId('measurement-angle')).toContainText(
       '0° (Parallel · co-directional)',
@@ -974,9 +975,9 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await page.mouse.click(beamFront.x, beamFront.y);
     await expect(measureBtn).toHaveAttribute('aria-pressed', 'false');
     await expect(popover).toHaveCount(0);
-    await expect(page.getByLabel('Instance label')).toHaveValue('top_beam #1');
+    await expect(page.getByLabel('Instance label')).toHaveValue('crossmember #2');
 
-    // Re-activate Measure (D) for angled cross-instance measurement: top_beam #1 front face (+Z) vs leg #4 outer front face (15° angle)
+    // Re-activate Measure (D) for angled cross-instance measurement: crossmember #2 front face (+Z) vs leg_b #2 outer front face (15° angle)
     await page.keyboard.press('d');
     await expect(measureBtn).toHaveAttribute('aria-pressed', 'true');
     await page.mouse.click(beamFront.x, beamFront.y);
@@ -1035,7 +1036,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await page.mouse.click(leg2Front.x, leg2Front.y);
     await page.mouse.click(leg4Front.x, leg4Front.y);
     await expect(popover).toBeVisible();
-    await expect(page.getByTestId('measurement-distance')).toContainText('27"');
+    await expect(page.getByTestId('measurement-distance')).toContainText('16 1/2"');
     await expect(page.getByTestId('measurement-angle')).toContainText(
       '0° (Parallel · co-directional)',
     );
@@ -1075,7 +1076,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
       .toBe(3);
 
     // 5. Make project dirty and verify `New` confirmation dialog (Cancel via Escape, then confirm)
-    await page.getByTestId('add-part-brace').click();
+    await page.getByTestId('add-part-gusset').click();
     await expect(page.getByTestId('dirty-indicator')).toBeVisible();
 
     await page.getByTestId('new-project-button').click();
@@ -1190,15 +1191,15 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await expect(page.getByText('Click a part to select')).toHaveCount(0);
 
     // 6. Edge-to-Edge Coincident Mating (Zero Rotation) in Mate (M)
-    // Spawn a fresh `brace #3` on the open floor in front of the Sawhorse and tilt it 15° around X
-    // so its 14" +X edges remain parallel to `sawhorse-top-beam-1`'s 36" +X edges while proving strictly ZERO rotation!
-    await page.getByTestId('add-part-brace').click();
-    await expect(page.getByLabel('Instance label')).toHaveValue('brace #3');
+    // Spawn a fresh `crossmember #4` on the open floor in front of the Sawhorse and tilt it 15° around X
+    // so its 32 1/2" +X edges remain parallel to `crossmember #2`'s +X edges while proving strictly ZERO rotation!
+    await page.getByTestId('add-part-crossmember').click();
+    await expect(page.getByLabel('Instance label')).toHaveValue('crossmember #4');
 
-    const brace3Id = await page.evaluate(() =>
+    const spawnedId = await page.evaluate(() =>
       window.__knifelineAssemblyTest!.getSelectedInstanceId(),
     );
-    expect(brace3Id).toBeTruthy();
+    expect(spawnedId).toBeTruthy();
 
     const rotXInput = page.getByLabel('Rotation X');
     const rotYInput = page.getByLabel('Rotation Y');
@@ -1226,37 +1227,40 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await expect(toolHint).toBeVisible();
     await expect(toolHint).toContainText(/2 faces or 2 edges/i);
 
-    // Find top-front X-aligned edge on `brace #3` (Edge A) and top-front X-aligned edge on `sawhorse-top-beam-1` (Edge B)
-    const edgeTargets = await page.evaluate((movingId: string) => {
-      const helper = window.__knifelineAssemblyTest!;
-      const pickTopFrontXEdge = (id: string) => {
-        const edges = helper.listEdges(id);
-        const xEdges = edges.filter((e) => Math.abs(e.direction.x) > 0.99);
-        xEdges.sort(
-          (a, b) =>
-            b.midpoint.y + b.midpoint.z * 0.5 - (a.midpoint.y + a.midpoint.z * 0.5),
-        );
-        const chosen = xEdges[0];
-        if (!chosen) return null;
-        const pt = helper.projectEdgeToScreen(id, chosen.id);
-        return pt ? { edge: chosen, pt } : null;
-      };
-      return {
-        a: pickTopFrontXEdge(movingId),
-        b: pickTopFrontXEdge('sawhorse-top-beam-1'),
-      };
-    }, brace3Id!);
+    // Find top-front X-aligned edge on `crossmember #4` (Edge A) and top-front X-aligned edge on `crossmember #2` (Edge B)
+    const edgeTargets = await page.evaluate(
+      ({ movingId, targetId }) => {
+        const helper = window.__knifelineAssemblyTest!;
+        const pickTopFrontXEdge = (id: string) => {
+          const edges = helper.listEdges(id);
+          const xEdges = edges.filter((e) => Math.abs(e.direction.x) > 0.99);
+          xEdges.sort(
+            (a, b) =>
+              b.midpoint.y + b.midpoint.z * 0.5 - (a.midpoint.y + a.midpoint.z * 0.5),
+          );
+          const chosen = xEdges[0];
+          if (!chosen) return null;
+          const pt = helper.projectEdgeToScreen(id, chosen.id);
+          return pt ? { edge: chosen, pt } : null;
+        };
+        return {
+          a: pickTopFrontXEdge(movingId),
+          b: pickTopFrontXEdge(targetId),
+        };
+      },
+      { movingId: spawnedId!, targetId: TOP_CROSSMEMBER_ID },
+    );
     expect(edgeTargets.a).not.toBeNull();
     expect(edgeTargets.b).not.toBeNull();
 
-    // Hover & click Edge A on `brace #3`
+    // Hover & click Edge A on `crossmember #4`
     await page.mouse.move(edgeTargets.a!.pt.x, edgeTargets.a!.pt.y);
     await expect(page.getByTestId('edge-a-badge')).toBeVisible();
     await page.mouse.click(edgeTargets.a!.pt.x, edgeTargets.a!.pt.y);
     await expect(page.getByTestId('edge-pick-prompt')).toBeVisible();
     await expect(page.getByTestId('edge-a-badge')).toBeVisible();
 
-    // Hover Edge B on `sawhorse-top-beam-1` so both amber Edge A and cyan Edge B highlights render cleanly
+    // Hover Edge B on `crossmember #2` so both amber Edge A and cyan Edge B highlights render cleanly
     await page.mouse.move(edgeTargets.b!.pt.x, edgeTargets.b!.pt.y);
     await expect(page.getByTestId('edge-b-badge')).toBeVisible();
 
@@ -1285,18 +1289,19 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
 
     // Verify the two edges are now strictly collinear/coincident in world space (same Y and Z, zero X sliding)
     const postEdges = await page.evaluate(
-      ({ movingId, edgeIdA, edgeIdB }) => {
+      ({ movingId, targetId, edgeIdA, edgeIdB }) => {
         const helper = window.__knifelineAssemblyTest!;
         const edgeA = helper
           .listEdges(movingId)
           .find((e) => e.id === edgeIdA)!;
         const edgeB = helper
-          .listEdges('sawhorse-top-beam-1')
+          .listEdges(targetId)
           .find((e) => e.id === edgeIdB)!;
         return { edgeA, edgeB };
       },
       {
-        movingId: brace3Id!,
+        movingId: spawnedId!,
+        targetId: TOP_CROSSMEMBER_ID,
         edgeIdA: edgeTargets.a!.edge.id,
         edgeIdB: edgeTargets.b!.edge.id,
       },
@@ -1362,10 +1367,10 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
       return result!;
     };
 
-    // Select top_beam #1 and record true Inspector coordinates & assembled displayed positions
-    const beamTop = await pickVisibleFace('sawhorse-top-beam-1', 'top');
+    // Select crossmember #2 and record true Inspector coordinates & assembled displayed positions
+    const beamTop = await pickVisibleFace(TOP_CROSSMEMBER_ID, 'top');
     await page.mouse.click(beamTop.x, beamTop.y);
-    await expect(page.getByLabel('Instance label')).toHaveValue('top_beam #1');
+    await expect(page.getByLabel('Instance label')).toHaveValue('crossmember #2');
 
     const posXInput = page.getByLabel('Position X');
     const posYInput = page.getByLabel('Position Y');
@@ -1376,11 +1381,14 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
       await posZInput.inputValue(),
     ];
 
-    const assembledPositions = await page.evaluate(() => ({
-      beam: window.__knifelineAssemblyTest!.getDisplayedPosition('sawhorse-top-beam-1')!,
-      leg4: window.__knifelineAssemblyTest!.getDisplayedPosition('sawhorse-leg-4')!,
-      gusset2: window.__knifelineAssemblyTest!.getDisplayedPosition('sawhorse-gusset-2')!,
-    }));
+    const assembledPositions = await page.evaluate(
+      ({ beamId, legId, gussetId }) => ({
+        beam: window.__knifelineAssemblyTest!.getDisplayedPosition(beamId)!,
+        leg4: window.__knifelineAssemblyTest!.getDisplayedPosition(legId)!,
+        gusset2: window.__knifelineAssemblyTest!.getDisplayedPosition(gussetId)!,
+      }),
+      { beamId: TOP_CROSSMEMBER_ID, legId: LEG_B2_ID, gussetId: GUSSET_1_ID },
+    );
 
     // 1. Click Explode (X) -> displayed positions separate while true Inspector coordinates stay identical
     await explodeBtn.click();
@@ -1389,11 +1397,14 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
       await page.evaluate(() => window.__knifelineAssemblyTest!.isExploded()),
     ).toBe(true);
 
-    const explodedPositions = await page.evaluate(() => ({
-      beam: window.__knifelineAssemblyTest!.getDisplayedPosition('sawhorse-top-beam-1')!,
-      leg4: window.__knifelineAssemblyTest!.getDisplayedPosition('sawhorse-leg-4')!,
-      gusset2: window.__knifelineAssemblyTest!.getDisplayedPosition('sawhorse-gusset-2')!,
-    }));
+    const explodedPositions = await page.evaluate(
+      ({ beamId, legId, gussetId }) => ({
+        beam: window.__knifelineAssemblyTest!.getDisplayedPosition(beamId)!,
+        leg4: window.__knifelineAssemblyTest!.getDisplayedPosition(legId)!,
+        gusset2: window.__knifelineAssemblyTest!.getDisplayedPosition(gussetId)!,
+      }),
+      { beamId: TOP_CROSSMEMBER_ID, legId: LEG_B2_ID, gussetId: GUSSET_1_ID },
+    );
 
     expect(explodedPositions.beam.y).toBeGreaterThan(assembledPositions.beam.y + 1);
     expect(
@@ -1435,7 +1446,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await maybeCaptureScreenshot(page, 'assembly-exploded.png');
 
     // Typing `x` inside an Inspector input must NOT toggle Explode
-    const beamTopExp = await pickVisibleFace('sawhorse-top-beam-1', 'top');
+    const beamTopExp = await pickVisibleFace(TOP_CROSSMEMBER_ID, 'top');
     await page.mouse.click(beamTopExp.x, beamTopExp.y);
     const labelInput = page.getByLabel('Instance label');
     await labelInput.click();
@@ -1444,12 +1455,12 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await page.keyboard.press('Backspace');
     await labelInput.press('Escape');
 
-    // 2. Measure (D) while exploded: picks displayed faces, shows TRUE assembled distance (27") + (assembled) tag
+    // 2. Measure (D) while exploded: picks displayed faces, shows TRUE assembled distance (16 1/2") + (assembled) tag
     await page.keyboard.press('d');
     await expect(page.getByTestId('tool-measure')).toHaveAttribute('aria-pressed', 'true');
 
-    const leg2FrontExp = await pickVisibleFace('sawhorse-leg-2', 'front');
-    const leg4FrontExp = await pickVisibleFace('sawhorse-leg-4', 'front');
+    const leg2FrontExp = await pickVisibleFace(LEG_B1_ID, 'front');
+    const leg4FrontExp = await pickVisibleFace(LEG_B2_ID, 'front');
     await page.mouse.click(leg2FrontExp.x, leg2FrontExp.y);
     await page.mouse.click(leg4FrontExp.x, leg4FrontExp.y);
 
@@ -1458,9 +1469,9 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await expect(page.getByTestId('measurement-assembled-tag')).toContainText(
       '(assembled)',
     );
-    await expect(page.getByTestId('measurement-distance')).toContainText('27"');
+    await expect(page.getByTestId('measurement-distance')).toContainText('16 1/2"');
     await expect(page.getByTestId('measurement-distance')).toContainText(
-      '(27.000")',
+      '(16.500")',
     );
     await expect(page.getByTestId('measurement-angle')).toContainText(
       '0° (Parallel · co-directional)',
@@ -1474,17 +1485,17 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await page.keyboard.press('Escape');
     await expect(popover).toHaveCount(0);
 
-    // 3. Mate (M) while exploded: spawn brace #3, mate its front face to top_beam #1's front face
-    await page.getByTestId('add-part-brace').click();
-    await expect(page.getByLabel('Instance label')).toHaveValue('brace #3');
-    const brace3Id = await page.evaluate(() =>
+    // 3. Mate (M) while exploded: spawn gusset #3, mate its front face to crossmember #2's front face
+    await page.getByTestId('add-part-gusset').click();
+    await expect(page.getByLabel('Instance label')).toHaveValue('gusset #3');
+    const gusset3Id = await page.evaluate(() =>
       window.__knifelineAssemblyTest!.getSelectedInstanceId(),
     );
-    expect(brace3Id).toBeTruthy();
+    expect(gusset3Id).toBeTruthy();
 
     await page.getByTestId('camera-view-home').click();
     await waitForAssemblyCameraSettled(page);
-    const bracePosBeforeMate = [
+    const gussetPosBeforeMate = [
       await posXInput.inputValue(),
       await posYInput.inputValue(),
       await posZInput.inputValue(),
@@ -1496,9 +1507,9 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await page.keyboard.press('m');
     await expect(page.getByTestId('tool-mate')).toHaveAttribute('aria-pressed', 'true');
 
-    const braceFrontExp = await pickVisibleFace(brace3Id!, 'front');
-    const beamFrontExp = await pickVisibleFace('sawhorse-top-beam-1', 'front');
-    await page.mouse.click(braceFrontExp.x, braceFrontExp.y);
+    const gussetFrontExp = await pickVisibleFace(gusset3Id!, 'front');
+    const beamFrontExp = await pickVisibleFace(TOP_CROSSMEMBER_ID, 'front');
+    await page.mouse.click(gussetFrontExp.x, gussetFrontExp.y);
     await page.mouse.click(beamFrontExp.x, beamFrontExp.y);
 
     await expect(page.getByTestId('tool-mate')).toHaveAttribute('aria-pressed', 'false');
@@ -1508,9 +1519,9 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
         await posYInput.inputValue(),
         await posZInput.inputValue(),
       ])
-      .not.toEqual(bracePosBeforeMate);
+      .not.toEqual(gussetPosBeforeMate);
 
-    // Delete temporary brace #3 so original Sawhorse coordinates can be verified cleanly
+    // Delete temporary gusset #3 so original Sawhorse coordinates can be verified cleanly
     await page.getByRole('button', { name: 'Delete Instance' }).click();
 
     // 4. Press `X` keyboard shortcut -> un-explodes and restores exact assembled displayed positions
@@ -1523,11 +1534,14 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
       await page.evaluate(() => window.__knifelineAssemblyTest!.isExploded()),
     ).toBe(false);
 
-    const restoredPositions = await page.evaluate(() => ({
-      beam: window.__knifelineAssemblyTest!.getDisplayedPosition('sawhorse-top-beam-1')!,
-      leg4: window.__knifelineAssemblyTest!.getDisplayedPosition('sawhorse-leg-4')!,
-      gusset2: window.__knifelineAssemblyTest!.getDisplayedPosition('sawhorse-gusset-2')!,
-    }));
+    const restoredPositions = await page.evaluate(
+      ({ beamId, legId, gussetId }) => ({
+        beam: window.__knifelineAssemblyTest!.getDisplayedPosition(beamId)!,
+        leg4: window.__knifelineAssemblyTest!.getDisplayedPosition(legId)!,
+        gusset2: window.__knifelineAssemblyTest!.getDisplayedPosition(gussetId)!,
+      }),
+      { beamId: TOP_CROSSMEMBER_ID, legId: LEG_B2_ID, gussetId: GUSSET_1_ID },
+    );
 
     expect(restoredPositions.beam.x).toBeCloseTo(assembledPositions.beam.x, 5);
     expect(restoredPositions.beam.y).toBeCloseTo(assembledPositions.beam.y, 5);
@@ -1992,8 +2006,9 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     });
 
     // Typing `0` inside an Inspector input (Position X / Instance label) must NOT reset Assembly camera
-    const beamCenterPt = await page.evaluate(() =>
-      window.__knifelineAssemblyTest!.projectInstanceToScreen('sawhorse-top-beam-1'),
+    const beamCenterPt = await page.evaluate(
+      (id: string) => window.__knifelineAssemblyTest!.projectInstanceToScreen(id),
+      TOP_CROSSMEMBER_ID,
     );
     expect(beamCenterPt).not.toBeNull();
     await page.mouse.click(beamCenterPt!.x, beamCenterPt!.y);
@@ -2161,7 +2176,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     };
 
     const screenBadge = page.getByTestId('screen-plane-badge');
-    const targetId = 'sawhorse-top-beam-1';
+    const targetId = TOP_CROSSMEMBER_ID;
 
     // 1. Front view (Perspective): Ctrl+Drag moves X & Y only (ΔZ === 0)
     await page.getByTestId('camera-view-front').click();
@@ -2466,7 +2481,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     // 1. First-time visit loads default Sawhorse without writing browser autosave storage
     await page.goto('/');
     await expect(page.getByTitle('Click to rename project')).toContainText('Sawhorse');
-    await expect(page.getByTestId('part-chip-top_beam')).toContainText('36"');
+    await expect(page.getByTestId('part-chip-crossmember')).toContainText('32 1/2"');
     const initialStored = await page.evaluate(() =>
       localStorage.getItem('knifeline:autosave:v1'),
     );
@@ -2480,23 +2495,26 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
 
     await replaceCodeMirrorContent(
       page,
-      SAWHORSE_DSL.replace('crosscut 36" -> top_beam, @', 'crosscut 44" -> top_beam, @'),
+      DEFAULT_SAWHORSE_DSL.replace(
+        'crosscut 32 1/2" -> crossmember, _',
+        'crosscut 28" -> crossmember, _',
+      ),
     );
-    await expect(page.getByTestId('part-chip-top_beam')).toContainText('44"');
+    await expect(page.getByTestId('part-chip-crossmember')).toContainText('28"');
 
     await page.getByTestId('mode-tab-assembly').click();
-    await expect(page.getByTestId('library-part-brace')).toContainText('×2');
-    await page.getByTestId('add-part-brace').click();
-    await expect(page.getByTestId('library-part-brace')).toContainText('×3');
+    await expect(page.getByTestId('library-part-gusset')).toContainText('×2');
+    await page.getByTestId('add-part-gusset').click();
+    await expect(page.getByTestId('library-part-gusset')).toContainText('×3');
 
     // Reload WITHOUT clicking Save -> browser autosave restores title, script, and assembly automatically
     await page.reload();
     await expect(page.getByTitle('Click to rename project')).toContainText(
       'Autosave Bench',
     );
-    await expect(page.getByTestId('part-chip-top_beam')).toContainText('44"');
+    await expect(page.getByTestId('part-chip-crossmember')).toContainText('28"');
     await page.getByTestId('mode-tab-assembly').click();
-    await expect(page.getByTestId('library-part-brace')).toContainText('×3');
+    await expect(page.getByTestId('library-part-gusset')).toContainText('×3');
 
     // 2. Save once to attach a mocked FileSystemFileHandle, then verify debounced direct-to-disk autosave
     await page.getByTestId('mode-tab-cut-editor').click();
@@ -2510,7 +2528,10 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await page.getByLabel('Project title').press('Enter');
     await replaceCodeMirrorContent(
       page,
-      SAWHORSE_DSL.replace('crosscut 36" -> top_beam, @', 'crosscut 48" -> top_beam, @'),
+      DEFAULT_SAWHORSE_DSL.replace(
+        'crosscut 32 1/2" -> crossmember, _',
+        'crosscut 24" -> crossmember, _',
+      ),
     );
     await expect(page.getByTestId('dirty-indicator')).toBeVisible();
 
@@ -2523,12 +2544,12 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
             const parsed = JSON.parse(raw) as { name: string; cutScript: string };
             return {
               name: parsed.name,
-              has48: parsed.cutScript.includes('48"'),
+              has24: parsed.cutScript.includes('24"'),
             };
           }),
         { timeout: 6000 },
       )
-      .toEqual({ name: 'Autosave Bench Synced', has48: true });
+      .toEqual({ name: 'Autosave Bench Synced', has24: true });
 
     await expect(page.getByTestId('dirty-indicator')).toHaveCount(0);
     await expect(page.getByTestId('autosave-status')).toContainText('Saved');
@@ -2543,7 +2564,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await expect(page.getByTitle('Click to rename project')).toContainText(
       'Autosave Bench Synced',
     );
-    await expect(page.getByTestId('part-chip-top_beam')).toContainText('48"');
+    await expect(page.getByTestId('part-chip-crossmember')).toContainText('24"');
     const reconnectBtn = page.getByTestId('reconnect-file-button');
     await expect(reconnectBtn).toBeVisible();
     await expect(reconnectBtn).toContainText(
@@ -2649,10 +2670,11 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     const distBefore = await page.evaluate(() =>
       window.__knifelineAssemblyTest!.getCameraDistance(),
     );
-    const leg4Center = await page.evaluate(() =>
-      window.__knifelineAssemblyTest!.getDisplayedPosition('sawhorse-leg-4')!,
+    const leg4Center = await page.evaluate(
+      (id: string) => window.__knifelineAssemblyTest!.getDisplayedPosition(id)!,
+      LEG_B2_ID,
     );
-    const leg4Front = await pickBestFace('sawhorse-leg-4', 'front');
+    const leg4Front = await pickBestFace(LEG_B2_ID, 'front');
 
     // Confirm face normal is genuinely angled (~15° splayed leg face)
     expect(Math.abs(leg4Front.face.normal.y)).toBeGreaterThan(0.15);
@@ -2692,7 +2714,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     expect(afterLegNormal.dir.z).toBeCloseTo(leg4Front.face.normal.z, 2);
     expect(afterLegNormal.dist).toBeCloseTo(distBefore, 2);
 
-    // 3. Click `Normal` button in Orthographic mode on a horizontal top face (`sawhorse-top-beam-1`)
+    // 3. Click `Normal` button in Orthographic mode on a horizontal top face (`crossmember #2`)
     //    -> retains exact camera distance & guards gimbal (+Y with +Z tilt)
     await page.getByTestId('camera-view-home').click();
     await waitForAssemblyCameraSettled(page);
@@ -2700,10 +2722,11 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     const orthoDistBefore = await page.evaluate(() =>
       window.__knifelineAssemblyTest!.getCameraDistance(),
     );
-    const beamCenter = await page.evaluate(() =>
-      window.__knifelineAssemblyTest!.getDisplayedPosition('sawhorse-top-beam-1')!,
+    const beamCenter = await page.evaluate(
+      (id: string) => window.__knifelineAssemblyTest!.getDisplayedPosition(id)!,
+      TOP_CROSSMEMBER_ID,
     );
-    const beamTop = await pickBestFace('sawhorse-top-beam-1', 'top');
+    const beamTop = await pickBestFace(TOP_CROSSMEMBER_ID, 'top');
 
     await normalBtn.click();
     await expect(normalBtn).toHaveAttribute('aria-pressed', 'true');
@@ -2729,8 +2752,9 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await page.getByTestId('camera-view-home').click();
     await waitForAssemblyCameraSettled(page);
 
-    const explodedLeg4Center = await page.evaluate(() =>
-      window.__knifelineAssemblyTest!.getDisplayedPosition('sawhorse-leg-4')!,
+    const explodedLeg4Center = await page.evaluate(
+      (id: string) => window.__knifelineAssemblyTest!.getDisplayedPosition(id)!,
+      LEG_B2_ID,
     );
     expect(
       Math.hypot(
@@ -2740,7 +2764,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
       ),
     ).toBeGreaterThan(2);
 
-    const leg4FrontExploded = await pickBestFace('sawhorse-leg-4', 'front');
+    const leg4FrontExploded = await pickBestFace(LEG_B2_ID, 'front');
     await page.evaluate(() => {
       (document.activeElement as HTMLElement | null)?.blur?.();
     });

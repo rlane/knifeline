@@ -4,6 +4,7 @@ import {
   computeProjectedKerf,
   optimizeCutList,
 } from '../cutlist/optimizer.ts';
+import { DEFAULT_SAWHORSE_DSL } from '../defaults/defaultProject.ts';
 import { DEFAULT_KERF, evaluateCutScript, SAWHORSE_DSL } from '../dsl/evaluator.ts';
 import {
   dropInstanceToFloor,
@@ -279,30 +280,30 @@ describe('Headless end-to-end CAD pipeline integration', () => {
     const initialInstances = store.instances;
     expect(initialInstances).toHaveLength(9);
 
-    // Break DSL by removing `@` before a subsequent cut and introducing an invalid token
-    const brokenDsl = SAWHORSE_DSL.replace(
-      'crosscut 32" miter 15 -> leg, @',
-      'crosscut 32" miter 15 -> _bad_leg, _',
+    // Break DSL by removing `@` before a subsequent cut and renaming leg_a to discarded `_bad_leg`
+    const brokenDsl = DEFAULT_SAWHORSE_DSL.replace(
+      'crosscut 31 3/4" bevel 15 -> leg_a, @',
+      'crosscut 31 3/4" bevel 15 -> _bad_leg, _',
     );
     store.setCutScript(brokenDsl);
 
     const brokenState = useProjectStore.getState();
     expect(brokenState.evaluation.diagnostics.length).toBeGreaterThan(0);
-    expect(brokenState.isPartOrphaned('leg')).toBe(true);
-    // All 9 assembly instances remain intact (including all 4 legs)
+    expect(brokenState.isPartOrphaned('leg_a')).toBe(true);
+    // All 9 assembly instances remain intact (including both leg_a instances)
     expect(brokenState.instances).toHaveLength(9);
-    expect(brokenState.instances.filter((i) => i.partId === 'leg')).toHaveLength(4);
+    expect(brokenState.instances.filter((i) => i.partId === 'leg_a')).toHaveLength(2);
     // Cached geometry remains resolvable while orphaned
-    expect(brokenState.getResolvedPart('leg')?.dimensions.length).toBeCloseTo(32, 5);
+    expect(brokenState.getResolvedPart('leg_a')?.dimensions.length).toBeCloseTo(31.75, 5);
 
-    // Restore valid Sawhorse DSL and verify full recovery
-    brokenState.setCutScript(SAWHORSE_DSL);
+    // Restore valid default Sawhorse DSL and verify full recovery
+    brokenState.setCutScript(DEFAULT_SAWHORSE_DSL);
     const recovered = useProjectStore.getState();
     expect(recovered.evaluation.diagnostics).toEqual([]);
-    expect(recovered.isPartOrphaned('leg')).toBe(false);
+    expect(recovered.isPartOrphaned('leg_a')).toBe(false);
     expect(recovered.instances).toHaveLength(9);
 
-    // 4. Cut-list optimization
+    // 4. Cut-list optimization (3 × 2x4 @ 8'-0")
     const cutList = optimizeCutList(
       recovered.evaluation.parts,
       recovered.instances,
@@ -311,13 +312,9 @@ describe('Headless end-to-end CAD pipeline integration', () => {
     assertCutListInvariants(cutList, 9);
 
     const bom2x4 = cutList.bom.find((b) => b.stockLabel === '2x4');
-    const bom1x6 = cutList.bom.find((b) => b.stockLabel === '1x6');
     expect(bom2x4).toBeDefined();
     expect(bom2x4!.boardLengthLabel).toBe("8'-0\"");
-    expect(bom2x4!.quantity).toBeGreaterThanOrEqual(2);
-    expect(bom1x6).toBeDefined();
-    expect(bom1x6!.boardLengthLabel).toBe("8'-0\"");
-    expect(bom1x6!.quantity).toBe(1);
+    expect(bom2x4!.quantity).toBe(3);
 
     // 5. ProjectFile serialize / parse round-trip
     const projectFile = recovered.getProjectFile();
@@ -326,7 +323,7 @@ describe('Headless end-to-end CAD pipeline integration', () => {
 
     expect(reparsed.schemaVersion).toBe(PROJECT_SCHEMA_VERSION);
     expect(reparsed.name).toBe('Sawhorse');
-    expect(reparsed.cutScript).toBe(SAWHORSE_DSL);
+    expect(reparsed.cutScript).toBe(DEFAULT_SAWHORSE_DSL);
     expect(reparsed.settings).toEqual(projectFile.settings);
     expect(reparsed.assembly.instances).toEqual(projectFile.assembly.instances);
 
@@ -340,7 +337,7 @@ describe('Headless end-to-end CAD pipeline integration', () => {
       projectName: reparsed.name,
       kerf: reparsed.settings.kerf,
       cutList,
-      capturedViews: makeStubCapturedViews({ length: 36, width: 20.5, height: 31.25 }),
+      capturedViews: makeStubCapturedViews({ length: 32.5, width: 21.17, height: 32.01 }),
       date: new Date('2026-12-07T12:00:00Z'),
     });
     const rawPdf = doc.output();
@@ -351,11 +348,10 @@ describe('Headless end-to-end CAD pipeline integration', () => {
     expect(decodedPdf).toContain('SAWHORSE — ASSEMBLY PLAN');
     expect(decodedPdf).toContain('RAW LUMBER SHOPPING LIST (BOM)');
     expect(decodedPdf).toContain('2x4');
-    expect(decodedPdf).toContain('1x6');
     expect(decodedPdf).toContain("8'-0\"");
-    expect(decodedPdf).toContain('top_beam');
-    expect(decodedPdf).toContain('leg');
-    expect(decodedPdf).toContain('brace');
+    expect(decodedPdf).toContain('crossmember');
+    expect(decodedPdf).toContain('leg_a');
+    expect(decodedPdf).toContain('leg_b');
     expect(decodedPdf).toContain('gusset');
     expect(decodedPdf).toContain('Board #1');
   });

@@ -1,5 +1,6 @@
 import { Quaternion, Vector3 } from 'three';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { optimizeCutList } from '../cutlist/optimizer';
 import { extractPartEdges, getWorldEdgeFrame, getWorldFaceFrame } from '../geometry/alignment';
 import { computeAssemblyInterferences } from '../geometry/interference';
 import {
@@ -67,7 +68,7 @@ describe('projectStore', () => {
     useProjectStore.getState().resetProject();
   });
 
-  it('initializes with evaluated Sawhorse DSL and a floor-resting default Sawhorse assembly', () => {
+  it('initializes with evaluated stackable I-beam Sawhorse DSL and a floor-resting default Sawhorse assembly', () => {
     const state = useProjectStore.getState();
 
     expect(state.name).toBe('Sawhorse');
@@ -77,28 +78,28 @@ describe('projectStore', () => {
     expect(state.settings.kerf).toBe(0.125);
     expect(state.evaluation.diagnostics).toHaveLength(0);
     expect(Array.from(state.evaluation.parts.keys()).sort()).toEqual([
-      'brace',
+      'crossmember',
       'gusset',
-      'leg',
-      'top_beam',
+      'leg_a',
+      'leg_b',
     ]);
 
-    // 1 top_beam + 4 legs + 2 braces + 2 gussets = 9 instances
+    // 3 crossmembers + 2 leg_a + 2 leg_b + 2 gussets = 9 instances
     expect(state.instances).toHaveLength(9);
     const counts = new Map<string, number>();
     for (const inst of state.instances) {
       counts.set(inst.partId, (counts.get(inst.partId) ?? 0) + 1);
     }
-    expect(counts.get('top_beam')).toBe(1);
-    expect(counts.get('leg')).toBe(4);
-    expect(counts.get('brace')).toBe(2);
+    expect(counts.get('crossmember')).toBe(3);
+    expect(counts.get('leg_a')).toBe(2);
+    expect(counts.get('leg_b')).toBe(2);
     expect(counts.get('gusset')).toBe(2);
 
-    // Every leg rests cleanly on the floor Y = 0 and all parts are >= 0
+    // Every leg rests cleanly on the floor Y = 0 and all other parts are > 0
     for (const inst of state.instances) {
       const part = state.evaluation.parts.get(inst.partId)!;
       const minY = getWorldMinY(inst, part);
-      if (inst.partId === 'leg') {
+      if (inst.partId === 'leg_a' || inst.partId === 'leg_b') {
         expect(minY).toBeCloseTo(0, 5);
       } else {
         expect(minY).toBeGreaterThan(0);
@@ -112,6 +113,21 @@ describe('projectStore', () => {
     );
     expect(interferences).toEqual([]);
 
+    // Cut list optimizes cleanly to 3 × 2x4 @ 8'-0"
+    const cutList = optimizeCutList(
+      state.evaluation.parts,
+      state.instances,
+      state.settings.kerf,
+    );
+    expect(cutList.bom).toEqual([
+      {
+        stockLabel: '2x4',
+        boardLength: 96,
+        boardLengthLabel: "8'-0\"",
+        quantity: 3,
+      },
+    ]);
+
     // Helper creates the same deterministic count directly
     const built = createDefaultSawhorseInstances(state.evaluation.parts);
     expect(built).toHaveLength(9);
@@ -119,33 +135,33 @@ describe('projectStore', () => {
 
   it('preserves orphaned assembly instances and cached geometry during transient DSL typos', () => {
     const store = useProjectStore.getState();
-    const originalLeg = store.evaluation.parts.get('leg');
-    expect(originalLeg).toBeDefined();
-    expect(store.isPartOrphaned('leg')).toBe(false);
+    const originalLegA = store.evaluation.parts.get('leg_a');
+    expect(originalLegA).toBeDefined();
+    expect(store.isPartOrphaned('leg_a')).toBe(false);
 
-    // Introduce a DSL typo that drops `leg`
-    store.setCutScript(`stock 2x4 8'\ncrosscut 36" -> top_beam, _\n`);
+    // Introduce a DSL typo that drops `leg_a`
+    store.setCutScript(`stock 2x4 8'\ncrosscut 32 1/2" -> crossmember, _\n`);
 
     const afterTypo = useProjectStore.getState();
     expect(afterTypo.isDirty).toBe(true);
-    expect(afterTypo.evaluation.parts.has('leg')).toBe(false);
-    expect(afterTypo.isPartOrphaned('leg')).toBe(true);
-    // All 4 leg instances remain untouched
+    expect(afterTypo.evaluation.parts.has('leg_a')).toBe(false);
+    expect(afterTypo.isPartOrphaned('leg_a')).toBe(true);
+    // Both leg_a instances remain untouched
     expect(
-      afterTypo.instances.filter((inst) => inst.partId === 'leg'),
-    ).toHaveLength(4);
+      afterTypo.instances.filter((inst) => inst.partId === 'leg_a'),
+    ).toHaveLength(2);
     // Last-valid geometry is still cached and resolvable
-    const cachedLeg = afterTypo.getResolvedPart('leg');
-    expect(cachedLeg).toBeDefined();
-    expect(cachedLeg?.dimensions.length).toBeCloseTo(32, 4);
+    const cachedLegA = afterTypo.getResolvedPart('leg_a');
+    expect(cachedLegA).toBeDefined();
+    expect(cachedLegA?.dimensions.length).toBeCloseTo(31.75, 4);
 
-    // Fix the DSL — leg recovers and is no longer orphaned
+    // Fix the DSL — leg_a recovers and is no longer orphaned
     afterTypo.setCutScript(
-      `stock 2x4 8'\ncrosscut 30" miter 15 -> leg, @\ncrosscut 36" -> top_beam, _\n`,
+      `stock 2x4 8'\ncrosscut 30" bevel 15 -> leg_a, @\ncrosscut 32 1/2" -> crossmember, _\n`,
     );
     const recovered = useProjectStore.getState();
-    expect(recovered.isPartOrphaned('leg')).toBe(false);
-    expect(recovered.getResolvedPart('leg')?.dimensions.length).toBeCloseTo(
+    expect(recovered.isPartOrphaned('leg_a')).toBe(false);
+    expect(recovered.getResolvedPart('leg_a')?.dimensions.length).toBeCloseTo(
       30,
       4,
     );
@@ -155,11 +171,13 @@ describe('projectStore', () => {
     const store = useProjectStore.getState();
     const initialCount = store.instances.length;
 
-    // Spawn a new brace onto clear open floor
-    const spawned = store.spawnInstance('brace', [40, 25, 30]);
+    // Spawn a new crossmember onto clear open floor
+    const spawned = store.spawnInstance('crossmember', [40, 25, 30]);
     expect(spawned).not.toBeNull();
-    const bracePart = useProjectStore.getState().evaluation.parts.get('brace')!;
-    expect(getWorldMinY(spawned!, bracePart)).toBeCloseTo(0, 5);
+    const crossmemberPart = useProjectStore
+      .getState()
+      .evaluation.parts.get('crossmember')!;
+    expect(getWorldMinY(spawned!, crossmemberPart)).toBeCloseTo(0, 5);
     expect(spawned!.position[0]).toBe(40);
     expect(spawned!.position[2]).toBe(30);
     expect(useProjectStore.getState().instances).toHaveLength(initialCount + 1);
@@ -179,7 +197,7 @@ describe('projectStore', () => {
     const dropped = useProjectStore
       .getState()
       .instances.find((i) => i.id === spawned!.id)!;
-    expect(getWorldMinY(dropped, bracePart)).toBeCloseTo(0, 5);
+    expect(getWorldMinY(dropped, crossmemberPart)).toBeCloseTo(0, 5);
 
     // Duplicate
     const dup = useProjectStore.getState().duplicateSelectedInstance();
@@ -202,9 +220,9 @@ describe('projectStore', () => {
 
   it('auto-applies Mate / Flush / Parallel on 2nd face click, immediately deselects command & faces, and supports Flip 180° + undo', () => {
     const store = useProjectStore.getState();
-    const part = store.evaluation.parts.get('brace')!;
-    const a = store.spawnInstance('brace', [0, 0, 0])!;
-    const b = store.spawnInstance('brace', [25, 4, 3])!;
+    const part = store.evaluation.parts.get('crossmember')!;
+    const a = store.spawnInstance('crossmember', [0, 0, 0])!;
+    const b = store.spawnInstance('crossmember', [45, 4, 3])!;
 
     const plusXFace = part.faces.find((f) => f.normal.x > 0.9)!;
     const minusXFace = part.faces.find((f) => f.normal.x < -0.9)!;
@@ -325,7 +343,7 @@ describe('projectStore', () => {
     const store = useProjectStore.getState();
     store.setProjectName('Custom Table');
     store.setMode('assembly');
-    store.spawnInstance('brace', [5, 0, 5]);
+    store.spawnInstance('crossmember', [5, 0, 5]);
     store.setActiveTool('measure');
     const firstInst = useProjectStore.getState().instances[0];
     const firstPart = useProjectStore
@@ -359,10 +377,10 @@ describe('projectStore', () => {
 
   it('supports Measure lifecycle (stays active on 2nd pick, cancels on 3rd piece click) and cancelActiveCommand', () => {
     const store = useProjectStore.getState();
-    const beam = store.instances.find((i) => i.partId === 'top_beam')!;
-    const leg = store.instances.find((i) => i.partId === 'leg')!;
-    const beamPart = store.evaluation.parts.get('top_beam')!;
-    const legPart = store.evaluation.parts.get('leg')!;
+    const beam = store.instances.find((i) => i.partId === 'crossmember')!;
+    const leg = store.instances.find((i) => i.partId === 'leg_a')!;
+    const beamPart = store.evaluation.parts.get('crossmember')!;
+    const legPart = store.evaluation.parts.get('leg_a')!;
     expect(beamPart.faces.length).toBeGreaterThanOrEqual(3);
 
     // Alignment tools still replace Face A on same-instance click instead of self-aligning
@@ -422,10 +440,10 @@ describe('projectStore', () => {
 
   it('restarts Measure cleanly via setActiveTool("measure") and toggleTool("measure") when face picks exist', () => {
     const store = useProjectStore.getState();
-    const beam = store.instances.find((i) => i.partId === 'top_beam')!;
-    const leg = store.instances.find((i) => i.partId === 'leg')!;
-    const beamPart = store.evaluation.parts.get('top_beam')!;
-    const legPart = store.evaluation.parts.get('leg')!;
+    const beam = store.instances.find((i) => i.partId === 'crossmember')!;
+    const leg = store.instances.find((i) => i.partId === 'leg_a')!;
+    const beamPart = store.evaluation.parts.get('crossmember')!;
+    const legPart = store.evaluation.parts.get('leg_a')!;
 
     // Activate Measure and pick 2 faces so results are displayed
     store.setActiveTool('measure');
@@ -495,12 +513,12 @@ describe('projectStore', () => {
 
   it('autoMateSelectedInstance snaps parallel faces within 1/4" with a single undo snapshot', () => {
     const store = useProjectStore.getState();
-    const brace = store.evaluation.parts.get('brace')!;
-    const len = brace.dimensions.length; // 14"
+    const crossmember = store.evaluation.parts.get('crossmember')!;
+    const len = crossmember.dimensions.length; // 32.5"
 
-    // Spawn two braces: anchor at (0, 0.75, 40), then position mover 1/8" away in X and 1/8" offset in Z
-    const anchor = store.spawnInstance('brace', [0, 0, 40])!;
-    const mover = store.spawnInstance('brace', [0, 0, 55])!;
+    // Spawn two crossmembers: anchor at (0, 0.75, 40), then position mover 1/8" away in X and 1/8" offset in Z
+    const anchor = store.spawnInstance('crossmember', [0, 0, 40])!;
+    const mover = store.spawnInstance('crossmember', [0, 0, 55])!;
     useProjectStore.getState().updateInstanceTransform(
       mover.id,
       { position: [len + 0.125, mover.position[1], 40.125] },
@@ -567,7 +585,13 @@ describe('projectStore', () => {
   });
 
   it('spawns repeatedly (+ Add 5 times onto default Sawhorse) on Y=0 with >= 4" clearance and zero interferences', () => {
-    const partCycle = ['brace', 'leg', 'top_beam', 'gusset', 'brace'] as const;
+    const partCycle = [
+      'crossmember',
+      'leg_a',
+      'leg_b',
+      'gusset',
+      'crossmember',
+    ] as const;
 
     for (const partId of partCycle) {
       const before = useProjectStore.getState();
@@ -602,20 +626,20 @@ describe('projectStore', () => {
 
   it('shifts drag-drop spawns onto occupied spots to nearest clear floor spot >= 4" away while preserving open-floor drops', () => {
     const state = useProjectStore.getState();
-    const bracePart = state.evaluation.parts.get('brace')!;
+    const gussetPart = state.evaluation.parts.get('gusset')!;
 
     // 1. Open floor drop (>= 4" clear of the Sawhorse) lands at exact dropped (x, z)
     const openPos: [number, number, number] = [45, 0, 28];
-    const openDrop = state.spawnInstance('brace', openPos);
+    const openDrop = state.spawnInstance('gusset', openPos);
     expect(openDrop).not.toBeNull();
     expect(openDrop!.position[0]).toBeCloseTo(45, 6);
     expect(openDrop!.position[2]).toBeCloseTo(28, 6);
-    expect(getWorldMinY(openDrop!, bracePart)).toBeCloseTo(0, 6);
+    expect(getWorldMinY(openDrop!, gussetPart)).toBeCloseTo(0, 6);
 
     // 2. Drop onto an occupied spot right on top of the Sawhorse shifts to nearest clear floor spot >= 4" away
     const beforeOccupied = useProjectStore.getState();
     const prevInstances = beforeOccupied.instances.slice();
-    const occupiedDrop = beforeOccupied.spawnInstance('brace', [12, 0, 2]);
+    const occupiedDrop = beforeOccupied.spawnInstance('gusset', [12, 0, 2]);
     expect(occupiedDrop).not.toBeNull();
 
     // Must have moved away from (12, *, 2)
@@ -625,14 +649,14 @@ describe('projectStore', () => {
         occupiedDrop!.position[2] - 2,
       ),
     ).toBeGreaterThan(1);
-    expect(getWorldMinY(occupiedDrop!, bracePart)).toBeCloseTo(0, 6);
+    expect(getWorldMinY(occupiedDrop!, gussetPart)).toBeCloseTo(0, 6);
 
     const afterOccupied = useProjectStore.getState();
     for (const existing of prevInstances) {
       const existingPart = afterOccupied.evaluation.parts.get(existing.partId)!;
       const dist = getHorizontalAabbClearance(
         occupiedDrop!,
-        bracePart,
+        gussetPart,
         existing,
         existingPart,
       );
@@ -648,8 +672,8 @@ describe('projectStore', () => {
 
   it('supports zero-rotation edge-to-edge Mate (M) with immediate apply, undo, non-parallel toast, and cancel', () => {
     const store = useProjectStore.getState();
-    const bracePart = store.evaluation.parts.get('brace')!;
-    const edges = extractPartEdges(bracePart);
+    const crossmemberPart = store.evaluation.parts.get('crossmember')!;
+    const edges = extractPartEdges(crossmemberPart);
     const longTopFrontEdge = edges.find(
       (e) => Math.abs(e.direction.x) > 0.99 && e.start.y > 0 && e.start.z > 0,
     )!;
@@ -659,9 +683,9 @@ describe('projectStore', () => {
     expect(longTopFrontEdge).toBeDefined();
     expect(longTopBackEdge).toBeDefined();
 
-    // Spawn two braces separated in X, Y, Z with distinct rotations around X so their +X edges remain parallel
-    const a = store.spawnInstance('brace', [35, 0, 30])!;
-    const b = store.spawnInstance('brace', [60, 0, 45])!;
+    // Spawn two crossmembers separated in X, Y, Z with distinct rotations around X so their +X edges remain parallel
+    const a = store.spawnInstance('crossmember', [35, 0, 30])!;
+    const b = store.spawnInstance('crossmember', [80, 0, 45])!;
     const qTilted = new Quaternion().setFromAxisAngle(
       new Vector3(1, 0, 0),
       (20 * Math.PI) / 180,
@@ -794,8 +818,8 @@ describe('projectStore', () => {
 
   it('activates, toggles, cancels, and deselects look-normal on face pick while preserving selection', () => {
     const store = useProjectStore.getState();
-    const beam = store.instances.find((i) => i.partId === 'top_beam')!;
-    const beamPart = store.getResolvedPart('top_beam')!;
+    const beam = store.instances.find((i) => i.partId === 'crossmember')!;
+    const beamPart = store.getResolvedPart('crossmember')!;
     const firstFace = beamPart.faces[0];
 
     store.selectInstance(beam.id);

@@ -38,7 +38,7 @@ const SHORTCUT_SECTIONS: ReadonlyArray<ShortcutSection> = [
       {
         keys: ['M'],
         label: 'Mate',
-        detail: 'Pick 2 faces (face-to-face) or 2 edges (zero-rotation coincident)',
+        detail: 'Click 2 faces (face-to-face) or Shift+Click 2 edges (zero-rotation coincident)',
       },
       {
         keys: ['F'],

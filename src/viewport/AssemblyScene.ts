@@ -191,8 +191,7 @@ interface HoverEdgeState {
   edgeId: string;
 }
 
-const EDGE_PICK1_SNAP_PX = 10;
-const EDGE_PICK2_SNAP_PX = 14;
+const EDGE_SNAP_PX = 14;
 const EDGE_MATCH_EPS = 1e-4;
 const EDGE_OVERLAY_LINEWIDTH_PX = 4;
 
@@ -407,6 +406,8 @@ export class AssemblyScene {
   private dragState: DragState | null = null;
   private hoverFace: HoverFaceState | null = null;
   private hoverEdge: HoverEdgeState | null = null;
+  private shiftHeld = false;
+  private lastPointerPos: { x: number; y: number } | null = null;
   private emptyPointerDown: { x: number; y: number } | null = null;
   private idlePartPointerDown: { x: number; y: number; instanceId: string } | null = null;
   private isSyncingFromStore = false;
@@ -592,6 +593,7 @@ export class AssemblyScene {
     window.addEventListener('pointercancel', this.handlePointerUp);
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
+    window.addEventListener('blur', this.handleWindowBlur);
 
     // OrbitControls: Right-drag or Left-drag (on empty space / Alt+Left) to orbit, Middle to pan, Scroll to zoom
     this.orbitControls = new OrbitControls(this.activeCamera, dom);
@@ -749,11 +751,18 @@ export class AssemblyScene {
       this.hoverEdge = null;
     } else if (nextState.edgePickA !== null) {
       this.hoverFace = null;
-      if (this.hoverEdge?.instanceId === nextState.edgePickA.instanceId) {
+      if (
+        !this.shiftHeld ||
+        this.hoverEdge?.instanceId === nextState.edgePickA.instanceId
+      ) {
         this.hoverEdge = null;
       }
     } else if (nextState.facePickA !== null) {
       this.hoverEdge = null;
+    } else if (!this.shiftHeld) {
+      this.hoverEdge = null;
+    } else {
+      this.hoverFace = null;
     }
 
     // Sync Face A / Face B / hover overlays, always-on interference overlay, and 3D measurement line
@@ -1168,6 +1177,7 @@ export class AssemblyScene {
     window.removeEventListener('pointercancel', this.handlePointerUp);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
+    window.removeEventListener('blur', this.handleWindowBlur);
 
     this.transformControls.removeEventListener(
       'dragging-changed',
@@ -1537,7 +1547,11 @@ export class AssemblyScene {
     const { facePickA, facePickB, edgePickA, activeTool } = this.state;
 
     // Hover highlight when a face-picking tool (alignment or measure) is active
-    if (isFacePickTool(activeTool) && this.hoverFace) {
+    if (
+      isFacePickTool(activeTool) &&
+      this.hoverFace &&
+      !(activeTool === 'mate' && edgePickA !== null)
+    ) {
       const isAlreadyA =
         facePickA?.instanceId === this.hoverFace.instanceId &&
         facePickA?.faceId === this.hoverFace.faceId;
@@ -1565,8 +1579,8 @@ export class AssemblyScene {
       }
     }
 
-    // Hover highlight for logical edge picking in Mate (M) mode
-    if (activeTool === 'mate' && this.hoverEdge) {
+    // Hover highlight for Shift-gated logical edge picking in Mate (M) mode
+    if (activeTool === 'mate' && this.shiftHeld && this.hoverEdge) {
       const isAlreadyEdgeA =
         edgePickA?.instanceId === this.hoverEdge.instanceId &&
         edgePickA?.edgeId === this.hoverEdge.edgeId;
@@ -2139,6 +2153,7 @@ export class AssemblyScene {
   private resolveMatePickTarget(
     clientX: number,
     clientY: number,
+    shiftHeld: boolean,
   ):
     | { kind: 'edge'; instanceId: string; edgeId: string }
     | { kind: 'face'; instanceId: string; faceId: string }
@@ -2147,7 +2162,7 @@ export class AssemblyScene {
     const { facePickA, edgePickA } = this.state;
     const hit = this.raycastParts(clientX, clientY);
 
-    // Once Face A is picked, Pick 2 strictly targets faces
+    // Once Face A is picked, Pick 2 strictly targets faces (never edges)
     if (facePickA !== null) {
       if (hit && hit.faceId) {
         return { kind: 'face', instanceId: hit.instanceId, faceId: hit.faceId };
@@ -2155,15 +2170,18 @@ export class AssemblyScene {
       return null;
     }
 
-    // Once Edge A is picked, Pick 2 strictly targets edges on other instances within 14px
+    // Once Edge A is picked, Pick 2 strictly targets edges on other instances ONLY while Shift is held
     if (edgePickA !== null) {
+      if (!shiftHeld) {
+        return null;
+      }
       if (hit && hit.faceId && hit.instanceId !== edgePickA.instanceId) {
         const hitFaceEdge = this.findClosestEdgeOnFace(
           hit.instanceId,
           hit.faceId,
           clientX,
           clientY,
-          EDGE_PICK2_SNAP_PX,
+          EDGE_SNAP_PX,
         );
         if (hitFaceEdge) {
           return {
@@ -2176,7 +2194,7 @@ export class AssemblyScene {
       const fallbackEdge = this.findClosestVisibleEdgeAcrossInstances(
         clientX,
         clientY,
-        EDGE_PICK2_SNAP_PX,
+        EDGE_SNAP_PX,
         edgePickA.instanceId,
       );
       if (fallbackEdge) {
@@ -2189,15 +2207,22 @@ export class AssemblyScene {
       return null;
     }
 
-    // Pick 1 (nothing picked yet): edge within 10px of hit face, else hit face,
-    // else visible silhouette edge within 10px
+    // Pick 1 without Shift: ALWAYS pick the Face, never an edge
+    if (!shiftHeld) {
+      if (hit && hit.faceId) {
+        return { kind: 'face', instanceId: hit.instanceId, faceId: hit.faceId };
+      }
+      return null;
+    }
+
+    // Pick 1 with Shift held: strictly pick Edge A (nearest edge on hit face, or visible silhouette edge)
     if (hit && hit.faceId) {
       const hitFaceEdge = this.findClosestEdgeOnFace(
         hit.instanceId,
         hit.faceId,
         clientX,
         clientY,
-        EDGE_PICK1_SNAP_PX,
+        EDGE_SNAP_PX,
       );
       if (hitFaceEdge) {
         return {
@@ -2206,13 +2231,12 @@ export class AssemblyScene {
           edgeId: hitFaceEdge.edgeId,
         };
       }
-      return { kind: 'face', instanceId: hit.instanceId, faceId: hit.faceId };
     }
 
     const silhouetteEdge = this.findClosestVisibleEdgeAcrossInstances(
       clientX,
       clientY,
-      EDGE_PICK1_SNAP_PX,
+      EDGE_SNAP_PX,
       null,
     );
     if (silhouetteEdge) {
@@ -2468,6 +2492,9 @@ export class AssemblyScene {
   private handlePointerDown = (event: PointerEvent): void => {
     if (this.disposed || !this.state) return;
 
+    this.shiftHeld = event.shiftKey;
+    this.lastPointerPos = { x: event.clientX, y: event.clientY };
+
     // Immediately cancel any running camera transition when user interacts with viewport
     this.cancelCameraTransition();
 
@@ -2501,7 +2528,11 @@ export class AssemblyScene {
       }
 
       if (this.state.activeTool === 'mate') {
-        const target = this.resolveMatePickTarget(event.clientX, event.clientY);
+        const target = this.resolveMatePickTarget(
+          event.clientX,
+          event.clientY,
+          this.shiftHeld,
+        );
         if (target) {
           event.stopImmediatePropagation();
           if (target.kind === 'edge') {
@@ -2511,7 +2542,9 @@ export class AssemblyScene {
           }
           return;
         }
-        this.emptyPointerDown = { x: event.clientX, y: event.clientY };
+        if (!hit) {
+          this.emptyPointerDown = { x: event.clientX, y: event.clientY };
+        }
         return;
       }
 
@@ -2629,8 +2662,93 @@ export class AssemblyScene {
     this.emptyPointerDown = { x: event.clientX, y: event.clientY };
   };
 
+  private updateHoverAtClientPoint(clientX: number, clientY: number): void {
+    if (this.disposed || !this.state) return;
+
+    // Hover logical face/edge preview when a face-picking tool (alignment or measure) is active
+    if (isFacePickTool(this.state.activeTool)) {
+      const rect = this.renderer.domElement.getBoundingClientRect();
+      const insideCanvas =
+        clientX >= rect.left &&
+        clientX <= rect.right &&
+        clientY >= rect.top &&
+        clientY <= rect.bottom;
+
+      let nextHoverFace: HoverFaceState | null = null;
+      let nextHoverEdge: HoverEdgeState | null = null;
+
+      if (insideCanvas) {
+        if (this.state.activeTool === 'mate') {
+          const target = this.resolveMatePickTarget(
+            clientX,
+            clientY,
+            this.shiftHeld,
+          );
+          if (target?.kind === 'edge') {
+            nextHoverEdge = {
+              instanceId: target.instanceId,
+              edgeId: target.edgeId,
+            };
+          } else if (target?.kind === 'face') {
+            nextHoverFace = {
+              instanceId: target.instanceId,
+              faceId: target.faceId,
+            };
+          }
+        } else {
+          const hit = this.raycastParts(clientX, clientY);
+          if (hit && hit.faceId) {
+            nextHoverFace = { instanceId: hit.instanceId, faceId: hit.faceId };
+          }
+        }
+      }
+
+      const prevFace = this.hoverFace;
+      const prevEdge = this.hoverEdge;
+      const sameFace =
+        prevFace?.instanceId === nextHoverFace?.instanceId &&
+        prevFace?.faceId === nextHoverFace?.faceId;
+      const sameEdge =
+        prevEdge?.instanceId === nextHoverEdge?.instanceId &&
+        prevEdge?.edgeId === nextHoverEdge?.edgeId;
+      if (!sameFace || !sameEdge) {
+        this.hoverFace = nextHoverFace;
+        this.hoverEdge = nextHoverEdge;
+        this.renderer.domElement.style.cursor =
+          nextHoverFace || nextHoverEdge ? 'pointer' : 'default';
+        this.rebuildFaceOverlays();
+        this.emitFaceBadges(true);
+      }
+    } else if (this.hoverFace !== null || this.hoverEdge !== null) {
+      this.hoverFace = null;
+      this.hoverEdge = null;
+      this.renderer.domElement.style.cursor = 'default';
+      this.rebuildFaceOverlays();
+      this.emitFaceBadges(true);
+    } else {
+      this.renderer.domElement.style.cursor = 'default';
+    }
+  }
+
+  private refreshHoverFromLastPointer(): void {
+    if (this.disposed || !this.state || this.dragState) return;
+    if (this.lastPointerPos) {
+      this.updateHoverAtClientPoint(
+        this.lastPointerPos.x,
+        this.lastPointerPos.y,
+      );
+    } else if (!this.shiftHeld && this.hoverEdge !== null) {
+      this.hoverEdge = null;
+      this.rebuildFaceOverlays();
+      this.emitFaceBadges(true);
+    }
+  }
+
   private handlePointerMove = (event: PointerEvent): void => {
     if (this.disposed || !this.state) return;
+
+    this.shiftHeld = event.shiftKey;
+    this.lastPointerPos = { x: event.clientX, y: event.clientY };
 
     // Active direct drag
     if (this.dragState) {
@@ -2752,65 +2870,7 @@ export class AssemblyScene {
       return;
     }
 
-    // Hover logical face/edge preview when a face-picking tool (alignment or measure) is active
-    if (isFacePickTool(this.state.activeTool)) {
-      const rect = this.renderer.domElement.getBoundingClientRect();
-      const insideCanvas =
-        event.clientX >= rect.left &&
-        event.clientX <= rect.right &&
-        event.clientY >= rect.top &&
-        event.clientY <= rect.bottom;
-
-      let nextHoverFace: HoverFaceState | null = null;
-      let nextHoverEdge: HoverEdgeState | null = null;
-
-      if (insideCanvas) {
-        if (this.state.activeTool === 'mate') {
-          const target = this.resolveMatePickTarget(event.clientX, event.clientY);
-          if (target?.kind === 'edge') {
-            nextHoverEdge = {
-              instanceId: target.instanceId,
-              edgeId: target.edgeId,
-            };
-          } else if (target?.kind === 'face') {
-            nextHoverFace = {
-              instanceId: target.instanceId,
-              faceId: target.faceId,
-            };
-          }
-        } else {
-          const hit = this.raycastParts(event.clientX, event.clientY);
-          if (hit && hit.faceId) {
-            nextHoverFace = { instanceId: hit.instanceId, faceId: hit.faceId };
-          }
-        }
-      }
-
-      const prevFace = this.hoverFace;
-      const prevEdge = this.hoverEdge;
-      const sameFace =
-        prevFace?.instanceId === nextHoverFace?.instanceId &&
-        prevFace?.faceId === nextHoverFace?.faceId;
-      const sameEdge =
-        prevEdge?.instanceId === nextHoverEdge?.instanceId &&
-        prevEdge?.edgeId === nextHoverEdge?.edgeId;
-      if (!sameFace || !sameEdge) {
-        this.hoverFace = nextHoverFace;
-        this.hoverEdge = nextHoverEdge;
-        this.renderer.domElement.style.cursor =
-          nextHoverFace || nextHoverEdge ? 'pointer' : 'default';
-        this.rebuildFaceOverlays();
-        this.emitFaceBadges(true);
-      }
-    } else if (this.hoverFace !== null || this.hoverEdge !== null) {
-      this.hoverFace = null;
-      this.hoverEdge = null;
-      this.renderer.domElement.style.cursor = 'default';
-      this.rebuildFaceOverlays();
-      this.emitFaceBadges(true);
-    } else {
-      this.renderer.domElement.style.cursor = 'default';
-    }
+    this.updateHoverAtClientPoint(event.clientX, event.clientY);
   };
 
   private handlePointerUp = (event: PointerEvent): void => {
@@ -2841,23 +2901,54 @@ export class AssemblyScene {
   };
 
   private handleKeyDown = (event: KeyboardEvent): void => {
-    if (this.disposed || !this.dragState) return;
-    if (event.key === 'Shift' || event.key === 'Control') {
-      const wantMode = resolveDragMode(
-        event.shiftKey || event.key === 'Shift',
-        event.ctrlKey || event.key === 'Control',
-      );
-      this.reanchorDragMode(wantMode);
+    if (this.disposed) return;
+    const nextShift = event.shiftKey || event.key === 'Shift';
+    const shiftChanged = nextShift !== this.shiftHeld;
+    this.shiftHeld = nextShift;
+
+    if (this.dragState) {
+      if (event.key === 'Shift' || event.key === 'Control') {
+        const wantMode = resolveDragMode(
+          nextShift,
+          event.ctrlKey || event.key === 'Control',
+        );
+        this.reanchorDragMode(wantMode);
+      }
+      return;
+    }
+
+    if (shiftChanged && this.state?.activeTool === 'mate') {
+      this.refreshHoverFromLastPointer();
     }
   };
 
   private handleKeyUp = (event: KeyboardEvent): void => {
-    if (this.disposed || !this.dragState) return;
-    if (event.key === 'Shift' || event.key === 'Control') {
-      const shiftHeld = event.key === 'Shift' ? false : event.shiftKey;
-      const ctrlHeld = event.key === 'Control' ? false : event.ctrlKey;
-      const wantMode = resolveDragMode(shiftHeld, ctrlHeld);
-      this.reanchorDragMode(wantMode);
+    if (this.disposed) return;
+    const nextShift = event.key === 'Shift' ? false : event.shiftKey;
+    const shiftChanged = nextShift !== this.shiftHeld;
+    this.shiftHeld = nextShift;
+
+    if (this.dragState) {
+      if (event.key === 'Shift' || event.key === 'Control') {
+        const ctrlHeld = event.key === 'Control' ? false : event.ctrlKey;
+        const wantMode = resolveDragMode(nextShift, ctrlHeld);
+        this.reanchorDragMode(wantMode);
+      }
+      return;
+    }
+
+    if (shiftChanged && this.state?.activeTool === 'mate') {
+      this.refreshHoverFromLastPointer();
+    }
+  };
+
+  private handleWindowBlur = (): void => {
+    if (this.disposed) return;
+    if (this.shiftHeld) {
+      this.shiftHeld = false;
+      if (this.state?.activeTool === 'mate') {
+        this.refreshHoverFromLastPointer();
+      }
     }
   };
 
@@ -3147,9 +3238,12 @@ export class AssemblyScene {
     const faceB = projectBadge(facePickB);
     const activeEdgeA =
       edgePickA ??
-      (activeTool === 'mate' && !facePickA ? this.hoverEdge : null);
+      (activeTool === 'mate' && this.shiftHeld && !facePickA
+        ? this.hoverEdge
+        : null);
     const activeEdgeB =
       activeTool === 'mate' &&
+      this.shiftHeld &&
       edgePickA !== null &&
       this.hoverEdge &&
       this.hoverEdge.instanceId !== edgePickA.instanceId

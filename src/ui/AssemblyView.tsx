@@ -1057,7 +1057,7 @@ export function AssemblyView() {
                     : activeTool === 'measure'
                       ? 'Measure: Pick 2 faces · Esc/Space or click a 3rd piece to exit'
                       : activeTool === 'mate'
-                        ? 'Mate: Click 2 faces or 2 edges (Esc/Space to cancel)'
+                        ? 'Mate: Click 2 faces · Shift+Click 2 edges · Esc/Space to cancel'
                         : activeTool === 'look-normal'
                           ? 'Normal View: Click a face to look straight at it (Esc/Space to cancel)'
                           : `${activeTool === 'parallel' ? 'Parallel' : 'Flush'}: Pick Face A (moving), then Face B (target) · Esc/Space to cancel`}
@@ -1266,8 +1266,9 @@ export function AssemblyView() {
                 <span className="font-mono">
                   {edgeAInstance?.label ?? 'part'}
                 </span>{' '}
-                — click <strong className="text-[#38BDF8]">Edge B</strong> on
-                another part
+                — hold Shift and click{' '}
+                <strong className="text-[#38BDF8]">Edge B</strong> on another
+                part
               </span>
               <button
                 type="button"

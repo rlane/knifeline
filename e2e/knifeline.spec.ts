@@ -1220,12 +1220,12 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
       (document.activeElement as HTMLElement | null)?.blur?.();
     });
 
-    // Activate Mate (M) -> contextual active-tool hint pill appears mentioning faces or edges
+    // Activate Mate (M) -> contextual active-tool hint pill appears mentioning Click 2 faces · Shift+Click 2 edges
     await page.keyboard.press('m');
     await expect(page.getByTestId('tool-mate')).toHaveAttribute('aria-pressed', 'true');
     const toolHint = page.getByTestId('assembly-tool-hint');
     await expect(toolHint).toBeVisible();
-    await expect(toolHint).toContainText(/2 faces or 2 edges/i);
+    await expect(toolHint).toContainText(/Click 2 faces · Shift\+Click 2 edges/i);
 
     // Find top-front X-aligned edge on `crossmember #4` (Edge A) and top-front X-aligned edge on `crossmember #2` (Edge B)
     const edgeTargets = await page.evaluate(
@@ -1253,15 +1253,43 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     expect(edgeTargets.a).not.toBeNull();
     expect(edgeTargets.b).not.toBeNull();
 
-    // Hover & click Edge A on `crossmember #4`
+    // Without Shift: hovering & clicking directly on Edge A's screen point must NEVER pick an edge — it selects Face A!
     await page.mouse.move(edgeTargets.a!.pt.x, edgeTargets.a!.pt.y);
+    await expect(page.getByTestId('edge-a-badge')).toHaveCount(0);
+    await page.mouse.click(edgeTargets.a!.pt.x, edgeTargets.a!.pt.y);
+    await expect(page.getByTestId('edge-pick-prompt')).toHaveCount(0);
+    await expect(page.getByTestId('edge-a-badge')).toHaveCount(0);
+    await expect(page.getByText(/Face A.*selected on/i)).toBeVisible();
+
+    // Clear Face A pick so we can test Shift-gated edge hovering & selection
+    await page.getByRole('button', { name: 'Clear', exact: true }).click();
+    await expect(page.getByText(/Face A.*selected on/i)).toHaveCount(0);
+
+    // Live Face ↔ Edge hover toggle on Shift press/release WITHOUT moving the mouse
+    await page.mouse.move(edgeTargets.a!.pt.x, edgeTargets.a!.pt.y);
+    await expect(page.getByTestId('edge-a-badge')).toHaveCount(0);
+    await page.keyboard.down('Shift');
+    await expect(page.getByTestId('edge-a-badge')).toBeVisible();
+    await page.keyboard.up('Shift');
+    await expect(page.getByTestId('edge-a-badge')).toHaveCount(0);
+
+    // Shift+Click Edge A on `crossmember #4`
+    await page.keyboard.down('Shift');
     await expect(page.getByTestId('edge-a-badge')).toBeVisible();
     await page.mouse.click(edgeTargets.a!.pt.x, edgeTargets.a!.pt.y);
-    await expect(page.getByTestId('edge-pick-prompt')).toBeVisible();
+    await page.keyboard.up('Shift');
+
+    const edgePrompt = page.getByTestId('edge-pick-prompt');
+    await expect(edgePrompt).toBeVisible();
+    await expect(edgePrompt).toContainText(/hold Shift and click Edge B on another part/i);
     await expect(page.getByTestId('edge-a-badge')).toBeVisible();
 
-    // Hover Edge B on `crossmember #2` so both amber Edge A and cyan Edge B highlights render cleanly
+    // Without Shift, hovering Edge B on `crossmember #2` must NOT highlight Edge B
     await page.mouse.move(edgeTargets.b!.pt.x, edgeTargets.b!.pt.y);
+    await expect(page.getByTestId('edge-b-badge')).toHaveCount(0);
+
+    // Holding Shift (without moving mouse) highlights Edge B in cyan cleanly
+    await page.keyboard.down('Shift');
     await expect(page.getByTestId('edge-b-badge')).toBeVisible();
 
     // Wait two animation frames and capture 1280x800 screenshot showing Edge Mate highlights + E/A/L mode shortcuts
@@ -1273,8 +1301,9 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     );
     await maybeCaptureScreenshot(page, 'assembly-edge-mate.png');
 
-    // Click Edge B -> immediately mates edges coincident without rotating and deselects Mate (M)!
+    // Shift+Click Edge B -> immediately mates edges coincident without rotating and deselects Mate (M)!
     await page.mouse.click(edgeTargets.b!.pt.x, edgeTargets.b!.pt.y);
+    await page.keyboard.up('Shift');
 
     await expect(page.getByTestId('tool-mate')).toHaveAttribute('aria-pressed', 'false');
     await expect(page.getByTestId('assembly-tool-hint')).toHaveCount(0);

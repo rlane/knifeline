@@ -100,6 +100,7 @@ const SHORTCUT_SECTIONS: ReadonlyArray<ShortcutSection> = [
   {
     title: 'Workspace & Files',
     rows: [
+      { keys: ['W'], label: 'Drawing', detail: 'Switch to 2D Parametric Drawing workspace' },
       { keys: ['E'], label: 'Cut Editor', detail: 'Switch to textual Cut DSL editor' },
       { keys: ['A'], label: 'Assembly', detail: 'Switch to 3D Assembly workspace' },
       { keys: ['L'], label: 'Cut List & PDF', detail: 'Switch to 1D board optimizer & PDF preview' },

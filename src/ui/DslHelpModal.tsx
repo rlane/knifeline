@@ -600,6 +600,10 @@ export function DslHelpModal({ open, onClose }: DslHelpModalProps) {
               </kbd>{' '}
               in the Cut Script editor to defocus it for global shortcuts (
               <kbd className="rounded border border-[#2E3440] bg-[#181B20] px-1 py-0.5 font-mono text-[10px] text-[#E6E8EC]">
+                W
+              </kbd>{' '}
+              Drawing,{' '}
+              <kbd className="rounded border border-[#2E3440] bg-[#181B20] px-1 py-0.5 font-mono text-[10px] text-[#E6E8EC]">
                 A
               </kbd>{' '}
               Assembly,{' '}

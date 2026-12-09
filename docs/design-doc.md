@@ -9,11 +9,12 @@
 
 ## 1. Overview & Guiding Principles
 
-**Knifeline** is a lightweight, browser-based woodworking CAD tool designed for turning dimensional lumber into buildable workshop plans. Rather than replicating full parametric mechanical CAD (sketches, constraint solvers, BREP kernels), Knifeline mirrors how woodworkers actually think in the shop:
+**Knifeline** is a lightweight, browser-based woodworking CAD tool designed for turning dimensional lumber into buildable workshop plans. Rather than forcing heavy 3D BREP feature trees, Knifeline pairs a lightweight 2D parametric layout sketcher with how woodworkers actually work in the shop:
 
-1. **Cut Stock into Parts (Textual DSL):** Start with a piece of lumber (e.g., an 8' `2x4`), write short line-by-line cutting instructions (crosscuts, rip cuts, miters, bevels, and negative-offset corner chamfers/dog-ears), and immediately visualize the resulting 3D parts from a crisp top-down view (with full 3D orbiting).
-2. **Assemble in 3D:** Instantiate as many copies of those parts as needed, switch seamlessly between Perspective and Orthographic cameras, move parts freely (`XZ` drag, `Shift` to move vertically, plus zero-rotation `Auto-Mate` snapping), rotate them, align faces with a command-first 2-click workflow (`Parallel`, `Mate`, `Flush`), inspect distances and angles with `Measure (D)`, and see exact 3D overlaps continuously highlighted in red crosshatching — no constraint graph or solver required.
-3. **Generate Shop Plans (Cut List + PDF):** Group pieces originating from each `stock` command into indivisible Stock Units that preserve shared angled cuts, pack those units onto standard 8' dimensional lumber (stepping up to `10'`–`16'` only when a unit exceeds 8') with true top-down cut-shape board diagrams, and export a printable multi-view PDF plan with a checkboxed per-cut shop checklist.
+1. **Sketch & Layout in 2D (`Drawing [W]`):** Sketch elevations, joinery profiles, and overall dimensions on an infinite zoomable imperial grid with points, polylines, circles, parametric rectangles, construction geometry, and text notes — powered by a pure-TypeScript 2D geometric constraint solver (14 constraint types) alongside non-driving cyan **Measurements** and bidirectional sidebar ↔ canvas hover highlighting.
+2. **Cut Stock into Parts (`Cut Editor [E]`):** Start with a piece of lumber (e.g., an 8' `2x4`), write short line-by-line cutting instructions (crosscuts, rip cuts, miters, bevels, 90° board rolls, and negative-offset corner chamfers/dog-ears), and immediately visualize the resulting 3D parts from a crisp top-down view (with full 3D orbiting).
+3. **Assemble in 3D (`Assembly [A]`):** Instantiate as many copies of those parts as needed, switch seamlessly between Perspective and Orthographic cameras, move parts freely (`XZ` drag, `Shift` to move vertically, `Ctrl` on camera screen plane, plus zero-rotation `Auto-Mate` snapping), rotate them, align faces or Shift-gated edges with a command-first 2-click workflow (`Parallel`, `Mate`, `Flush`), inspect distances and angles with `Measure (D)`, and see exact 3D overlaps continuously highlighted in red crosshatching — no 3D mate graph required.
+4. **Generate Shop Plans (`Cut List & PDF [L]`):** Group pieces originating from each `stock` command into indivisible Stock Units that preserve shared angled cuts, pack those units onto standard 8' dimensional lumber (stepping up to `10'`–`16'` only when a unit exceeds 8') with true top-down cut-shape board diagrams, and export a printable multi-view PDF plan with a checkboxed per-cut shop checklist.
 
 ### Guiding Principles
 
@@ -25,6 +26,7 @@
 
 | In Scope (v1) | Out of Scope (v1 Non-Goals) |
 | --- | --- |
+| 2D parametric Drawing mode (`W`) with infinite imperial grid, points/polylines/circles/rectangles/text, construction geometry, 14 geometric & dimensional constraints (Levenberg-Marquardt solver), and non-driving live Measurements | 3D sketch extrusions/lofts or BREP feature trees |
 | US nominal dimensional lumber (`1x2`–`6x6`) + custom rectangular stock (`W × T`) | Sheet goods (`4x8` plywood/MDF) & 2D nesting |
 | Planar cuts: straight crosscuts, rip cuts, miters, bevels, compound miters, negative-offset corner chamfers / dog-ear trims | Dados, rabbets, notches, mortises, drilled holes, curved cuts |
 | Command-first 3D positioning (`XZ` drag, `Shift` vertical `Y`, zero-rotation `Auto-Mate`), rotation, grid/angle snap, `Persp \| Ortho` toggle | Parametric assembly constraints, mate graphs, or kinematic solvers |
@@ -36,23 +38,40 @@
 
 ## 2. User Workflow & UI Mockups
 
-The application is organized into three top-level workspace modes accessible from a persistent top bar: **Cut Editor**, **Assembly**, and **Cut List & PDF**.
+The application is organized into four top-level workspace modes accessible from a persistent top bar: **Drawing (`W`)**, **Cut Editor (`E`)**, **Assembly (`A`)**, and **Cut List & PDF (`L`)**.
 
 ```mermaid
 flowchart LR
-    A["1. Cut Editor\n(Textual DSL + Top-Down 3D Preview)"] -->|Defines reusable Parts| B["2. 3D Assembly\n(Command-First Move, Align, Measure & Interference)"]
-    B -->|Counts all Part Instances| C["3. Cut List & PDF\n(Stock-Unit 1D Packing + True-Shape Diagrams + Checklists)"]
+    W["1. Drawing (W)\n(2D Parametric Sketch + Constraints & Measures)"] -.->|Guides layout dimensions| A["2. Cut Editor (E)\n(Textual DSL + Top-Down 3D Preview)"]
+    A -->|Defines reusable Parts| B["3. 3D Assembly (A)\n(Command-First Move, Align, Measure & Interference)"]
+    B -->|Counts all Part Instances| C["4. Cut List & PDF (L)\n(Stock-Unit 1D Packing + True-Shape Diagrams + Checklists)"]
     A -.->|Live-updates geometry| B
-    D["Local .knifeline.json\n(Chrome FS Access API)"] <-->|New / Open / Ctrl+S| A
+    D["Local .knifeline.json\n(Chrome FS Access API)"] <-->|New / Open / Ctrl+S| W
+    D <-->|New / Open / Ctrl+S| A
     D <-->|New / Open / Ctrl+S| B
 ```
 
-### 2.1 Screen 1 — Cut Editor
+### 2.1 Screen 1 — 2D Parametric Drawing View (`W`)
+
+**Layout & Interactions:**
+- **Top Bar:** Places **`Drawing [W]`** first in the 4-mode switcher (`Drawing [W] | Cut Editor [E] | Assembly [A] | Cut List & PDF [L]`), supporting global single-key `W`/`E`/`A`/`L` shortcuts whenever focus is outside text inputs, CodeMirror, and modal dialogs.
+- **Left Sidebar (`~300px`, Constraints & Measurements):**
+  - **Solver Status & History:** Displays live solver status (`Solved` in green or `Conflict (N)` in red), geometry/constraint counts, and scoped Drawing **`Undo (Ctrl+Z)`** / **`Redo (Ctrl+Shift+Z)`** buttons.
+  - **Scrollable Constraints & Measurements List:** Lists every constraint with a color-coded badge (`Constraint` amber `#E08E45`, `Measure` cyan `#38BDF8`, `Conflict` red `#EF4444`), constraint kind and entity tags (`L1`, `P1 · P2`, `C1`), live formatted Imperial value (`formatInches(v, 32)` or `${v.toFixed(1)}°`), click-to-edit inline input (accepting Imperial fractions like `31 3/4"`, `2' 6"`, and angles `15°`), one-click **Driving ↔ Measure** toggle for dimensional constraints, and delete (`×`).
+  - **Bidirectional Hover Highlighting:** Hovering a sidebar row highlights the row, glows the corresponding canvas dimension/glyph badge, and halos every referenced entity (`getConstraintReferencedEntityIds`); hovering any canvas constraint badge highlights both the canvas visual and its matching sidebar row.
+  - **Compact Selection Panel:** Summarizes the selected entity/entities, exposes a **Construction (`K`)** dashed toggle for lines/circles, an inline text editor for text annotations, and a Delete action.
+- **Main Zoomable 2D SVG Canvas:**
+  - **Adaptive Imperial Grid & Navigation:** Infinite world-inch grid (`+X` right, `+Y` up) with minor/major lines, origin X/Y axes, adaptive grid step badge, and live fractional-inch cursor `(X, Y)` readout. Scroll wheel zooms centered on cursor world coordinates; Middle-drag, Right-drag, `Space+Left-drag`, or empty-canvas Left-drag in `Select (V)` pans smoothly.
+  - **Top-Right Controls:** **`Home (0)`** (fits drawing bounds or resets default origin view), **Grid Snap** toggle + step selector (`1/16"`–`1"`), **`Measure Mode`** toggle (adds new dimensional constraints as non-driving cyan Measurements), **`Construction (K)`** toggle, and **`?`** button opening **`DrawingHelpModal`** (`Drawing Keyboard Shortcuts`, also toggled via `?`).
+  - **Draw Tools & Auto-Snapping:** `Select (V)` (live solver-constrained dragging of points, lines, circles, and text with 1 undo snapshot per drag gesture + `Shift+Click` multi-select), `Point (P)`, `Line (S)` (polyline chaining with `Esc`/double-click termination and live length/angle rubber-band preview), `Circle (C)` (center + perimeter preview), `Rectangle (R)` (2-corner 4-line parametric rectangle with automatic H/V constraints and live `W × H` preview), and `Text (T)` (inline placement & double-click editing). Automatic point snapping within `12px` screen radius shares existing `pointId`s for connected geometry.
+  - **Constraints & Smart Measure (Dual Workflow):** Bottom floating dock provides Draw tools, smart **`Measure (M)`** (auto-detecting Line → Length, 2 Points or Point+Line → Distance, 2 Lines → Angle, Circle → Radius as non-driving cyan readouts), and all 14 constraint tools (`Length`, `Distance`, `Angle`, `Parallel`, `Perp`, `Horiz`, `Vert`, `Coinc`, `Equal`, `On Line`, `On Circ`, `Radius`, `Diam`, `Fix`). Supports both **pre-selection** (select entities then click constraint to apply immediately) and **command-first** step-by-step picking (`Esc` cancels). Canvas renders vector extension/dimension lines with arrowheads, angle arcs, radial leaders, geometric glyphs, and click-to-edit dimension badges.
+
+### 2.2 Screen 2 — Cut Editor (`E`)
 
 ![Knifeline Cut Editor UI Mockup](./mockups/01-cut-editor.jpg)
 
 **Layout & Interactions:**
-- **Top Bar:** Inline-editable project title / file indicator (`sawhorse.knifeline.json`, amber dirty dot, and subtle `Saving…` / `Saved` autosave status), **`New`**, **`Open`**, **`Save`**, and **`Save As`** actions (with `New` placed immediately before `Open`; clicking `New` resets immediately when clean or opens an Escape-isolated unsaved-changes confirmation modal when `isDirty`), a compact amber-bordered one-click **`Reconnect <fileName>`** button (with dismiss `×`) whenever a persisted disk file handle needs permission re-grant on reload, mode switcher (`Cut Editor [E] | Assembly [A] | Cut List & PDF [L]` — supporting global single-key `E`/`A`/`L` shortcuts whenever focus is outside text inputs, CodeMirror, and modal dialogs), and a clickable project settings pill (`Imperial (in) · Kerf 1/8"`) that opens a compact popover for selecting saw kerf (`1/8"`, `3/32"`, `1/16"`, or custom fractional/decimal width).
+- **Top Bar:** Inline-editable project title / file indicator (`sawhorse.knifeline.json`, amber dirty dot, and subtle `Saving…` / `Saved` autosave status), **`New`**, **`Open`**, **`Save`**, and **`Save As`** actions (with `New` placed immediately before `Open`; clicking `New` resets immediately when clean or opens an Escape-isolated unsaved-changes confirmation modal when `isDirty`), a compact amber-bordered one-click **`Reconnect <fileName>`** button (with dismiss `×`) whenever a persisted disk file handle needs permission re-grant on reload, mode switcher (`Drawing [W] | Cut Editor [E] | Assembly [A] | Cut List & PDF [L]` — supporting global single-key `W`/`E`/`A`/`L` shortcuts whenever focus is outside text inputs, CodeMirror, and modal dialogs), and a clickable project settings pill (`Imperial (in) · Kerf 1/8"`) that opens a compact popover for selecting saw kerf (`1/8"`, `3/32"`, `1/16"`, or custom fractional/decimal width).
 - **Left Pane (~38% width) — Textual DSL Editor:**
   - Header with **`? Syntax Help`** button (also toggled via the **`?`** shortcut outside CodeMirror, inputs, and other modals) opening a scrollable ARIA reference dialog (`DslHelpModal`, dismissible via `×`, `Close`, backdrop click, `Escape`, or pressing `?` again) covering all 6 commands (including `roll`), `@`/`@<name>`/`_` binding and discard rules, measurement & angle formats, the full US S4S nominal lumber table + custom `TxW` stock, and quick worked examples.
   - Monospace editor (CodeMirror 6 minimal bundle) with line numbers, syntax highlighting (distinguishing primary commands, modifiers, stock profiles, measurements, `@`/`@<name>` active sigils, and `_` discards), inline error/warning underlines and diagnostics banner, and `Esc` to blur/defocus the editor so global shortcuts (`A`, `L`, `0`–`3`, `?`) work immediately.
@@ -64,7 +83,7 @@ flowchart LR
   - **Exploded / Assembled Toggle:** `Exploded` (default) propagates collision-free cumulative `explodeOffset` vectors along each cut normal down the split tree (keeping mixed crosscut + rip trees cleanly separated); `Assembled` closes gaps down to exact kerf width.
   - Clicking a piece in 3D highlights the DSL line that produced it and shows its actual cross-section (`T × W × L`) and line number in the bottom-left readout pill.
 
-### 2.2 Screen 2 — 3D Assembly View
+### 2.3 Screen 3 — 3D Assembly View (`A`)
 
 ![Knifeline 3D Assembly View UI Mockup](./mockups/02-assembly-view.jpg)
 
@@ -88,7 +107,7 @@ flowchart LR
   - **Snapping Controls:** Toggle + increment selectors for Grid Snap (`1/16"`, `1/8"`, `1/4"`, `1/2"`, `1"`) and Angle Snap (`15°`, `5°`, `1°`).
   - Instance actions: **`Drop to Floor (Y=0)`**, **`Duplicate (Ctrl+D)`**, and **`Delete Instance`** (`Del`/`Backspace`).
 
-### 2.3 Screen 3 — Cut List & PDF Export
+### 2.4 Screen 4 — Cut List & PDF Export (`L`)
 
 ![Knifeline Cut List and PDF Export UI Mockup](./mockups/03-cutlist-pdf-preview.jpg)
 
@@ -100,6 +119,21 @@ flowchart LR
 - **Right Column (`PDF Print Preview`):**
   - Displays the **actual generated `jsPDF` document** inside Chrome's native PDF viewer (`<iframe src={pdfBlobUrl}>`), regenerated immediately on tab entry (with a 250 ms debounce on live edits) or via a manual Refresh button. This guarantees 100% WYSIWYG parity between preview and download with **zero duplicated layout code**.
   - Primary **`Export PDF Plan`** button downloads `<project-name>-plan.pdf` directly from the generated plan.
+
+### 2.5 2D Parametric Solver & Constraints (`src/drawing/`)
+
+The 2D Drawing engine lives in two pure, zero-dependency TypeScript modules (`src/drawing/geometry.ts` and `src/drawing/solver.ts`):
+
+- **Entities:** `DrawingPoint` (`x, y` inches), `DrawingLine` (`p1Id, p2Id, construction?`), `DrawingCircle` (`centerId, radius, construction?`), and `DrawingText` (`x, y, text`). Connected geometry shares `pointId`s directly so dragging any corner updates every incident segment smoothly.
+- **14 Constraint Kinds:**
+  - *Dimensional (toggleable Driving ↔ non-driving `driven: true` Measurement):* `length` (line or 2 points), `distance` (2 points or point-to-line), `angle` (2 lines, `[0°, 180°]`), `radius` (circle), `diameter` (circle).
+  - *Geometric:* `parallel`, `perpendicular`, `horizontal`, `vertical`, `coincident`, `fix` (locks point `(x, y)`), `equal` (2 lines or 2 circles), `point-on-line`, `point-on-circle`.
+- **Damped Levenberg-Marquardt Least-Squares Solver (`solveDrawing`):**
+  - Compiles all active driving constraints (`!c.driven`) into analytical residual equations $r(x) = 0$ and exact dense analytical Jacobians $J(x)$ over all point coordinates and circle radii, solving $(J^T J + \lambda I)\,\Delta x = -J^T r$ via Gaussian elimination with partial pivoting and adaptive damping.
+  - **Soft Drag Targets (`DrawingDragTarget[]`):** Interactive mouse dragging appends low-weight pull residuals (`weight = 0.05`) so hard driving constraints stay strictly satisfied while free degrees of freedom follow the pointer smoothly in real time.
+  - **Non-Driving Measurements (`driven: true`):** Excluded from solver equations so they never over-constrain or conflict, while `evaluateConstraintValue` continuously updates their live values after every solve or drag.
+  - **Conflict Detection:** After convergence, each driving constraint's residual is checked against `CONFLICT_TOLERANCE = 1e-3`; any violated constraints populate `drawingSolve.conflictedIds` and flip status to `'conflicted'`, flagging both the sidebar pill (`Conflict (N)`) and the offending rows/canvas badges in red (`#EF4444`).
+  - **Cascading Entity Cleanup (`deleteDrawingEntities`):** Deleting a point removes dependent lines/circles; deleting a line/circle cleans up orphaned endpoints/centers while preserving shared and standalone points; any constraint referencing a removed entity is automatically purged.
 
 ---
 
@@ -553,9 +587,29 @@ Projects are stored as a single, human-readable JSON file (`.knifeline.json`) di
         "quaternion": [0, 0, 0, 1]
       }
     ]
+  },
+  "drawing": {
+    "points": [
+      { "id": "pt-1", "x": 0, "y": 0 },
+      { "id": "pt-2", "x": 24, "y": 0 }
+    ],
+    "lines": [
+      { "id": "ln-1", "p1Id": "pt-1", "p2Id": "pt-2" }
+    ],
+    "circles": [],
+    "texts": [
+      { "id": "tx-1", "x": 12, "y": 2, "text": "Front rail elevation" }
+    ],
+    "constraints": [
+      { "id": "cn-1", "kind": "horizontal", "entityIds": ["ln-1"] },
+      { "id": "cn-2", "kind": "length", "entityIds": ["ln-1"], "value": 24 }
+    ],
+    "gridSnap": { "enabled": true, "step": 0.125 }
   }
 }
 ```
+
+*(Note: `drawing` is optional in `schemaVersion: 1` for full backward compatibility — existing `.knifeline.json` files without `drawing` load cleanly with an empty 2D Drawing document, and hybrid autosave persists all Drawing edits automatically.)*
 
 ### 8.2 Project Lifecycle & Chrome Save / Load UX
 
@@ -583,7 +637,7 @@ Projects are stored as a single, human-readable JSON file (`.knifeline.json`) di
 | Layer | Choice | Rationale |
 | --- | --- | --- |
 | Build & UI | **Vite + React 19 + TypeScript + Tailwind CSS** | Fast HMR, zero-config static production bundle, clean styling. |
-| State & Undo/Redo | **Zustand** (scoped Assembly history stack) | Tiny (~1 KB), clean selectors outside React for Three.js. `Ctrl+Z` / `Ctrl+Shift+Z` routes to CodeMirror when the DSL editor has focus and to Zustand's Assembly history otherwise — zero undo collisions. |
+| State & Undo/Redo | **Zustand** (scoped Assembly & Drawing history stacks) | Tiny (~1 KB), clean selectors outside React for Three.js & SVG. `Ctrl+Z` / `Ctrl+Shift+Z` routes to CodeMirror when the DSL editor has focus, to Zustand's Drawing history in Drawing mode, and to Assembly history in Assembly mode — zero undo collisions. |
 | 3D Rendering | **Three.js (direct, no R3F)** | Direct imperative control over dual `Persp`/`Ortho` cameras, custom face raycasting, `LineSegments2` print outlines, drag/`Shift`-drag planes, 3D measurement/interference overlays, and singleton offscreen PDF snapshots. |
 | Code Editor | **CodeMirror 6** (minimal view + state) | Line numbers, custom Cut DSL syntax highlighting, active-line cursor sync, inline lint diagnostics, native text undo/redo. |
 | PDF Export | **jsPDF** | Battle-tested pure-JS vector + image PDF generation, no WASM required. |
@@ -618,8 +672,12 @@ woodworking/
     │   ├── defaultSawhorse.knifeline.json  # First-run 9-part stackable I-beam Sawhorse starter project
     │   └── defaultProject.ts     # Typed default starter project loader & floor-elevation helper
     ├── store/
-    │   ├── projectStore.ts       # Single Zustand store, command-first state, scoped Assembly undo/redo
+    │   ├── projectStore.ts       # Single Zustand store, command-first state, scoped Assembly & Drawing undo/redo
     │   └── projectStore.test.ts
+    ├── drawing/
+    │   ├── geometry.ts           # 2D sketch entities, parametric rectangle, constraint evaluation/anchors & cascading delete
+    │   ├── solver.ts             # Analytical-Jacobian Levenberg-Marquardt 2D constraint solver & conflict detection
+    │   └── solver.test.ts
     ├── dsl/
     │   ├── units.ts              # Imperial fraction parser (+/-) & formatter (e.g. 3 1/2")
     │   ├── units.test.ts
@@ -663,7 +721,9 @@ woodworking/
     ├── integration/
     │   └── pipeline.test.ts      # Headless full-pipeline Vitest integration suite
     └── ui/
-        ├── TopBar.tsx            # Brand, inline title, New/Open/Save/Save As, mode tabs, Kerf popover
+        ├── TopBar.tsx            # Brand, inline title, New/Open/Save/Save As, 4-mode tabs (W/E/A/L), Kerf popover
+        ├── DrawingView.tsx       # 2D parametric SVG canvas, constraints/measurements sidebar, bidirectional hover highlight
+        ├── DrawingHelpModal.tsx  # Accessible Drawing keyboard shortcuts modal (toggled via ? button/shortcut)
         ├── CutEditorView.tsx     # CodeMirror 6 editor, diagnostics, Resulting Parts tray, 3D preview
         ├── DslHelpModal.tsx      # Accessible Cut DSL syntax reference modal (toggled via ? shortcut)
         ├── AssemblyHelpModal.tsx # Accessible Assembly keyboard shortcuts modal (toggled via ? button/shortcut)
@@ -675,6 +735,8 @@ woodworking/
 
 ```mermaid
 flowchart TD
+    DrawDoc["2D Drawing Document\n(projectStore.drawing)"] --> DrawSolver["drawing/solver.ts\n+ drawing/geometry.ts"]
+    DrawSolver --> DrawUI["DrawingView\n(Zoomable SVG Canvas, Constraints Sidebar & Measurements)"]
     DSL["DSL Text\n(projectStore.cutScript)"] --> Eval["dsl/evaluator.ts\n+ geometry/halfSpace.ts"]
     Eval --> Parts["Derived Parts Map\n(Centered ConvexPart + CutMeta + Logical Faces)"]
     Eval --> Diags["Line Diagnostics &\nActive Cut Plane"]
@@ -794,6 +856,7 @@ Because Knifeline is a pure client-side SPA with zero backend, it also deploys d
 ### Verification & Unit Test Strategy (Vitest)
 
 All critical CAD math and state logic live in pure, headless TypeScript modules decoupled from React and WebGL, making deterministic testing fast and comprehensive:
+- **`solver.test.ts`:** 2D Levenberg-Marquardt solver convergence across all 14 constraint kinds (`length`, `distance`, `angle`, `parallel`, `perpendicular`, `horizontal`, `vertical`, `coincident`, `fix`, `radius`, `diameter`, `equal`, `point-on-line`, `point-on-circle`), non-driving `driven: true` measurements excluded from solver residuals, soft drag-target solving, over-constrained conflict detection (`conflictedIds`), parametric rectangle creation, and cascading `deleteDrawingEntities` cleanup.
 - **`units.test.ts`:** Positive/negative fractional parsing (`-14 1/2"`, `8' 4 1/4"`, `1/8"`), zero-denominator rejection (`1/0"`), round-trip formatting to nearest `1/16"` / `1/32"`.
 - **`parser.test.ts`:** Optional `stock` length defaulting to `8'` (`96"`) for nominal and custom `TxW` stock (with/without `as <name>`), `roll [<deg>]` (90° default & signed multiples, non-90° rejection, missing active piece, 4x4 pyramid post cap exact 4 faces / Euler `V-E+F=2` / volume / apex, and `2x4` resaw thickness rip), static active-piece tracking (`-> leg, @`, `-> @, x`, `-> @gusset, _`, `@_temp`), rejection of double-active splits and bare `@_`, negative `trim` distance with non-zero vs. `0°` angles and runtime miss warnings, `trim` & `roll` preserving active piece, `_` discard reuse, duplicate-name rejection, and `CutMeta` (`side`, `distance`, `rollDeg`) accuracy.
 - **`halfSpace.test.ts`:** Watertightness (Euler characteristic $V - E + F = 2$ for every split polyhedron), stop-block accuracy (`crosscut 32"` produces exact `32.0"` `<partA>` and `L - 32 - k` `<partB>`), volume conservation ($\text{vol}(A) + \text{vol}(B) + \text{vol}(\text{kerf}) = \text{vol}(\text{orig})$), coplanar no-op split (`trim left 0"` at `0°`), outward CCW cap normals, continuous long-point anchoring for compound miters, and centered local origin.
@@ -824,6 +887,8 @@ Integration testing is layered into three tiers so most regressions are caught i
      - **Journey 10 — Hybrid Autosave & Automatic Reopen:** Verify first-time default Sawhorse boot, browser autosave restoring edited script + title + assembly seamlessly across `page.reload()` without clicking Save, debounced direct-to-disk autosave updating a mocked `FileSystemFileHandle` and clearing dirty state automatically, and persisted IndexedDB handle reconnection (`queryPermission() === 'prompt'` → compact `Reconnect <fileName>` pill → `requestPermission({ mode: 'readwrite' })` → cleared pill & synced file).
      - **Journey 11 — Look Normal to Face (`N`) & 300ms Smooth Camera Transitions:** Verify `Normal` button & `N` shortcut activation/hint pill/cancellation (`Esc`/`Space`), picking an angled 15° splayed leg face smoothly transitions (`~300 ms`) `cameraTarget` to the part center and `cameraDirection` to the face outward normal while strictly retaining `cameraDistance` and deselecting immediately, horizontal top-face gimbal guard in Orthographic mode, and targeting exploded displayed part centers when `Explode (X)` is active.
      - **Journey 12 — `?` Keyboard Shortcut & Assembly Keyboard Shortcuts Modal:** Verify `?` toggles `DslHelpModal` in Cut Editor (suppressed while typing `?` inside CodeMirror) and toggles `AssemblyHelpModal` via both the top-right `?` button and `?` shortcut in Assembly (dismissible via `Escape` and `?`, suppressed inside text inputs).
+     - **Journey 13 — `Escape` Blurs Cut Editor CodeMirror:** Verify pressing `Escape` inside CodeMirror blurs `.cm-content` cleanly so global shortcuts (`W`, `A`, `L`, `?`) fire immediately without inserting characters.
+     - **Journey 14 — 2D Parametric Drawing Mode:** Verify `Drawing [W]` sits first before `Cut Editor [E]`, `W` switches to Drawing mode, drawing a parametric rectangle, lines, circle, and text annotation, applying driving constraints (`Length`, `Parallel`, `Angle`) with solver geometry verification and inline Imperial editing (`24"`), adding a non-driving cyan `Measure` readout that updates live without constraining the solver, **bidirectional hover highlighting** (hovering a sidebar row highlights the canvas badge `data-highlighted="true"`, and hovering a canvas badge highlights the sidebar row `data-highlighted="true"`), scoped `Ctrl+Z` Drawing undo, `?` toggling `DrawingHelpModal`, and `page.reload()` restoring the Drawing seamlessly via hybrid autosave.
 
 3. **Production Container Smoke Test (`scripts/smoke-container.sh`, Docker Parity):**
    - Builds and runs the multi-stage Nginx image (`docker compose up --build -d`) and verifies:

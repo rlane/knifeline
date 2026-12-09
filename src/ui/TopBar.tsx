@@ -10,6 +10,7 @@ interface ModeTab {
 }
 
 const MODE_TABS: ModeTab[] = [
+  { id: 'drawing', label: 'Drawing', shortcut: 'W' },
   { id: 'cut-editor', label: 'Cut Editor', shortcut: 'E' },
   { id: 'assembly', label: 'Assembly', shortcut: 'A' },
   { id: 'cut-list', label: 'Cut List & PDF', shortcut: 'L' },
@@ -308,7 +309,7 @@ export function TopBar() {
         )}
       </div>
 
-      {/* Center: 3-mode Segmented Switcher */}
+      {/* Center: 4-mode Segmented Switcher */}
       <nav
         aria-label="Workspace mode"
         className="flex shrink-0 items-center gap-1 rounded-lg bg-[#181B20] p-1 ring-1 ring-[#2E3440]"
@@ -323,7 +324,7 @@ export function TopBar() {
               title={`${tab.label} (${tab.shortcut})`}
               onClick={() => setMode(tab.id)}
               aria-current={active ? 'page' : undefined}
-              className={`flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+              className={`flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                 active
                   ? 'bg-[#E08E45] text-[#181B20] shadow-sm'
                   : 'text-[#9AA2B1] hover:bg-[#262B34] hover:text-[#E6E8EC]'

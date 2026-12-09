@@ -3,6 +3,7 @@ import { useProjectStore } from './store/projectStore';
 import { AssemblyView } from './ui/AssemblyView';
 import { CutEditorView } from './ui/CutEditorView';
 import { CutListView } from './ui/CutListView';
+import { DrawingView } from './ui/DrawingView';
 import { TopBar } from './ui/TopBar';
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -65,7 +66,7 @@ export function App() {
     document.title = `Knifeline — ${name}${isDirty ? ' •' : ''}`;
   }, [name, isDirty]);
 
-  // Global Save / Save As / Open and Mode-switching (E / A / L) keyboard shortcuts
+  // Global Save / Save As / Open and Mode-switching (W / E / A / L) keyboard shortcuts
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       const mod = event.ctrlKey || event.metaKey;
@@ -92,7 +93,10 @@ export function App() {
         return;
       }
 
-      if (key === 'e') {
+      if (key === 'w') {
+        event.preventDefault();
+        useProjectStore.getState().setMode('drawing');
+      } else if (key === 'e') {
         event.preventDefault();
         useProjectStore.getState().setMode('cut-editor');
       } else if (key === 'a') {
@@ -141,6 +145,7 @@ export function App() {
       <TopBar />
 
       <main className="relative flex-1 overflow-hidden">
+        {mode === 'drawing' && <DrawingView />}
         {mode === 'cut-editor' && <CutEditorView />}
         {mode === 'assembly' && <AssemblyView />}
         {mode === 'cut-list' && <CutListView />}

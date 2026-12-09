@@ -1,23 +1,28 @@
 # Knifeline
 
-**Knifeline** is a browser-based woodworking CAD tool for dimensional lumber. Instead of heavy parametric sketch solvers, it mirrors how you work in the shop: define cuts in a concise textual DSL, assemble parts in 3D, and generate optimized 1D board layouts and printable shop PDF plans — all client-side with zero backend.
+**Knifeline** is a browser-based woodworking CAD tool for dimensional lumber. Sketch 2D parametric elevations and joinery layouts, define cuts in a concise textual DSL, assemble parts in 3D, and generate optimized 1D board layouts and printable shop PDF plans — all client-side with zero backend.
 
 **Try it live:** [https://rlane.github.io/knifeline/](https://rlane.github.io/knifeline/)
 
 ## Features
 
-- **Textual Cut DSL & Live 3D Preview**
+- **2D Parametric Drawing Mode (`W`)**
+  - Infinite zoomable world-inch SVG grid with cursor-centered scroll zoom, smooth pan, `Home (0)` fit view, adaptive grid step readout, automatic point snapping, and configurable Grid Snap (`1/16"`–`1"`).
+  - Sketch with **`Select (V)`** (live constrained dragging), **`Point (P)`**, **`Line (S)`** (polyline chaining with live length/angle preview), **`Circle (C)`**, **`Rectangle (R)`** (4-line parametric rectangle with auto H/V constraints), **`Text (T)`**, and **`Construction (K)`** dashed geometry.
+  - Pure-TypeScript Levenberg-Marquardt constraint solver supporting 14 constraint types (`Length`, `Distance`, `Angle`, `Parallel`, `Perp`, `Horiz`, `Vert`, `Coinc`, `Equal`, `On Line`, `On Circ`, `Radius`, `Diam`, `Fix`) with pre-selection or command-first picking, inline Imperial fraction & angle editing, conflict detection, smart non-driving cyan **`Measure (M)`** readouts, bidirectional sidebar ↔ canvas hover highlighting, and **`?`** shortcuts help.
+
+- **Textual Cut DSL & Live 3D Preview (`E`)**
   - Six composable commands: `stock`, `select`, `trim`, `crosscut`, `rip`, and `roll` (90° increments for 4-sided pyramid caps, on-edge miters, and resawing thickness).
   - Built-in US S4S nominal lumber presets (`1x2`–`6x6`) plus custom `T x W` stock, imperial fractional measurements (`8'`, `3 1/2"`, `1/8"`), and configurable saw kerf.
   - Explicit active-piece handoff (`@` and `@<name>`), discard bindings (`_`), compound miters/bevels, and negative-offset `trim` cuts for corner chamfers and dog-ears.
   - Exact convex half-space splitting with cursor-synced 3D cut planes and instant live updates across all assembly instances.
 
-- **3D Assembly Workspace**
+- **3D Assembly Workspace (`A`)**
   - Command-first manipulation with **`Move (G)`** (`XZ` drag, `Shift`-drag vertical `Y`, `Ctrl`-drag camera screen plane) and **`Rotate (R)`**, plus grid and angle snap.
   - Two-click **`Parallel (P)`**, **`Mate (M)`** (face-to-face and zero-rotation edge-to-edge), and **`Flush (F)`** alignment, plus zero-rotation **`Auto-Mate`** snapping in Move mode.
   - Exact 3D **`Measure (D)`** face-to-face distance and angle readout, display-only **`Explode (X)`** view for picking hidden faces/edges, **`Persp | Ortho`** toggle with smooth `300ms` **`Home (0)`** / **`Top (1)`** / **`Front (2)`** / **`Right (3)`** / **`Normal (N)`** (look straight at any face) camera transitions, quick **`?`** keyboard-shortcuts help overlay (in both Cut Editor and Assembly), and an always-on **red crosshatched interference overlay** highlighting physical overlaps.
 
-- **Stock-Grouped 1D Cut List & Shop PDF Export**
+- **Stock-Grouped 1D Cut List & Shop PDF Export (`L`)**
   - Groups pieces from the same `stock` sequence into indivisible Stock Units that preserve shared angled cuts, packing onto standard 8' boards (stepping up to 10'–16' only when needed) with kerf-aware accounting.
   - True top-down cut-shape board diagrams (with inner bevel creases and waste tracking) and interactive BOM / Parts Schedule.
   - Multi-page printable **PDF shop plans** featuring 4-view assembly drawings, BOM, Parts Schedule, vector board layouts, and per-cut shop checklists with checkboxes (including explicit `Roll 90°` steps).

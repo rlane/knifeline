@@ -2949,4 +2949,318 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
 
     await tracker.assertClean(page);
   });
+
+  test('Journey 14: 2D Parametric Drawing Mode, Solver, Measures, Bidirectional Hover & Autosave', async ({
+    page,
+  }) => {
+    const tracker = await attachErrorTrackers(page);
+    await page.goto('/');
+
+    // 1. Verify `Drawing [W]` tab sits FIRST before `Cut Editor [E]`
+    const drawingTab = page.getByTestId('mode-tab-drawing');
+    const cutEditorTab = page.getByTestId('mode-tab-cut-editor');
+    await expect(drawingTab).toBeVisible();
+    await expect(drawingTab).toContainText('Drawing');
+    await expect(drawingTab).toContainText('W');
+    const drawingTabBox = await drawingTab.boundingBox();
+    const cutEditorTabBox = await cutEditorTab.boundingBox();
+    expect(drawingTabBox).not.toBeNull();
+    expect(cutEditorTabBox).not.toBeNull();
+    expect(drawingTabBox!.x).toBeLessThan(cutEditorTabBox!.x);
+
+    // Press global `w` outside inputs/CodeMirror to switch to Drawing Mode
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('w');
+    await expect(page.getByTestId('drawing-workspace')).toBeVisible();
+    await expect(page.getByTestId('drawing-canvas')).toBeVisible();
+    await expect(page.getByTestId('drawing-solver-status')).toContainText('Solved');
+    await page.waitForFunction(() => Boolean(window.__knifelineDrawingTest));
+
+    const toScreen = async (wx: number, wy: number) =>
+      page.evaluate(
+        ({ x, y }) => window.__knifelineDrawingTest!.worldToScreen(x, y),
+        { x: wx, y: wy },
+      );
+
+    // 2. Draw a parametric Rectangle (-14, -4) -> (4, 8) (18" × 12", adds 4 lines + 4 auto H/V constraints)
+    await page.getByTestId('drawing-tool-rectangle').click();
+    await expect(page.getByTestId('drawing-tool-rectangle')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    const r1 = await toScreen(-14, -4);
+    const r2 = await toScreen(4, 8);
+    await page.mouse.click(r1.x, r1.y);
+    await page.mouse.click(r2.x, r2.y);
+
+    const afterRect = await page.evaluate(() =>
+      window.__knifelineDrawingTest!.getState(),
+    );
+    expect(afterRect.points).toHaveLength(4);
+    expect(afterRect.lines).toHaveLength(4);
+    expect(afterRect.constraints).toHaveLength(4); // 2 horizontal + 2 vertical
+    expect(afterRect.status).toBe('solved');
+
+    const bottomLineId = afterRect.lines[0].id;
+    const topLineId = afterRect.lines[2].id;
+
+    // 3. Draw two angled brace lines using Line (S) tool
+    await page.getByTestId('drawing-tool-line').click();
+    const l1a = await toScreen(10, -4);
+    const l1b = await toScreen(15, 8);
+    await page.mouse.click(l1a.x, l1a.y);
+    await page.mouse.click(l1b.x, l1b.y);
+    await page.keyboard.press('Escape'); // end polyline chain
+
+    const l2a = await toScreen(14, -4);
+    const l2b = await toScreen(17, 8);
+    await page.mouse.click(l2a.x, l2a.y);
+    await page.mouse.click(l2b.x, l2b.y);
+    await page.keyboard.press('Escape');
+
+    // 4. Draw a Circle at (-5, 2) with radius 2.5" using Circle (C) tool
+    await page.getByTestId('drawing-tool-circle').click();
+    const cc = await toScreen(-5, 2);
+    const cr = await toScreen(-2.5, 2);
+    await page.mouse.click(cc.x, cc.y);
+    await page.mouse.click(cr.x, cr.y);
+
+    // 5. Add a Text annotation using Text (T) tool
+    await page.getByTestId('drawing-tool-text').click();
+    const txtPos = await toScreen(-14, 12.5);
+    await page.mouse.click(txtPos.x, txtPos.y);
+    const textInput = page.getByTestId('drawing-text-input');
+    await expect(textInput).toBeVisible();
+    await textInput.fill('Apron Frame Elevation · 2x4');
+    await textInput.press('Enter');
+    await expect(textInput).toHaveCount(0);
+
+    // Switch to Select (V) and verify all created geometry
+    await page.getByTestId('drawing-tool-select').click();
+    const afterDraw = await page.evaluate(() =>
+      window.__knifelineDrawingTest!.getState(),
+    );
+    expect(afterDraw.lines).toHaveLength(6);
+    expect(afterDraw.circles).toHaveLength(1);
+    expect(afterDraw.texts).toHaveLength(1);
+    expect(afterDraw.texts[0].text).toBe('Apron Frame Elevation · 2x4');
+
+    const braceLine1Id = afterDraw.lines[4].id;
+    const braceLine2Id = afterDraw.lines[5].id;
+
+    // 6. Add a non-driving cyan `Measure` on the rectangle's top horizontal line BEFORE changing bottom length
+    //    Click Measure (M), click top line midpoint, then click Measure Length button (or click top line again)
+    await page.getByTestId('drawing-tool-measure').click();
+    const topMid = await toScreen(-5, 8);
+    await page.mouse.click(topMid.x, topMid.y);
+    await page.getByTestId('drawing-measure-line-length-btn').click();
+
+    const afterMeasure = await page.evaluate(() =>
+      window.__knifelineDrawingTest!.getState(),
+    );
+    const measureCn = afterMeasure.constraints.find(
+      (c) => c.kind === 'length' && c.driven && c.entityIds[0] === topLineId,
+    );
+    expect(measureCn).toBeDefined();
+    await expect(
+      page.getByTestId(`drawing-constraint-row-${measureCn!.id}`),
+    ).toContainText('Measure');
+    await expect(
+      page.getByTestId(`drawing-constraint-value-${measureCn!.id}`),
+    ).toContainText('18"');
+
+    // 7. Apply driving `Length` constraint to bottom line, then edit inline to `24"`!
+    await page.getByTestId('drawing-tool-length').click();
+    const botMid = await toScreen(-5, -4);
+    await page.mouse.click(botMid.x, botMid.y);
+
+    const afterLen = await page.evaluate(() =>
+      window.__knifelineDrawingTest!.getState(),
+    );
+    const lengthCn = afterLen.constraints.find(
+      (c) => c.kind === 'length' && !c.driven && c.entityIds[0] === bottomLineId,
+    );
+    expect(lengthCn).toBeDefined();
+
+    await page.getByTestId(`drawing-constraint-value-${lengthCn!.id}`).click();
+    const valInput = page.getByTestId('drawing-constraint-value-input');
+    await expect(valInput).toBeVisible();
+    await valInput.fill('24"');
+    await valInput.press('Enter');
+    await expect(valInput).toHaveCount(0);
+
+    // Verify solver stretched bottom line to exact 24" AND non-driving Measure on top line updated live to 24" with Solved status!
+    await expect(
+      page.getByTestId(`drawing-constraint-value-${lengthCn!.id}`),
+    ).toContainText('24"');
+    await expect(
+      page.getByTestId(`drawing-constraint-value-${measureCn!.id}`),
+    ).toContainText('24"');
+    await expect(page.getByTestId('drawing-solver-status')).toContainText('Solved');
+
+    const solvedWidth = await page.evaluate((lnId: string) => {
+      const st = window.__knifelineDrawingTest!.getState();
+      const ln = st.lines.find((l) => l.id === lnId)!;
+      const p1 = st.points.find((p) => p.id === ln.p1Id)!;
+      const p2 = st.points.find((p) => p.id === ln.p2Id)!;
+      return Math.hypot(p2.x - p1.x, p2.y - p1.y);
+    }, bottomLineId);
+    expect(solvedWidth).toBeCloseTo(24, 3);
+
+    // 8. Apply `Parallel` constraint to the two brace lines via command-first picking
+    const getLineMidScreen = async (lnId: string) =>
+      page.evaluate((id: string) => {
+        const helper = window.__knifelineDrawingTest!;
+        const st = helper.getState();
+        const ln = st.lines.find((l) => l.id === id)!;
+        const p1 = st.points.find((p) => p.id === ln.p1Id)!;
+        const p2 = st.points.find((p) => p.id === ln.p2Id)!;
+        return helper.worldToScreen((p1.x + p2.x) * 0.5, (p1.y + p2.y) * 0.5);
+      }, lnId);
+
+    await page.getByTestId('drawing-tool-parallel').click();
+    const b1Mid = await getLineMidScreen(braceLine1Id);
+    const b2Mid = await getLineMidScreen(braceLine2Id);
+    await page.mouse.click(b1Mid.x, b1Mid.y);
+    await page.mouse.click(b2Mid.x, b2Mid.y);
+
+    const parallelCross = await page.evaluate(
+      ({ id1, id2 }) => {
+        const st = window.__knifelineDrawingTest!.getState();
+        const l1 = st.lines.find((l) => l.id === id1)!;
+        const l2 = st.lines.find((l) => l.id === id2)!;
+        const a1 = st.points.find((p) => p.id === l1.p1Id)!;
+        const b1 = st.points.find((p) => p.id === l1.p2Id)!;
+        const a2 = st.points.find((p) => p.id === l2.p1Id)!;
+        const b2 = st.points.find((p) => p.id === l2.p2Id)!;
+        const d1x = b1.x - a1.x;
+        const d1y = b1.y - a1.y;
+        const d2x = b2.x - a2.x;
+        const d2y = b2.y - a2.y;
+        return (
+          Math.abs(d1x * d2y - d1y * d2x) /
+          (Math.hypot(d1x, d1y) * Math.hypot(d2x, d2y))
+        );
+      },
+      { id1: braceLine1Id, id2: braceLine2Id },
+    );
+    expect(parallelCross).toBeLessThan(1e-3);
+
+    // 9. Apply `Angle` constraint between bottom horizontal line and braceLine1, and set it to `75°`
+    await page.getByTestId('drawing-tool-angle').click();
+    const botMidAfter = await getLineMidScreen(bottomLineId);
+    const b1MidAfter = await getLineMidScreen(braceLine1Id);
+    await page.mouse.click(botMidAfter.x, botMidAfter.y);
+    await page.mouse.click(b1MidAfter.x, b1MidAfter.y);
+
+    const afterAngle = await page.evaluate(() =>
+      window.__knifelineDrawingTest!.getState(),
+    );
+    const angleCn = afterAngle.constraints.find((c) => c.kind === 'angle');
+    expect(angleCn).toBeDefined();
+
+    await page.getByTestId(`drawing-constraint-value-${angleCn!.id}`).click();
+    const angleInput = page.getByTestId('drawing-constraint-value-input');
+    await angleInput.fill('75°');
+    await angleInput.press('Enter');
+    await expect(
+      page.getByTestId(`drawing-constraint-value-${angleCn!.id}`),
+    ).toContainText('75.0°');
+    await expect(page.getByTestId('drawing-solver-status')).toContainText('Solved');
+
+    // Frame drawing cleanly via Home (0)
+    await page.getByTestId('drawing-home-button').click();
+
+    // 10. Bidirectional hover highlighting:
+    //     A) Hover sidebar row -> highlights BOTH sidebar row AND canvas badge AND referenced line
+    const lengthRow = page.getByTestId(`drawing-constraint-row-${lengthCn!.id}`);
+    const lengthBadge = page.getByTestId(
+      `drawing-constraint-badge-${lengthCn!.id}`,
+    );
+    const bottomLineSvg = page.getByTestId(`drawing-line-${bottomLineId}`);
+
+    await lengthRow.hover();
+    await expect(lengthRow).toHaveAttribute('data-highlighted', 'true');
+    await expect(lengthBadge).toHaveAttribute('data-highlighted', 'true');
+    await expect(bottomLineSvg).toHaveAttribute('data-highlighted', 'true');
+
+    // Capture crisp 1280x800 screenshot showing Drawing mode with active bidirectional hover highlight
+    await maybeCaptureScreenshot(page, 'drawing-mode.png');
+
+    // Move mouse off sidebar to clear hover
+    await page.mouse.move(10, 10);
+    await expect(lengthRow).toHaveAttribute('data-highlighted', 'false');
+    await expect(lengthBadge).toHaveAttribute('data-highlighted', 'false');
+
+    //     B) Hover canvas badge -> highlights BOTH canvas badge AND sidebar row!
+    await lengthBadge.hover();
+    await expect(lengthBadge).toHaveAttribute('data-highlighted', 'true');
+    await expect(lengthRow).toHaveAttribute('data-highlighted', 'true');
+    await expect(bottomLineSvg).toHaveAttribute('data-highlighted', 'true');
+
+    // 11. Scoped Ctrl+Z Drawing undo (add a point, verify count increases, Ctrl+Z undoes cleanly)
+    const countBeforePoint = await page.evaluate(
+      () => window.__knifelineDrawingTest!.getState().points.length,
+    );
+    await page.getByTestId('drawing-tool-point').click();
+    const extraPt = await toScreen(0, -10);
+    await page.mouse.click(extraPt.x, extraPt.y);
+    expect(
+      await page.evaluate(
+        () => window.__knifelineDrawingTest!.getState().points.length,
+      ),
+    ).toBe(countBeforePoint + 1);
+
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('Control+z');
+    expect(
+      await page.evaluate(
+        () => window.__knifelineDrawingTest!.getState().points.length,
+      ),
+    ).toBe(countBeforePoint);
+
+    // 12. `?` shortcut toggles DrawingHelpModal cleanly
+    const helpDialog = page.getByRole('dialog', {
+      name: 'Drawing Keyboard Shortcuts',
+    });
+    await page.keyboard.press('?');
+    await expect(helpDialog).toBeVisible();
+    await expect(helpDialog).toHaveAttribute('aria-modal', 'true');
+    await expect(helpDialog).toContainText('Draw Tools');
+    await expect(helpDialog).toContainText('Constraints & Measurements');
+    await page.keyboard.press('?');
+    await expect(helpDialog).toHaveCount(0);
+
+    // 13. Hybrid autosave restores Drawing seamlessly across page.reload()
+    await page.reload();
+    await expect(page.getByTestId('mode-tab-drawing')).toBeVisible();
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('w');
+    await expect(page.getByTestId('drawing-workspace')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineDrawingTest));
+
+    const restored = await page.evaluate(() =>
+      window.__knifelineDrawingTest!.getState(),
+    );
+    expect(restored.lines).toHaveLength(6);
+    expect(restored.circles).toHaveLength(1);
+    expect(restored.texts).toHaveLength(1);
+    expect(restored.texts[0].text).toBe('Apron Frame Elevation · 2x4');
+    expect(restored.constraints.length).toBeGreaterThanOrEqual(8);
+    expect(restored.status).toBe('solved');
+    await expect(
+      page.getByTestId(`drawing-constraint-value-${lengthCn!.id}`),
+    ).toContainText('24"');
+    await expect(
+      page.getByTestId(`drawing-constraint-value-${measureCn!.id}`),
+    ).toContainText('24"');
+
+    await tracker.assertClean(page);
+  });
 });

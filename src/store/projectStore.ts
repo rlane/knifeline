@@ -6,6 +6,17 @@ import {
   DEFAULT_PROJECT_NAME,
   DEFAULT_SAWHORSE_DSL,
 } from '../defaults/defaultProject';
+import {
+  cloneDrawingDocument,
+  createEmptyDrawing,
+  createParametricRectangle,
+  deleteDrawingEntities,
+  evaluateConstraintValue,
+  generateDrawingId,
+  isMeasurableConstraintKind,
+  type ParametricRectangleResult,
+} from '../drawing/geometry';
+import { evaluateDrawingSolveStatus, solveDrawing } from '../drawing/solver';
 import { evaluateCutScript } from '../dsl/evaluator';
 export { createDefaultSawhorseInstances };
 import {
@@ -45,6 +56,15 @@ import type {
   AppMode,
   AssemblyTool,
   ConvexPart,
+  DrawingCircle,
+  DrawingConstraint,
+  DrawingDocument,
+  DrawingDragTarget,
+  DrawingLine,
+  DrawingPoint,
+  DrawingSolveResult,
+  DrawingText,
+  DrawingTool,
   EvaluationResult,
   Face,
   GridSnapSettings,
@@ -128,6 +148,16 @@ export interface ProjectStoreState {
   past: PartInstance[][];
   future: PartInstance[][];
 
+  // 2D Parametric Drawing state
+  drawing: DrawingDocument;
+  drawingSolve: DrawingSolveResult;
+  drawingTool: DrawingTool;
+  drawingMeasureMode: boolean;
+  drawingSelectedIds: string[];
+  drawingHoveredConstraintId: string | null;
+  drawingPast: DrawingDocument[];
+  drawingFuture: DrawingDocument[];
+
   // Derived lookup helpers
   isPartOrphaned: (partId: string) => boolean;
   getResolvedPart: (partId: string) => ConvexPart | undefined;
@@ -177,6 +207,51 @@ export interface ProjectStoreState {
   pushAssemblySnapshot: () => void;
   undoAssembly: () => void;
   redoAssembly: () => void;
+
+  // 2D Parametric Drawing actions
+  setDrawingTool: (tool: DrawingTool) => void;
+  setDrawingMeasureMode: (measureMode: boolean) => void;
+  setDrawingSelectedIds: (ids: string[]) => void;
+  setDrawingHoveredConstraintId: (id: string | null) => void;
+  setDrawingGridSnap: (patch: Partial<GridSnapSettings>) => void;
+  addDrawingPoint: (x: number, y: number) => DrawingPoint;
+  addDrawingLine: (
+    p1: { x: number; y: number } | string,
+    p2: { x: number; y: number } | string,
+    construction?: boolean,
+  ) => DrawingLine | null;
+  addDrawingCircle: (
+    center: { x: number; y: number } | string,
+    radius: number,
+    construction?: boolean,
+  ) => DrawingCircle | null;
+  addDrawingRectangle: (
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    construction?: boolean,
+  ) => ParametricRectangleResult;
+  addDrawingText: (x: number, y: number, text: string) => DrawingText;
+  updateDrawingText: (
+    id: string,
+    patch: string | { text?: string; x?: number; y?: number },
+  ) => void;
+  toggleDrawingConstruction: (entityIds: string[]) => void;
+  addDrawingConstraint: (
+    input: Omit<DrawingConstraint, 'id'> & { id?: string },
+  ) => DrawingConstraint | null;
+  updateDrawingConstraintValue: (id: string, value: number) => void;
+  toggleDrawingConstraintDriven: (id: string) => void;
+  deleteDrawingConstraint: (id: string) => void;
+  deleteSelectedDrawingEntities: () => void;
+  dragDrawingPoints: (
+    dragTargets: DrawingDragTarget[],
+    recordHistory?: boolean,
+  ) => void;
+  undoDrawing: () => void;
+  redoDrawing: () => void;
+  pushDrawingSnapshot: () => void;
 
   // Persistence actions
   getProjectFile: () => ProjectFile;
@@ -284,6 +359,8 @@ function buildInitialState() {
   });
   const instances = createDefaultSawhorseInstances(evaluation.parts);
   const partCache = mergePartCache(new Map(), evaluation.parts, instances);
+  const drawing = createEmptyDrawing();
+  const drawingSolve = evaluateDrawingSolveStatus(drawing);
 
   return {
     name: DEFAULT_PROJECT_NAME,
@@ -313,6 +390,14 @@ function buildInitialState() {
     mateFeedback: null as MateFeedbackToast | null,
     past: [] as PartInstance[][],
     future: [] as PartInstance[][],
+    drawing,
+    drawingSolve,
+    drawingTool: 'select' as DrawingTool,
+    drawingMeasureMode: false,
+    drawingSelectedIds: [] as string[],
+    drawingHoveredConstraintId: null as string | null,
+    drawingPast: [] as DrawingDocument[],
+    drawingFuture: [] as DrawingDocument[],
   };
 }
 
@@ -335,6 +420,27 @@ function pushPast(
     return next.slice(next.length - MAX_UNDO_HISTORY);
   }
   return next;
+}
+
+function pushDrawingPast(
+  past: DrawingDocument[],
+  snapshot: DrawingDocument,
+): DrawingDocument[] {
+  const next = [...past, cloneDrawingDocument(snapshot)];
+  if (next.length > MAX_UNDO_HISTORY) {
+    return next.slice(next.length - MAX_UNDO_HISTORY);
+  }
+  return next;
+}
+
+function collectDrawingAllIds(doc: DrawingDocument): Set<string> {
+  const ids = new Set<string>();
+  for (const p of doc.points) ids.add(p.id);
+  for (const l of doc.lines) ids.add(l.id);
+  for (const c of doc.circles) ids.add(c.id);
+  for (const t of doc.texts) ids.add(t.id);
+  for (const cn of doc.constraints) ids.add(cn.id);
+  return ids;
 }
 
 function markDirty(state: ProjectStoreState) {
@@ -365,6 +471,10 @@ function buildLoadedProjectPatch(
   });
   const loadedInstances = cloneInstances(project.assembly.instances);
   const partCache = mergePartCache(new Map(), evaluation.parts, loadedInstances);
+  const loadedDrawing = project.drawing
+    ? cloneDrawingDocument(project.drawing)
+    : createEmptyDrawing();
+  const drawingSolve = evaluateDrawingSolveStatus(loadedDrawing);
 
   return {
     name: project.name,
@@ -397,6 +507,14 @@ function buildLoadedProjectPatch(
     mateFeedback: null as MateFeedbackToast | null,
     past: [] as PartInstance[][],
     future: [] as PartInstance[][],
+    drawing: loadedDrawing,
+    drawingSolve,
+    drawingTool: 'select' as DrawingTool,
+    drawingMeasureMode: false,
+    drawingSelectedIds: [] as string[],
+    drawingHoveredConstraintId: null as string | null,
+    drawingPast: [] as DrawingDocument[],
+    drawingFuture: [] as DrawingDocument[],
   };
 }
 
@@ -1286,6 +1404,584 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     return true;
   },
 
+  setDrawingTool: (tool: DrawingTool) => {
+    set({ drawingTool: tool });
+  },
+
+  setDrawingMeasureMode: (measureMode: boolean) => {
+    set({ drawingMeasureMode: measureMode });
+  },
+
+  setDrawingSelectedIds: (ids: string[]) => {
+    set({ drawingSelectedIds: [...ids] });
+  },
+
+  setDrawingHoveredConstraintId: (id: string | null) => {
+    set({ drawingHoveredConstraintId: id });
+  },
+
+  setDrawingGridSnap: (patch: Partial<GridSnapSettings>) => {
+    set((state) => {
+      const nextStep =
+        patch.step !== undefined &&
+        Number.isFinite(patch.step) &&
+        patch.step > 0
+          ? patch.step
+          : state.drawing.gridSnap.step;
+      const nextDoc = cloneDrawingDocument(state.drawing);
+      nextDoc.gridSnap = {
+        enabled: patch.enabled ?? state.drawing.gridSnap.enabled,
+        step: nextStep,
+      };
+      return {
+        drawing: nextDoc,
+        drawingSolve: { ...state.drawingSolve, doc: nextDoc },
+        ...markDirty(state),
+      };
+    });
+  },
+
+  pushDrawingSnapshot: () => {
+    set((state) => ({
+      drawingPast: pushDrawingPast(state.drawingPast, state.drawing),
+      drawingFuture: [],
+    }));
+  },
+
+  undoDrawing: () => {
+    set((state) => {
+      if (state.drawingPast.length === 0) return state;
+      const previous = state.drawingPast[state.drawingPast.length - 1];
+      const nextPast = state.drawingPast.slice(0, -1);
+      const nextFuture = [
+        ...state.drawingFuture,
+        cloneDrawingDocument(state.drawing),
+      ];
+      const restored = cloneDrawingDocument(previous);
+      const solve = evaluateDrawingSolveStatus(restored);
+      const validIds = collectDrawingAllIds(solve.doc);
+      return {
+        drawing: solve.doc,
+        drawingSolve: solve,
+        drawingPast: nextPast,
+        drawingFuture: nextFuture,
+        drawingSelectedIds: state.drawingSelectedIds.filter((id) =>
+          validIds.has(id),
+        ),
+        drawingHoveredConstraintId:
+          state.drawingHoveredConstraintId &&
+          validIds.has(state.drawingHoveredConstraintId)
+            ? state.drawingHoveredConstraintId
+            : null,
+        ...markDirty(state),
+      };
+    });
+  },
+
+  redoDrawing: () => {
+    set((state) => {
+      if (state.drawingFuture.length === 0) return state;
+      const next = state.drawingFuture[state.drawingFuture.length - 1];
+      const nextFuture = state.drawingFuture.slice(0, -1);
+      const nextPast = pushDrawingPast(state.drawingPast, state.drawing);
+      const restored = cloneDrawingDocument(next);
+      const solve = evaluateDrawingSolveStatus(restored);
+      const validIds = collectDrawingAllIds(solve.doc);
+      return {
+        drawing: solve.doc,
+        drawingSolve: solve,
+        drawingPast: nextPast,
+        drawingFuture: nextFuture,
+        drawingSelectedIds: state.drawingSelectedIds.filter((id) =>
+          validIds.has(id),
+        ),
+        drawingHoveredConstraintId:
+          state.drawingHoveredConstraintId &&
+          validIds.has(state.drawingHoveredConstraintId)
+            ? state.drawingHoveredConstraintId
+            : null,
+        ...markDirty(state),
+      };
+    });
+  },
+
+  addDrawingPoint: (x: number, y: number) => {
+    const point: DrawingPoint = {
+      id: generateDrawingId('pt'),
+      x: Number.isFinite(x) ? x : 0,
+      y: Number.isFinite(y) ? y : 0,
+    };
+    set((state) => {
+      const nextDoc = cloneDrawingDocument(state.drawing);
+      nextDoc.points.push({ ...point });
+      const solve = evaluateDrawingSolveStatus(nextDoc);
+      return {
+        drawingPast: pushDrawingPast(state.drawingPast, state.drawing),
+        drawingFuture: [],
+        drawing: solve.doc,
+        drawingSolve: solve,
+        ...markDirty(state),
+      };
+    });
+    return point;
+  },
+
+  addDrawingLine: (
+    p1: { x: number; y: number } | string,
+    p2: { x: number; y: number } | string,
+    construction?: boolean,
+  ) => {
+    const state = get();
+    const nextDoc = cloneDrawingDocument(state.drawing);
+    const pointIds = new Set(nextDoc.points.map((p) => p.id));
+
+    let p1Id: string;
+    if (typeof p1 === 'string') {
+      if (!pointIds.has(p1)) return null;
+      p1Id = p1;
+    } else {
+      const created: DrawingPoint = {
+        id: generateDrawingId('pt'),
+        x: Number.isFinite(p1.x) ? p1.x : 0,
+        y: Number.isFinite(p1.y) ? p1.y : 0,
+      };
+      nextDoc.points.push(created);
+      pointIds.add(created.id);
+      p1Id = created.id;
+    }
+
+    let p2Id: string;
+    if (typeof p2 === 'string') {
+      if (!pointIds.has(p2)) return null;
+      p2Id = p2;
+    } else {
+      const created: DrawingPoint = {
+        id: generateDrawingId('pt'),
+        x: Number.isFinite(p2.x) ? p2.x : 0,
+        y: Number.isFinite(p2.y) ? p2.y : 0,
+      };
+      nextDoc.points.push(created);
+      pointIds.add(created.id);
+      p2Id = created.id;
+    }
+
+    if (p1Id === p2Id) return null;
+
+    const line: DrawingLine = {
+      id: generateDrawingId('ln'),
+      p1Id,
+      p2Id,
+    };
+    if (construction) line.construction = true;
+    nextDoc.lines.push(line);
+
+    const solve = solveDrawing(nextDoc);
+    set((curr) => ({
+      drawingPast: pushDrawingPast(curr.drawingPast, curr.drawing),
+      drawingFuture: [],
+      drawing: solve.doc,
+      drawingSolve: solve,
+      ...markDirty(curr),
+    }));
+    return { ...line };
+  },
+
+  addDrawingCircle: (
+    center: { x: number; y: number } | string,
+    radius: number,
+    construction?: boolean,
+  ) => {
+    if (!Number.isFinite(radius) || radius <= 0) return null;
+    const state = get();
+    const nextDoc = cloneDrawingDocument(state.drawing);
+    const pointIds = new Set(nextDoc.points.map((p) => p.id));
+
+    let centerId: string;
+    if (typeof center === 'string') {
+      if (!pointIds.has(center)) return null;
+      centerId = center;
+    } else {
+      const created: DrawingPoint = {
+        id: generateDrawingId('pt'),
+        x: Number.isFinite(center.x) ? center.x : 0,
+        y: Number.isFinite(center.y) ? center.y : 0,
+      };
+      nextDoc.points.push(created);
+      centerId = created.id;
+    }
+
+    const circle: DrawingCircle = {
+      id: generateDrawingId('ci'),
+      centerId,
+      radius,
+    };
+    if (construction) circle.construction = true;
+    nextDoc.circles.push(circle);
+
+    const solve = solveDrawing(nextDoc);
+    set((curr) => ({
+      drawingPast: pushDrawingPast(curr.drawingPast, curr.drawing),
+      drawingFuture: [],
+      drawing: solve.doc,
+      drawingSolve: solve,
+      ...markDirty(curr),
+    }));
+    return { ...circle };
+  },
+
+  addDrawingRectangle: (
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    construction?: boolean,
+  ) => {
+    const state = get();
+    const created = createParametricRectangle(
+      state.drawing,
+      x1,
+      y1,
+      x2,
+      y2,
+      construction,
+    );
+    const solve = solveDrawing(created.doc);
+    set((curr) => ({
+      drawingPast: pushDrawingPast(curr.drawingPast, curr.drawing),
+      drawingFuture: [],
+      drawing: solve.doc,
+      drawingSolve: solve,
+      ...markDirty(curr),
+    }));
+    return {
+      ...created,
+      doc: solve.doc,
+    };
+  },
+
+  addDrawingText: (x: number, y: number, text: string) => {
+    const note: DrawingText = {
+      id: generateDrawingId('tx'),
+      x: Number.isFinite(x) ? x : 0,
+      y: Number.isFinite(y) ? y : 0,
+      text,
+    };
+    set((state) => {
+      const nextDoc = cloneDrawingDocument(state.drawing);
+      nextDoc.texts.push({ ...note });
+      const solve = evaluateDrawingSolveStatus(nextDoc);
+      return {
+        drawingPast: pushDrawingPast(state.drawingPast, state.drawing),
+        drawingFuture: [],
+        drawing: solve.doc,
+        drawingSolve: solve,
+        ...markDirty(state),
+      };
+    });
+    return note;
+  },
+
+  updateDrawingText: (
+    id: string,
+    patch: string | { text?: string; x?: number; y?: number },
+  ) => {
+    set((state) => {
+      const idx = state.drawing.texts.findIndex((t) => t.id === id);
+      if (idx === -1) return state;
+
+      const nextDoc = cloneDrawingDocument(state.drawing);
+      const target = nextDoc.texts[idx];
+      if (typeof patch === 'string') {
+        target.text = patch;
+      } else {
+        if (patch.text !== undefined) target.text = patch.text;
+        if (patch.x !== undefined && Number.isFinite(patch.x)) target.x = patch.x;
+        if (patch.y !== undefined && Number.isFinite(patch.y)) target.y = patch.y;
+      }
+
+      const solve = evaluateDrawingSolveStatus(nextDoc);
+      return {
+        drawingPast: pushDrawingPast(state.drawingPast, state.drawing),
+        drawingFuture: [],
+        drawing: solve.doc,
+        drawingSolve: solve,
+        ...markDirty(state),
+      };
+    });
+  },
+
+  toggleDrawingConstruction: (entityIds: string[]) => {
+    if (entityIds.length === 0) return;
+    set((state) => {
+      const targetSet = new Set(entityIds);
+      const matchedLines = state.drawing.lines.filter((l) =>
+        targetSet.has(l.id),
+      );
+      const matchedCircles = state.drawing.circles.filter((c) =>
+        targetSet.has(c.id),
+      );
+      if (matchedLines.length === 0 && matchedCircles.length === 0) {
+        return state;
+      }
+
+      const allCurrentlyConstruction =
+        matchedLines.every((l) => Boolean(l.construction)) &&
+        matchedCircles.every((c) => Boolean(c.construction));
+      const nextFlag = !allCurrentlyConstruction;
+
+      const nextDoc = cloneDrawingDocument(state.drawing);
+      for (const l of nextDoc.lines) {
+        if (targetSet.has(l.id)) {
+          if (nextFlag) {
+            l.construction = true;
+          } else {
+            delete l.construction;
+          }
+        }
+      }
+      for (const c of nextDoc.circles) {
+        if (targetSet.has(c.id)) {
+          if (nextFlag) {
+            c.construction = true;
+          } else {
+            delete c.construction;
+          }
+        }
+      }
+
+      const solve = evaluateDrawingSolveStatus(nextDoc);
+      return {
+        drawingPast: pushDrawingPast(state.drawingPast, state.drawing),
+        drawingFuture: [],
+        drawing: solve.doc,
+        drawingSolve: solve,
+        ...markDirty(state),
+      };
+    });
+  },
+
+  addDrawingConstraint: (
+    input: Omit<DrawingConstraint, 'id'> & { id?: string },
+  ) => {
+    const state = get();
+    if (!input.entityIds || input.entityIds.length === 0) return null;
+
+    const validEntityIds = new Set<string>([
+      ...state.drawing.points.map((p) => p.id),
+      ...state.drawing.lines.map((l) => l.id),
+      ...state.drawing.circles.map((c) => c.id),
+    ]);
+    if (!input.entityIds.every((eid) => validEntityIds.has(eid))) {
+      return null;
+    }
+
+    const constraint: DrawingConstraint = {
+      id: input.id ?? generateDrawingId('cn'),
+      kind: input.kind,
+      entityIds: [...input.entityIds],
+    };
+
+    if (input.driven !== undefined) {
+      if (input.driven) constraint.driven = true;
+    } else if (
+      state.drawingMeasureMode &&
+      isMeasurableConstraintKind(input.kind)
+    ) {
+      constraint.driven = true;
+    }
+
+    if (input.labelOffset !== undefined) {
+      constraint.labelOffset = {
+        dx: input.labelOffset.dx,
+        dy: input.labelOffset.dy,
+      };
+    }
+
+    if (input.kind === 'fix') {
+      const pt = state.drawing.points.find((p) => p.id === input.entityIds[0]);
+      constraint.x =
+        input.x !== undefined && Number.isFinite(input.x)
+          ? input.x
+          : (pt?.x ?? 0);
+      constraint.y =
+        input.y !== undefined && Number.isFinite(input.y)
+          ? input.y
+          : (pt?.y ?? 0);
+    } else {
+      if (input.x !== undefined && Number.isFinite(input.x)) {
+        constraint.x = input.x;
+      }
+      if (input.y !== undefined && Number.isFinite(input.y)) {
+        constraint.y = input.y;
+      }
+    }
+
+    if (input.value !== undefined && Number.isFinite(input.value)) {
+      constraint.value = input.value;
+    } else if (isMeasurableConstraintKind(input.kind)) {
+      const currentVal = evaluateConstraintValue(state.drawing, constraint);
+      if (currentVal !== null && Number.isFinite(currentVal)) {
+        constraint.value = currentVal;
+      }
+    }
+
+    const nextDoc = cloneDrawingDocument(state.drawing);
+    nextDoc.constraints.push(constraint);
+
+    const solve = solveDrawing(nextDoc);
+    set((curr) => ({
+      drawingPast: pushDrawingPast(curr.drawingPast, curr.drawing),
+      drawingFuture: [],
+      drawing: solve.doc,
+      drawingSolve: solve,
+      ...markDirty(curr),
+    }));
+
+    return (
+      solve.doc.constraints.find((c) => c.id === constraint.id) ?? constraint
+    );
+  },
+
+  updateDrawingConstraintValue: (id: string, value: number) => {
+    if (!Number.isFinite(value)) return;
+    set((state) => {
+      const idx = state.drawing.constraints.findIndex((c) => c.id === id);
+      if (idx === -1) return state;
+
+      const existing = state.drawing.constraints[idx];
+      if (
+        (existing.kind === 'radius' || existing.kind === 'diameter') &&
+        value <= 0
+      ) {
+        return state;
+      }
+      if (
+        (existing.kind === 'length' || existing.kind === 'distance') &&
+        value < 0
+      ) {
+        return state;
+      }
+      if (existing.kind === 'angle' && (value < 0 || value > 180)) {
+        return state;
+      }
+
+      const nextDoc = cloneDrawingDocument(state.drawing);
+      nextDoc.constraints[idx].value = value;
+      const solve = solveDrawing(nextDoc);
+
+      return {
+        drawingPast: pushDrawingPast(state.drawingPast, state.drawing),
+        drawingFuture: [],
+        drawing: solve.doc,
+        drawingSolve: solve,
+        ...markDirty(state),
+      };
+    });
+  },
+
+  toggleDrawingConstraintDriven: (id: string) => {
+    set((state) => {
+      const idx = state.drawing.constraints.findIndex((c) => c.id === id);
+      if (idx === -1) return state;
+
+      const nextDoc = cloneDrawingDocument(state.drawing);
+      const target = nextDoc.constraints[idx];
+      const nextDriven = !Boolean(target.driven);
+      if (nextDriven) {
+        target.driven = true;
+      } else {
+        delete target.driven;
+        if (
+          target.value === undefined &&
+          isMeasurableConstraintKind(target.kind)
+        ) {
+          const measured = evaluateConstraintValue(nextDoc, target);
+          if (measured !== null && Number.isFinite(measured)) {
+            target.value = measured;
+          }
+        }
+      }
+
+      const solve = solveDrawing(nextDoc);
+      return {
+        drawingPast: pushDrawingPast(state.drawingPast, state.drawing),
+        drawingFuture: [],
+        drawing: solve.doc,
+        drawingSolve: solve,
+        ...markDirty(state),
+      };
+    });
+  },
+
+  deleteDrawingConstraint: (id: string) => {
+    set((state) => {
+      if (!state.drawing.constraints.some((c) => c.id === id)) return state;
+      const nextDoc = cloneDrawingDocument(state.drawing);
+      nextDoc.constraints = nextDoc.constraints.filter((c) => c.id !== id);
+      const solve = solveDrawing(nextDoc);
+      return {
+        drawingPast: pushDrawingPast(state.drawingPast, state.drawing),
+        drawingFuture: [],
+        drawing: solve.doc,
+        drawingSolve: solve,
+        drawingSelectedIds: state.drawingSelectedIds.filter(
+          (sid) => sid !== id,
+        ),
+        drawingHoveredConstraintId:
+          state.drawingHoveredConstraintId === id
+            ? null
+            : state.drawingHoveredConstraintId,
+        ...markDirty(state),
+      };
+    });
+  },
+
+  deleteSelectedDrawingEntities: () => {
+    set((state) => {
+      if (state.drawingSelectedIds.length === 0) return state;
+      const nextDoc = deleteDrawingEntities(
+        state.drawing,
+        state.drawingSelectedIds,
+      );
+      const solve = solveDrawing(nextDoc);
+      const validIds = collectDrawingAllIds(solve.doc);
+      return {
+        drawingPast: pushDrawingPast(state.drawingPast, state.drawing),
+        drawingFuture: [],
+        drawing: solve.doc,
+        drawingSolve: solve,
+        drawingSelectedIds: [],
+        drawingHoveredConstraintId:
+          state.drawingHoveredConstraintId &&
+          validIds.has(state.drawingHoveredConstraintId)
+            ? state.drawingHoveredConstraintId
+            : null,
+        ...markDirty(state),
+      };
+    });
+  },
+
+  dragDrawingPoints: (
+    dragTargets: DrawingDragTarget[],
+    recordHistory = false,
+  ) => {
+    if (dragTargets.length === 0) return;
+    set((state) => {
+      const solve = solveDrawing(state.drawing, dragTargets);
+      return {
+        ...(recordHistory
+          ? {
+              drawingPast: pushDrawingPast(state.drawingPast, state.drawing),
+              drawingFuture: [],
+            }
+          : {}),
+        drawing: solve.doc,
+        drawingSolve: solve,
+        ...markDirty(state),
+      };
+    });
+  },
+
   getProjectFile: (): ProjectFile => {
     const state = get();
     return {
@@ -1301,6 +1997,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       assembly: {
         instances: cloneInstances(state.instances),
       },
+      drawing: cloneDrawingDocument(state.drawing),
     };
   },
 
@@ -1415,6 +2112,8 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     const evaluation = evaluateCutScript(NEW_PROJECT_DSL, {
       kerf: settings.kerf,
     });
+    const emptyDrawing = createEmptyDrawing();
+    const emptyDrawingSolve = evaluateDrawingSolveStatus(emptyDrawing);
     set({
       name: 'Untitled',
       fileName: null,
@@ -1443,6 +2142,14 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       mateFeedback: null,
       past: [],
       future: [],
+      drawing: emptyDrawing,
+      drawingSolve: emptyDrawingSolve,
+      drawingTool: 'select',
+      drawingMeasureMode: false,
+      drawingSelectedIds: [],
+      drawingHoveredConstraintId: null,
+      drawingPast: [],
+      drawingFuture: [],
     });
 
     saveAutosaveSnapshot({

@@ -1410,3 +1410,194 @@ describe('projectStore hybrid autosave & automatic reopen', () => {
     expect(storage.getItem(AUTOSAVE_STORAGE_KEY)).toBeNull();
   });
 });
+
+describe('projectStore 2D parametric drawing mode', () => {
+  beforeEach(() => {
+    useProjectStore.getState().resetProject();
+  });
+
+  it('starts in cut-editor mode with a blank 2D drawing canvas on default Sawhorse and newProject()', () => {
+    const initial = useProjectStore.getState();
+    expect(initial.mode).toBe('cut-editor');
+    expect(initial.drawing.points).toEqual([]);
+    expect(initial.drawing.lines).toEqual([]);
+    expect(initial.drawing.circles).toEqual([]);
+    expect(initial.drawing.texts).toEqual([]);
+    expect(initial.drawing.constraints).toEqual([]);
+    expect(initial.drawing.gridSnap).toEqual({ enabled: true, step: 0.125 });
+    expect(initial.drawingTool).toBe('select');
+    expect(initial.drawingMeasureMode).toBe(false);
+    expect(initial.drawingSolve.status).toBe('solved');
+
+    // Add geometry then reset via newProject()
+    initial.addDrawingRectangle(0, 0, 12, 8);
+    expect(useProjectStore.getState().drawing.lines).toHaveLength(4);
+    expect(useProjectStore.getState().isDirty).toBe(true);
+
+    useProjectStore.getState().newProject();
+    const fresh = useProjectStore.getState();
+    expect(fresh.drawing.points).toEqual([]);
+    expect(fresh.drawing.lines).toEqual([]);
+    expect(fresh.drawing.constraints).toEqual([]);
+    expect(fresh.drawingPast).toEqual([]);
+    expect(fresh.drawingFuture).toEqual([]);
+  });
+
+  it('supports drawing primitives, constraints, measure mode, live drag, construction toggle, deletion, undo/redo, and dirty/editRevision tracking', () => {
+    const store = useProjectStore.getState();
+    const rev0 = store.editRevision;
+
+    // UI selection/tool actions do not dirty the project
+    store.setDrawingTool('line');
+    store.setDrawingMeasureMode(true);
+    store.setDrawingSelectedIds([]);
+    store.setDrawingHoveredConstraintId(null);
+    expect(useProjectStore.getState().drawingTool).toBe('line');
+    expect(useProjectStore.getState().drawingMeasureMode).toBe(true);
+    expect(useProjectStore.getState().editRevision).toBe(rev0);
+    expect(useProjectStore.getState().isDirty).toBe(false);
+
+    // Grid snap update bumps editRevision & marks dirty
+    store.setDrawingGridSnap({ step: 0.25 });
+    expect(useProjectStore.getState().drawing.gridSnap.step).toBe(0.25);
+    expect(useProjectStore.getState().isDirty).toBe(true);
+    expect(useProjectStore.getState().editRevision).toBe(rev0 + 1);
+
+    // Add parametric rectangle & fix corner + set driving width & height
+    useProjectStore.getState().setDrawingMeasureMode(false);
+    const rect = useProjectStore.getState().addDrawingRectangle(0, 0, 10, 6);
+    const [pBL, pBR, , pTL] = rect.pointIds;
+    const [bottomLine, , , leftLine] = rect.lineIds;
+
+    const fixC = useProjectStore.getState().addDrawingConstraint({
+      kind: 'fix',
+      entityIds: [pBL],
+      x: 0,
+      y: 0,
+    });
+    expect(fixC).not.toBeNull();
+
+    const widthC = useProjectStore.getState().addDrawingConstraint({
+      kind: 'length',
+      entityIds: [bottomLine],
+      value: 20,
+    });
+    expect(widthC).not.toBeNull();
+
+    let state = useProjectStore.getState();
+    expect(state.drawingSolve.status).toBe('solved');
+    expect(state.drawing.points.find((p) => p.id === pBR)!.x).toBeCloseTo(20, 5);
+
+    // Measure mode creates driven measurement automatically without altering geometry
+    state.setDrawingMeasureMode(true);
+    const heightMeas = useProjectStore.getState().addDrawingConstraint({
+      kind: 'length',
+      entityIds: [leftLine],
+    });
+    expect(heightMeas).not.toBeNull();
+    expect(heightMeas!.driven).toBe(true);
+    expect(heightMeas!.value).toBeCloseTo(6, 5);
+
+    // Toggle driven -> driving, then update constraint value to 12 -> rectangle height solves to 12!
+    useProjectStore.getState().toggleDrawingConstraintDriven(heightMeas!.id);
+    expect(
+      useProjectStore
+        .getState()
+        .drawing.constraints.find((c) => c.id === heightMeas!.id)?.driven,
+    ).toBeUndefined();
+
+    useProjectStore.getState().updateDrawingConstraintValue(heightMeas!.id, 12);
+    state = useProjectStore.getState();
+    expect(state.drawing.points.find((p) => p.id === pTL)!.y).toBeCloseTo(12, 5);
+
+    // Undo restores height back to 6; Redo brings back 12
+    useProjectStore.getState().undoDrawing();
+    expect(
+      useProjectStore
+        .getState()
+        .drawing.points.find((p) => p.id === pTL)!.y,
+    ).toBeCloseTo(6, 5);
+    useProjectStore.getState().redoDrawing();
+    expect(
+      useProjectStore
+        .getState()
+        .drawing.points.find((p) => p.id === pTL)!.y,
+    ).toBeCloseTo(12, 5);
+
+    // Add standalone point, line (reusing point), circle, text + updateText + toggleConstruction
+    const pt = useProjectStore.getState().addDrawingPoint(30, 0);
+    const ln = useProjectStore.getState().addDrawingLine(pt.id, { x: 40, y: 0 });
+    expect(ln).not.toBeNull();
+    const ci = useProjectStore.getState().addDrawingCircle({ x: 50, y: 10 }, 4);
+    expect(ci).not.toBeNull();
+    const tx = useProjectStore.getState().addDrawingText(5, 5, 'Initial');
+    useProjectStore.getState().updateDrawingText(tx.id, 'Updated label');
+    expect(
+      useProjectStore.getState().drawing.texts.find((t) => t.id === tx.id)?.text,
+    ).toBe('Updated label');
+
+    useProjectStore.getState().toggleDrawingConstruction([ln!.id, ci!.id]);
+    expect(
+      useProjectStore.getState().drawing.lines.find((l) => l.id === ln!.id)
+        ?.construction,
+    ).toBe(true);
+    expect(
+      useProjectStore.getState().drawing.circles.find((c) => c.id === ci!.id)
+        ?.construction,
+    ).toBe(true);
+
+    // Live constrained drag with pushDrawingSnapshot() + undo
+    useProjectStore.getState().deleteDrawingConstraint(heightMeas!.id);
+    const revBeforeDrag = useProjectStore.getState().editRevision;
+    useProjectStore.getState().pushDrawingSnapshot();
+    useProjectStore
+      .getState()
+      .dragDrawingPoints([{ pointId: pTL, x: 0, y: 15 }], false);
+    expect(useProjectStore.getState().editRevision).toBe(revBeforeDrag + 1);
+    expect(
+      useProjectStore.getState().drawing.points.find((p) => p.id === pTL)!.y,
+    ).toBeCloseTo(15, 5);
+    // Width stays locked at 20 during drag!
+    expect(
+      useProjectStore.getState().drawing.points.find((p) => p.id === pBR)!.x,
+    ).toBeCloseTo(20, 5);
+
+    // Delete selected entities cascades cleanly
+    useProjectStore.getState().setDrawingSelectedIds([ci!.id, tx.id]);
+    useProjectStore.getState().deleteSelectedDrawingEntities();
+    expect(useProjectStore.getState().drawing.circles).toHaveLength(0);
+    expect(useProjectStore.getState().drawing.texts).toHaveLength(0);
+    expect(useProjectStore.getState().drawingSelectedIds).toEqual([]);
+  });
+
+  it('persists drawing via getProjectFile() and restores legacy ProjectFiles lacking drawing cleanly', () => {
+    const store = useProjectStore.getState();
+    store.addDrawingRectangle(0, 0, 18, 9);
+    store.addDrawingText(9, 4.5, 'Front panel');
+
+    const saved = useProjectStore.getState().getProjectFile();
+    expect(saved.drawing).toBeDefined();
+    expect(saved.drawing!.lines).toHaveLength(4);
+    expect(saved.drawing!.texts).toHaveLength(1);
+
+    // Round-trip load restores drawing cleanly
+    useProjectStore.getState().newProject();
+    expect(useProjectStore.getState().drawing.lines).toHaveLength(0);
+    useProjectStore
+      .getState()
+      .loadProjectFile(saved, 'sawhorse.knifeline.json', null);
+    expect(useProjectStore.getState().drawing.lines).toHaveLength(4);
+    expect(useProjectStore.getState().drawing.texts[0].text).toBe('Front panel');
+    expect(useProjectStore.getState().isDirty).toBe(false);
+
+    // Loading a legacy ProjectFile with no drawing field defaults cleanly to an empty drawing
+    const legacy = makeSampleProjectFile('Legacy Project', 36);
+    expect(legacy.drawing).toBeUndefined();
+    useProjectStore
+      .getState()
+      .loadProjectFile(legacy, 'legacy.knifeline.json', null);
+    expect(useProjectStore.getState().drawing.points).toEqual([]);
+    expect(useProjectStore.getState().drawing.lines).toEqual([]);
+    expect(useProjectStore.getState().drawingSolve.status).toBe('solved');
+  });
+});

@@ -1,5 +1,13 @@
+import { DRAWING_CONSTRAINT_KIND_SET } from '../drawing/geometry';
 import type {
   AngleSnapSettings,
+  DrawingCircle,
+  DrawingConstraint,
+  DrawingConstraintKind,
+  DrawingDocument,
+  DrawingLine,
+  DrawingPoint,
+  DrawingText,
   GridSnapSettings,
   PartInstance,
   ProjectFile,
@@ -96,6 +104,274 @@ export function slugifyProjectName(name: string): string {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '');
   return slug.length > 0 ? slug : 'project';
+}
+
+function validateDrawingDocument(raw: unknown): DrawingDocument {
+  if (!isPlainObject(raw)) {
+    throw new ProjectValidationError(
+      'Invalid project file: "drawing" must be an object.',
+    );
+  }
+
+  if (!Array.isArray(raw.points)) {
+    throw new ProjectValidationError(
+      'Invalid project file: "drawing.points" must be an array.',
+    );
+  }
+  const pointIds = new Set<string>();
+  const points: DrawingPoint[] = raw.points.map((item, index) => {
+    const path = `drawing.points[${index}]`;
+    if (!isPlainObject(item)) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}" must be an object.`,
+      );
+    }
+    if (typeof item.id !== 'string' || item.id.trim().length === 0) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}.id" must be a non-empty string.`,
+      );
+    }
+    if (!isFiniteNumber(item.x) || !isFiniteNumber(item.y)) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}" coordinates must be finite numbers.`,
+      );
+    }
+    pointIds.add(item.id);
+    return { id: item.id, x: item.x, y: item.y };
+  });
+
+  if (!Array.isArray(raw.lines)) {
+    throw new ProjectValidationError(
+      'Invalid project file: "drawing.lines" must be an array.',
+    );
+  }
+  const lineIds = new Set<string>();
+  const lines: DrawingLine[] = raw.lines.map((item, index) => {
+    const path = `drawing.lines[${index}]`;
+    if (!isPlainObject(item)) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}" must be an object.`,
+      );
+    }
+    if (typeof item.id !== 'string' || item.id.trim().length === 0) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}.id" must be a non-empty string.`,
+      );
+    }
+    if (typeof item.p1Id !== 'string' || !pointIds.has(item.p1Id)) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}.p1Id" must reference a valid drawing point.`,
+      );
+    }
+    if (typeof item.p2Id !== 'string' || !pointIds.has(item.p2Id)) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}.p2Id" must reference a valid drawing point.`,
+      );
+    }
+    if (item.construction !== undefined && typeof item.construction !== 'boolean') {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}.construction" must be a boolean.`,
+      );
+    }
+    lineIds.add(item.id);
+    const validated: DrawingLine = {
+      id: item.id,
+      p1Id: item.p1Id,
+      p2Id: item.p2Id,
+    };
+    if (item.construction !== undefined) {
+      validated.construction = item.construction;
+    }
+    return validated;
+  });
+
+  if (!Array.isArray(raw.circles)) {
+    throw new ProjectValidationError(
+      'Invalid project file: "drawing.circles" must be an array.',
+    );
+  }
+  const circleIds = new Set<string>();
+  const circles: DrawingCircle[] = raw.circles.map((item, index) => {
+    const path = `drawing.circles[${index}]`;
+    if (!isPlainObject(item)) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}" must be an object.`,
+      );
+    }
+    if (typeof item.id !== 'string' || item.id.trim().length === 0) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}.id" must be a non-empty string.`,
+      );
+    }
+    if (typeof item.centerId !== 'string' || !pointIds.has(item.centerId)) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}.centerId" must reference a valid drawing point.`,
+      );
+    }
+    if (!isPositiveFiniteNumber(item.radius)) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}.radius" must be a positive finite number.`,
+      );
+    }
+    if (item.construction !== undefined && typeof item.construction !== 'boolean') {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}.construction" must be a boolean.`,
+      );
+    }
+    circleIds.add(item.id);
+    const validated: DrawingCircle = {
+      id: item.id,
+      centerId: item.centerId,
+      radius: item.radius,
+    };
+    if (item.construction !== undefined) {
+      validated.construction = item.construction;
+    }
+    return validated;
+  });
+
+  if (!Array.isArray(raw.texts)) {
+    throw new ProjectValidationError(
+      'Invalid project file: "drawing.texts" must be an array.',
+    );
+  }
+  const texts: DrawingText[] = raw.texts.map((item, index) => {
+    const path = `drawing.texts[${index}]`;
+    if (!isPlainObject(item)) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}" must be an object.`,
+      );
+    }
+    if (typeof item.id !== 'string' || item.id.trim().length === 0) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}.id" must be a non-empty string.`,
+      );
+    }
+    if (!isFiniteNumber(item.x) || !isFiniteNumber(item.y)) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}" coordinates must be finite numbers.`,
+      );
+    }
+    if (typeof item.text !== 'string') {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}.text" must be a string.`,
+      );
+    }
+    return { id: item.id, x: item.x, y: item.y, text: item.text };
+  });
+
+  if (!Array.isArray(raw.constraints)) {
+    throw new ProjectValidationError(
+      'Invalid project file: "drawing.constraints" must be an array.',
+    );
+  }
+  const validEntityIds = new Set<string>([...pointIds, ...lineIds, ...circleIds]);
+  const constraints: DrawingConstraint[] = raw.constraints.map((item, index) => {
+    const path = `drawing.constraints[${index}]`;
+    if (!isPlainObject(item)) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}" must be an object.`,
+      );
+    }
+    if (typeof item.id !== 'string' || item.id.trim().length === 0) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}.id" must be a non-empty string.`,
+      );
+    }
+    if (
+      typeof item.kind !== 'string' ||
+      !DRAWING_CONSTRAINT_KIND_SET.has(item.kind)
+    ) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}.kind" must be a valid drawing constraint kind.`,
+      );
+    }
+    if (
+      !Array.isArray(item.entityIds) ||
+      item.entityIds.length === 0 ||
+      !item.entityIds.every(
+        (eid): eid is string =>
+          typeof eid === 'string' && validEntityIds.has(eid),
+      )
+    ) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}.entityIds" must be a non-empty array of valid drawing entity IDs.`,
+      );
+    }
+    if (item.value !== undefined && !isFiniteNumber(item.value)) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}.value" must be a finite number.`,
+      );
+    }
+    if (item.x !== undefined && !isFiniteNumber(item.x)) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}.x" must be a finite number.`,
+      );
+    }
+    if (item.y !== undefined && !isFiniteNumber(item.y)) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}.y" must be a finite number.`,
+      );
+    }
+    if (item.driven !== undefined && typeof item.driven !== 'boolean') {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}.driven" must be a boolean.`,
+      );
+    }
+    let labelOffset: { dx: number; dy: number } | undefined;
+    if (item.labelOffset !== undefined) {
+      if (
+        !isPlainObject(item.labelOffset) ||
+        !isFiniteNumber(item.labelOffset.dx) ||
+        !isFiniteNumber(item.labelOffset.dy)
+      ) {
+        throw new ProjectValidationError(
+          `Invalid project file: "${path}.labelOffset" must have finite dx and dy numbers.`,
+        );
+      }
+      labelOffset = { dx: item.labelOffset.dx, dy: item.labelOffset.dy };
+    }
+
+    const validated: DrawingConstraint = {
+      id: item.id,
+      kind: item.kind as DrawingConstraintKind,
+      entityIds: [...item.entityIds],
+    };
+    if (item.value !== undefined) validated.value = item.value;
+    if (item.x !== undefined) validated.x = item.x;
+    if (item.y !== undefined) validated.y = item.y;
+    if (item.driven !== undefined) validated.driven = item.driven;
+    if (labelOffset !== undefined) validated.labelOffset = labelOffset;
+    return validated;
+  });
+
+  if (!isPlainObject(raw.gridSnap)) {
+    throw new ProjectValidationError(
+      'Invalid project file: "drawing.gridSnap" must be an object.',
+    );
+  }
+  if (typeof raw.gridSnap.enabled !== 'boolean') {
+    throw new ProjectValidationError(
+      'Invalid project file: "drawing.gridSnap.enabled" must be a boolean.',
+    );
+  }
+  if (!isPositiveFiniteNumber(raw.gridSnap.step)) {
+    throw new ProjectValidationError(
+      'Invalid project file: "drawing.gridSnap.step" must be a positive finite number.',
+    );
+  }
+
+  return {
+    points,
+    lines,
+    circles,
+    texts,
+    constraints,
+    gridSnap: {
+      enabled: raw.gridSnap.enabled,
+      step: raw.gridSnap.step,
+    },
+  };
 }
 
 export function validateProjectFile(data: unknown): ProjectFile {
@@ -272,7 +548,7 @@ export function validateProjectFile(data: unknown): ProjectFile {
     angleSnap,
   };
 
-  return {
+  const projectFile: ProjectFile = {
     schemaVersion: PROJECT_SCHEMA_VERSION,
     name: data.name,
     settings,
@@ -281,6 +557,12 @@ export function validateProjectFile(data: unknown): ProjectFile {
       instances,
     },
   };
+
+  if (data.drawing !== undefined) {
+    projectFile.drawing = validateDrawingDocument(data.drawing);
+  }
+
+  return projectFile;
 }
 
 export function serializeProject(project: ProjectFile): string {

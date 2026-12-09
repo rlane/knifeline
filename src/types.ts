@@ -121,6 +121,94 @@ export interface ProjectSettings {
   angleSnap: AngleSnapSettings;
 }
 
+export interface DrawingPoint {
+  id: string;
+  x: number;
+  y: number;
+}
+
+export interface DrawingLine {
+  id: string;
+  p1Id: string;
+  p2Id: string;
+  construction?: boolean;
+}
+
+export interface DrawingCircle {
+  id: string;
+  centerId: string;
+  radius: number;
+  construction?: boolean;
+}
+
+export interface DrawingText {
+  id: string;
+  x: number;
+  y: number;
+  text: string;
+}
+
+export type DrawingConstraintKind =
+  | 'length'
+  | 'distance'
+  | 'angle'
+  | 'parallel'
+  | 'perpendicular'
+  | 'horizontal'
+  | 'vertical'
+  | 'coincident'
+  | 'fix'
+  | 'radius'
+  | 'diameter'
+  | 'equal'
+  | 'point-on-line'
+  | 'point-on-circle';
+
+export interface DrawingConstraint {
+  id: string;
+  kind: DrawingConstraintKind;
+  entityIds: string[];
+  value?: number;
+  x?: number;
+  y?: number;
+  driven?: boolean;
+  labelOffset?: { dx: number; dy: number };
+}
+
+export interface DrawingDocument {
+  points: DrawingPoint[];
+  lines: DrawingLine[];
+  circles: DrawingCircle[];
+  texts: DrawingText[];
+  constraints: DrawingConstraint[];
+  gridSnap: GridSnapSettings;
+}
+
+export type DrawingTool =
+  | 'select'
+  | 'point'
+  | 'line'
+  | 'circle'
+  | 'rectangle'
+  | 'text'
+  | 'measure'
+  | DrawingConstraintKind;
+
+export interface DrawingDragTarget {
+  pointId: string;
+  x: number;
+  y: number;
+  weight?: number;
+}
+
+export interface DrawingSolveResult {
+  doc: DrawingDocument;
+  status: 'solved' | 'conflicted';
+  maxResidual: number;
+  constraintResiduals: Record<string, number>;
+  conflictedIds: string[];
+}
+
 export interface ProjectFile {
   schemaVersion: 1;
   name: string;
@@ -129,6 +217,7 @@ export interface ProjectFile {
   assembly: {
     instances: PartInstance[];
   };
+  drawing?: DrawingDocument;
 }
 
 export interface Diagnostic {
@@ -291,7 +380,7 @@ export interface CutListResult {
   warnings: string[];
 }
 
-export type AppMode = 'cut-editor' | 'assembly' | 'cut-list';
+export type AppMode = 'drawing' | 'cut-editor' | 'assembly' | 'cut-list';
 
 export type AssemblyTool =
   | 'move'

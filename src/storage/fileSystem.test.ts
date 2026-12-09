@@ -232,6 +232,111 @@ describe('serializeProject and parseProjectFile', () => {
       /"assembly\.instances"/,
     );
   });
+
+  it('remains 100% backwards-compatible with legacy projects omitting drawing, and round-trips projects WITH drawing', () => {
+    // Legacy project without drawing field
+    const legacy = makeValidProject();
+    expect(legacy.drawing).toBeUndefined();
+    const parsedLegacy = parseProjectFile(serializeProject(legacy));
+    expect(parsedLegacy.drawing).toBeUndefined();
+    expect(parsedLegacy).toEqual(legacy);
+
+    // Project with full 2D drawing document
+    const withDrawing: ProjectFile = {
+      ...makeValidProject(),
+      drawing: {
+        points: [
+          { id: 'pt-1', x: 0, y: 0 },
+          { id: 'pt-2', x: 12, y: 0 },
+          { id: 'pt-3', x: 6, y: 8 },
+        ],
+        lines: [
+          { id: 'ln-1', p1Id: 'pt-1', p2Id: 'pt-2' },
+          { id: 'ln-2', p1Id: 'pt-1', p2Id: 'pt-3', construction: true },
+        ],
+        circles: [
+          { id: 'ci-1', centerId: 'pt-3', radius: 2.5, construction: false },
+        ],
+        texts: [{ id: 'tx-1', x: 3, y: 4, text: 'Sawhorse profile' }],
+        constraints: [
+          { id: 'cn-1', kind: 'fix', entityIds: ['pt-1'], x: 0, y: 0 },
+          {
+            id: 'cn-2',
+            kind: 'length',
+            entityIds: ['ln-1'],
+            value: 12,
+            labelOffset: { dx: 0.5, dy: -1.25 },
+          },
+          {
+            id: 'cn-3',
+            kind: 'radius',
+            entityIds: ['ci-1'],
+            value: 2.5,
+            driven: true,
+          },
+        ],
+        gridSnap: { enabled: true, step: 0.25 },
+      },
+    };
+
+    const json = serializeProject(withDrawing);
+    const parsedWithDrawing = parseProjectFile(json);
+    expect(parsedWithDrawing).toEqual(withDrawing);
+    expect(parsedWithDrawing.drawing).not.toBe(withDrawing.drawing);
+    expect(parsedWithDrawing.drawing!.points[0]).not.toBe(
+      withDrawing.drawing!.points[0],
+    );
+  });
+
+  it('rejects invalid drawing fields (non-finite coords, non-positive radius, invalid constraint kind, dangling refs)', () => {
+    const baseWithDrawing = (): ProjectFile => ({
+      ...makeValidProject(),
+      drawing: {
+        points: [
+          { id: 'pt-1', x: 0, y: 0 },
+          { id: 'pt-2', x: 10, y: 0 },
+        ],
+        lines: [{ id: 'ln-1', p1Id: 'pt-1', p2Id: 'pt-2' }],
+        circles: [{ id: 'ci-1', centerId: 'pt-1', radius: 3 }],
+        texts: [{ id: 'tx-1', x: 1, y: 2, text: 'Note' }],
+        constraints: [
+          { id: 'cn-1', kind: 'length', entityIds: ['ln-1'], value: 10 },
+        ],
+        gridSnap: { enabled: true, step: 0.125 },
+      },
+    });
+
+    const badPoint = baseWithDrawing();
+    badPoint.drawing!.points[0].x = Number.NaN;
+    expect(() => validateProjectFile(badPoint)).toThrowError(
+      /drawing\.points\[0\].*finite/i,
+    );
+
+    const badRadius = baseWithDrawing();
+    badRadius.drawing!.circles[0].radius = 0;
+    expect(() => validateProjectFile(badRadius)).toThrowError(
+      /drawing\.circles\[0\]\.radius.*positive finite/i,
+    );
+
+    const badLineRef = baseWithDrawing();
+    badLineRef.drawing!.lines[0].p2Id = 'pt-missing';
+    expect(() => validateProjectFile(badLineRef)).toThrowError(
+      /drawing\.lines\[0\]\.p2Id/i,
+    );
+
+    const badConstraintKind = baseWithDrawing();
+    (badConstraintKind.drawing!.constraints[0] as { kind: string }).kind =
+      'tangent-bogus';
+    expect(() => validateProjectFile(badConstraintKind)).toThrowError(
+      /drawing\.constraints\[0\]\.kind/i,
+    );
+
+    const badConstraintRef = baseWithDrawing();
+    badConstraintRef.drawing!.constraints[0].entityIds = ['ln-missing'];
+    expect(() => validateProjectFile(badConstraintRef)).toThrowError(
+      /drawing\.constraints\[0\]\.entityIds/i,
+    );
+  });
 });
 
 describe('File System Access API integration and fallbacks', () => {

@@ -7,9 +7,9 @@
 ## Features
 
 - **2D Parametric Drawing Mode (`W`)**
-  - Infinite zoomable world-inch SVG grid with cursor-centered scroll zoom, smooth pan, `Home (0)` fit view, adaptive grid step readout, automatic point snapping, and configurable Grid Snap (`1/16"`–`1"`).
+  - Infinite zoomable world-inch SVG grid with cursor-centered scroll zoom, smooth pan, `Home (0)` fit view, adaptive grid step readout, automatic point & snap-to-line snapping (with auto `Point on Line` constraint creation), and configurable Grid Snap (`1/16"`–`1"`).
   - Sketch with **`Select (V)`** (live constrained dragging), **`Point (P)`**, **`Line (S)`** (polyline chaining with live length/angle preview), **`Circle (C)`**, **`Rectangle (R)`** (4-line parametric rectangle with auto H/V constraints), **`Text (T)`**, and **`Construction (K)`** dashed geometry.
-  - Pure-TypeScript Levenberg-Marquardt constraint solver supporting 14 constraint types (`Length`, `Distance`, `Angle`, `Parallel`, `Perp`, `Horiz`, `Vert`, `Coinc`, `Equal`, `On Line`, `On Circ`, `Radius`, `Diam`, `Fix`) with pre-selection or command-first picking, inline Imperial fraction & angle editing, conflict detection, smart non-driving cyan **`Measure (M)`** readouts, bidirectional sidebar ↔ canvas hover highlighting, and **`?`** shortcuts help.
+  - Pure-TypeScript Levenberg-Marquardt constraint solver supporting 14 constraint types (`Length`, `Distance` for points/point-line/2-lines, `Angle`, `Parallel`, `Perp`, `Horiz`, `Vert`, `Coinc`, `Equal`, `On Line`, `On Circ`, `Radius`, `Diam`, `Fix`) with pre-selection or command-first picking, inline Imperial fraction & decimal readouts, conflict detection, smart non-driving cyan **`Measure (M)`** readouts, bidirectional sidebar ↔ canvas hover highlighting, and **`?`** shortcuts help.
 
 - **Textual Cut DSL & Live 3D Preview (`E`)**
   - Six composable commands: `stock`, `select`, `trim`, `crosscut`, `rip`, and `roll` (90° increments for 4-sided pyramid caps, on-edge miters, and resawing thickness).

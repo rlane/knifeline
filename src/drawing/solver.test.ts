@@ -228,6 +228,84 @@ describe('2D parametric constraint solver — all 14 constraint kinds', () => {
     const negRes = solveDrawing(plNeg);
     expect(negRes.status).toBe('solved');
     expect(getPoint(negRes.doc, 'p').y).toBeCloseTo(-7.25, 6);
+
+    // 2d: line-to-line distance (standalone — keeps both lines parallel & separated by target!)
+    const llDoc = createEmptyDrawing();
+    llDoc.points.push(
+      { id: 'a1', x: 0, y: 0 },
+      { id: 'b1', x: 12, y: 0 },
+      { id: 'a2', x: 1, y: 2 },
+      { id: 'b2', x: 11, y: 4.5 }, // starts skewed relative to l1
+    );
+    llDoc.lines.push(
+      { id: 'l1', p1Id: 'a1', p2Id: 'b1' },
+      { id: 'l2', p1Id: 'a2', p2Id: 'b2' },
+    );
+    llDoc.constraints.push(
+      { id: 'f1', kind: 'fix', entityIds: ['a1'], x: 0, y: 0 },
+      { id: 'f2', kind: 'fix', entityIds: ['b1'], x: 12, y: 0 },
+      { id: 'd-ll', kind: 'distance', entityIds: ['l1', 'l2'], value: 3.5 },
+    );
+    const llRes = solveDrawing(llDoc);
+    expect(llRes.status).toBe('solved');
+    expect(llRes.maxResidual).toBeLessThan(1e-7);
+    expect(getPoint(llRes.doc, 'a2').y).toBeCloseTo(3.5, 6);
+    expect(getPoint(llRes.doc, 'b2').y).toBeCloseTo(3.5, 6);
+    expect(
+      evaluateConstraintValue(llRes.doc, llRes.doc.constraints[2]),
+    ).toBeCloseTo(3.5, 6);
+    // Anchor sits midway between l2 midpoint and its projection on l1
+    const llAnchor = getConstraintAnchor(llRes.doc, llRes.doc.constraints[2])!;
+    expect(llAnchor.y).toBeCloseTo(1.75, 6);
+
+    // 2e: line-to-line distance alongside explicit Parallel constraint stays solved with 0 residual
+    const llParDoc = createEmptyDrawing();
+    llParDoc.points.push(
+      { id: 'a1', x: 0, y: 0 },
+      { id: 'b1', x: 12, y: 0 },
+      { id: 'a2', x: 0, y: -2 },
+      { id: 'b2', x: 12, y: -5 },
+    );
+    llParDoc.lines.push(
+      { id: 'l1', p1Id: 'a1', p2Id: 'b1' },
+      { id: 'l2', p1Id: 'a2', p2Id: 'b2' },
+    );
+    llParDoc.constraints.push(
+      { id: 'f1', kind: 'fix', entityIds: ['a1'], x: 0, y: 0 },
+      { id: 'f2', kind: 'fix', entityIds: ['b1'], x: 12, y: 0 },
+      { id: 'par', kind: 'parallel', entityIds: ['l1', 'l2'] },
+      { id: 'd-ll', kind: 'distance', entityIds: ['l1', 'l2'], value: 3.5 },
+    );
+    const llParRes = solveDrawing(llParDoc);
+    expect(llParRes.status).toBe('solved');
+    expect(llParRes.maxResidual).toBeLessThan(1e-7);
+    expect(llParRes.conflictedIds).toEqual([]);
+    expect(getPoint(llParRes.doc, 'a2').y).toBeCloseTo(-3.5, 6);
+    expect(getPoint(llParRes.doc, 'b2').y).toBeCloseTo(-3.5, 6);
+
+    // 2f: line-to-line distance detects conflict cleanly if ONE endpoint is pinned off-distance (aggregates max over both rows without duplicate IDs)
+    const llConfDoc = createEmptyDrawing();
+    llConfDoc.points.push(
+      { id: 'a1', x: 0, y: 0 },
+      { id: 'b1', x: 12, y: 0 },
+      { id: 'a2', x: 0, y: 3.5 },
+      { id: 'b2', x: 12, y: 8 },
+    );
+    llConfDoc.lines.push(
+      { id: 'l1', p1Id: 'a1', p2Id: 'b1' },
+      { id: 'l2', p1Id: 'a2', p2Id: 'b2' },
+    );
+    llConfDoc.constraints.push(
+      { id: 'f1', kind: 'fix', entityIds: ['a1'], x: 0, y: 0 },
+      { id: 'f2', kind: 'fix', entityIds: ['b1'], x: 12, y: 0 },
+      { id: 'f3', kind: 'fix', entityIds: ['a2'], x: 0, y: 3.5 },
+      { id: 'f4', kind: 'fix', entityIds: ['b2'], x: 12, y: 8 },
+      { id: 'd-ll', kind: 'distance', entityIds: ['l1', 'l2'], value: 3.5 },
+    );
+    const llConfRes = solveDrawing(llConfDoc);
+    expect(llConfRes.status).toBe('conflicted');
+    expect(llConfRes.conflictedIds.filter((id) => id === 'd-ll')).toHaveLength(1);
+    expect(llConfRes.constraintResiduals['d-ll']).toBeGreaterThan(1);
   });
 
   it('3. solves angle constraint (15°, 90°, 135°) accurately without flipping orientation', () => {
@@ -621,6 +699,79 @@ describe('2D parametric constraint solver — realistic CAD scenarios', () => {
 
     expect(heightVal).toBeCloseTo(expectedHeight, 5);
     expect(gussetVal).toBeCloseTo(expectedGussetLen, 5);
+  });
+
+  it('solves diagonal 2x4 brace between parallel beams (L=32", H=20", w=3.5" -> exact long-point length 37.57326" & miter angle 52.67266°)', () => {
+    const L = 32;
+    const H = 20;
+    const W = 3.5;
+
+    const rect = createParametricRectangle(createEmptyDrawing(), 0, 0, L, H);
+    const doc = rect.doc;
+    const [pBL, , pTR] = rect.pointIds;
+    const [bottomLine, , topLine, leftLine] = rect.lineIds;
+
+    // Rough initial brace corners on bottom/top beams + projection point past pT1
+    doc.points.push(
+      { id: 'pB1', x: 6, y: 0 },
+      { id: 'pT1', x: 26, y: H },
+      { id: 'pProj', x: 29.5, y: H + 2.5 },
+    );
+    doc.lines.push(
+      { id: 'brace-bot', p1Id: pBL, p2Id: 'pB1' },
+      { id: 'brace-right', p1Id: 'pB1', p2Id: pTR },
+      { id: 'brace-top', p1Id: pTR, p2Id: 'pT1' },
+      { id: 'brace-left', p1Id: 'pT1', p2Id: pBL },
+      // Construction square-cut line directed pProj -> pTR (same acute wedge with topLine pTL -> pTR)
+      { id: 'sq-cut', p1Id: 'pProj', p2Id: pTR, construction: true },
+    );
+
+    doc.constraints.push(
+      { id: 'fix-bl', kind: 'fix', entityIds: [pBL], x: 0, y: 0 },
+      { id: 'open-w', kind: 'length', entityIds: [bottomLine], value: L },
+      { id: 'open-h', kind: 'length', entityIds: [leftLine], value: H },
+      { id: 'pol-b1', kind: 'point-on-line', entityIds: ['pB1', bottomLine] },
+      { id: 'pol-t1', kind: 'point-on-line', entityIds: ['pT1', topLine] },
+      {
+        id: 'brace-width',
+        kind: 'distance',
+        entityIds: ['brace-left', 'brace-right'],
+        value: W,
+      },
+      { id: 'sq-perp', kind: 'perpendicular', entityIds: ['sq-cut', 'brace-left'] },
+      { id: 'sq-pol', kind: 'point-on-line', entityIds: ['pProj', 'brace-left'] },
+      {
+        id: 'meas-len',
+        kind: 'distance',
+        entityIds: [pBL, 'pProj'],
+        driven: true,
+      },
+      {
+        id: 'meas-miter',
+        kind: 'angle',
+        entityIds: ['sq-cut', topLine],
+        driven: true,
+      },
+    );
+
+    const res = solveDrawing(doc);
+    expect(res.status).toBe('solved');
+    expect(res.conflictedIds).toEqual([]);
+    expect(res.maxResidual).toBeLessThan(1e-7);
+
+    const expectedLen = Math.sqrt(L * L + H * H - W * W);
+    const expectedMiterDeg =
+      90 -
+      ((Math.atan2(H, L) + Math.asin(W / Math.hypot(L, H))) * 180) / Math.PI;
+
+    const measLen = res.doc.constraints.find((c) => c.id === 'meas-len')!.value!;
+    const measMiter = res.doc.constraints.find((c) => c.id === 'meas-miter')!
+      .value!;
+
+    expect(measLen).toBeCloseTo(expectedLen, 5);
+    expect(measLen).toBeCloseTo(37.57326, 4);
+    expect(measMiter).toBeCloseTo(expectedMiterDeg, 5);
+    expect(measMiter).toBeCloseTo(52.6728, 3);
   });
 
   it('never allows driven: true measurements to move geometry', () => {

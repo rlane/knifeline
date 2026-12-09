@@ -254,6 +254,48 @@ function compileDrivingConstraints(
             p2,
             signedTarget: side * distTarget,
           });
+          break;
+        }
+
+        if (ids[0] !== ids[1]) {
+          const l1 = getLineVars(ids[0]);
+          const l2 = getLineVars(ids[1]);
+          if (l1 && l2) {
+            const [p1, p2] = l1;
+            const [q1, q2] = l2;
+            const dx = x[p2] - x[p1];
+            const dy = x[p2 + 1] - x[p1 + 1];
+            const len = Math.hypot(dx, dy);
+            const mx = (x[q1] + x[q2]) * 0.5;
+            const my = (x[q1 + 1] + x[q2 + 1]) * 0.5;
+            const sMid =
+              len > EPS
+                ? (dx * (my - x[p1 + 1]) - dy * (mx - x[p1])) / len
+                : 0;
+            const side = sMid >= 0 ? 1 : -1;
+            const distTarget = Math.max(0, c.value ?? Math.abs(sMid));
+            const signedTarget = side * distTarget;
+            compiled.push(
+              {
+                id: c.id,
+                rows: 1,
+                kind: 'point-line-distance',
+                pt: q1,
+                p1,
+                p2,
+                signedTarget,
+              },
+              {
+                id: c.id,
+                rows: 1,
+                kind: 'point-line-distance',
+                pt: q2,
+                p1,
+                p2,
+                signedTarget,
+              },
+            );
+          }
         }
         break;
       }
@@ -1020,7 +1062,7 @@ function buildSolveResult(
   evaluateSystem(layout.x, layout.numVars, compiled, [], r, null);
 
   const constraintResiduals: Record<string, number> = {};
-  const conflictedIds: string[] = [];
+  const conflictedSet = new Set<string>();
   let maxResidual = 0;
 
   let row = 0;
@@ -1033,12 +1075,15 @@ function buildSolveResult(
     }
     row += c.rows;
     if (!Number.isFinite(res)) res = 0;
-    constraintResiduals[c.id] = res;
-    if (res > maxResidual) maxResidual = res;
-    if (res > CONFLICT_TOLERANCE) {
-      conflictedIds.push(c.id);
+    const prev = constraintResiduals[c.id] ?? 0;
+    const merged = Math.max(prev, res);
+    constraintResiduals[c.id] = merged;
+    if (merged > maxResidual) maxResidual = merged;
+    if (merged > CONFLICT_TOLERANCE) {
+      conflictedSet.add(c.id);
     }
   }
+  const conflictedIds = Array.from(conflictedSet);
 
   // Update live computed readout values for driven measurements; ensure 0 residual
   for (const c of solvedDoc.constraints) {

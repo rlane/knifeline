@@ -3263,4 +3263,348 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
 
     await tracker.assertClean(page);
   });
+
+  test('Journey 15: Diagonal 2x4 brace between parallel beams — line snap, line-to-line distance, decimal readout, miter & length', async ({
+    page,
+  }) => {
+    const tracker = await attachErrorTrackers(page);
+    await page.goto('/');
+
+    // 1. Switch to Drawing mode via global `W` shortcut
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('w');
+    await expect(page.getByTestId('drawing-workspace')).toBeVisible();
+    await expect(page.getByTestId('drawing-canvas')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineDrawingTest));
+
+    const toScreen = async (wx: number, wy: number) =>
+      page.evaluate(
+        ({ x, y }) => window.__knifelineDrawingTest!.worldToScreen(x, y),
+        { x: wx, y: wy },
+      );
+
+    const getPointScreen = async (ptId: string) =>
+      page.evaluate((id: string) => {
+        const helper = window.__knifelineDrawingTest!;
+        const pt = helper.getState().points.find((p) => p.id === id)!;
+        return helper.worldToScreen(pt.x, pt.y);
+      }, ptId);
+
+    const getLinePointScreen = async (lnId: string, t = 0.5) =>
+      page.evaluate(
+        ({ id, frac }) => {
+          const helper = window.__knifelineDrawingTest!;
+          const st = helper.getState();
+          const ln = st.lines.find((l) => l.id === id)!;
+          const p1 = st.points.find((p) => p.id === ln.p1Id)!;
+          const p2 = st.points.find((p) => p.id === ln.p2Id)!;
+          return helper.worldToScreen(
+            p1.x + frac * (p2.x - p1.x),
+            p1.y + frac * (p2.y - p1.y),
+          );
+        },
+        { id: lnId, frac: t },
+      );
+
+    // 2. Draw the opening rectangle (`Rect (R)`), Fix bottom-left P_bl, set horizontal = 32", vertical = 20"
+    await page.getByTestId('drawing-tool-rectangle').click();
+    const r1 = await toScreen(-12, -8);
+    const r2 = await toScreen(12, 8);
+    await page.mouse.click(r1.x, r1.y);
+    await page.mouse.click(r2.x, r2.y);
+
+    const rectState = await page.evaluate(() =>
+      window.__knifelineDrawingTest!.getState(),
+    );
+    expect(rectState.points).toHaveLength(4);
+    expect(rectState.lines).toHaveLength(4);
+    const [pBL, , pTR] = rectState.points;
+    const [bottomLine, , topLine, leftLine] = rectState.lines;
+
+    // Fix P_bl
+    await page.getByTestId('drawing-tool-fix').click();
+    const pBLScreen = await getPointScreen(pBL.id);
+    await page.mouse.click(pBLScreen.x, pBLScreen.y);
+
+    // Set horizontal length = 32" on bottom edge
+    await page.getByTestId('drawing-tool-length').click();
+    const botMid = await getLinePointScreen(bottomLine.id, 0.5);
+    await page.mouse.click(botMid.x, botMid.y);
+
+    let st = await page.evaluate(() => window.__knifelineDrawingTest!.getState());
+    const widthCn = st.constraints.find(
+      (c) => c.kind === 'length' && c.entityIds[0] === bottomLine.id,
+    )!;
+    expect(widthCn).toBeDefined();
+    await page.getByTestId(`drawing-constraint-value-${widthCn.id}`).click();
+    let valInput = page.getByTestId('drawing-constraint-value-input');
+    await valInput.fill('32"');
+    await valInput.press('Enter');
+    await expect(valInput).toHaveCount(0);
+
+    // Set vertical length = 20" on left edge
+    await page.getByTestId('drawing-tool-length').click();
+    const leftMid = await getLinePointScreen(leftLine.id, 0.5);
+    await page.mouse.click(leftMid.x, leftMid.y);
+
+    st = await page.evaluate(() => window.__knifelineDrawingTest!.getState());
+    const heightCn = st.constraints.find(
+      (c) => c.kind === 'length' && c.entityIds[0] === leftLine.id,
+    )!;
+    expect(heightCn).toBeDefined();
+    await page.getByTestId(`drawing-constraint-value-${heightCn.id}`).click();
+    valInput = page.getByTestId('drawing-constraint-value-input');
+    await valInput.fill('20"');
+    await valInput.press('Enter');
+    await expect(valInput).toHaveCount(0);
+
+    // Fit view so the entire 32" × 20" opening sits cleanly inside the canvas
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('0');
+
+    // 3. Draw the 4-sided diagonal 2x4 parallelogram using Line (S) with real pointer clicks:
+    //    P_bl (point snap) -> bottom edge (line snap -> auto point-on-line!) ->
+    //    P_tr (point snap) -> top edge (line snap -> auto point-on-line!) -> P_bl
+    await page.getByTestId('drawing-tool-line').click();
+
+    const pBLNow = await getPointScreen(pBL.id);
+    await page.mouse.click(pBLNow.x, pBLNow.y);
+
+    // Hover & click on bottom edge (~20% along bottom edge from P_bl)
+    const botSnapScreen = await getLinePointScreen(bottomLine.id, 0.2);
+    await page.mouse.move(botSnapScreen.x, botSnapScreen.y);
+    await expect(page.getByTestId('drawing-line-snap-indicator')).toBeVisible();
+    await page.mouse.click(botSnapScreen.x, botSnapScreen.y);
+
+    st = await page.evaluate(() => window.__knifelineDrawingTest!.getState());
+    const polAfterBot = st.constraints.filter((c) => c.kind === 'point-on-line');
+    expect(polAfterBot).toHaveLength(1);
+    expect(polAfterBot[0].entityIds).toContain(bottomLine.id);
+
+    // Click P_tr (point snap)
+    const pTRNow = await getPointScreen(pTR.id);
+    await page.mouse.click(pTRNow.x, pTRNow.y);
+
+    // Hover & click on top edge (~80% along top edge from P_tl toward P_tr)
+    const topSnapScreen = await getLinePointScreen(topLine.id, 0.8);
+    await page.mouse.move(topSnapScreen.x, topSnapScreen.y);
+    await expect(page.getByTestId('drawing-line-snap-indicator')).toBeVisible();
+    await page.mouse.click(topSnapScreen.x, topSnapScreen.y);
+
+    st = await page.evaluate(() => window.__knifelineDrawingTest!.getState());
+    const polAfterTop = st.constraints.filter((c) => c.kind === 'point-on-line');
+    expect(polAfterTop).toHaveLength(2);
+    expect(
+      polAfterTop.some((c) => c.entityIds.includes(topLine.id)),
+    ).toBe(true);
+
+    // Close back to P_bl and press Esc to end polyline chain
+    await page.mouse.click(pBLNow.x, pBLNow.y);
+    await page.keyboard.press('Escape');
+
+    st = await page.evaluate(() => window.__knifelineDrawingTest!.getState());
+    expect(st.lines).toHaveLength(8);
+    const rightLongEdge = st.lines[5]; // P_b1 -> P_tr
+    const leftLongEdge = st.lines[7]; // P_t1 -> P_bl
+
+    // 4. Apply line-to-line Distance between the two long edges and set it to `3 1/2"`
+    await page.getByTestId('drawing-tool-distance').click();
+    const leftLongMid = await getLinePointScreen(leftLongEdge.id, 0.5);
+    const rightLongMid = await getLinePointScreen(rightLongEdge.id, 0.5);
+    await page.mouse.click(leftLongMid.x, leftLongMid.y);
+    await page.mouse.click(rightLongMid.x, rightLongMid.y);
+
+    st = await page.evaluate(() => window.__knifelineDrawingTest!.getState());
+    const braceWidthCn = st.constraints.find(
+      (c) =>
+        c.kind === 'distance' &&
+        !c.driven &&
+        c.entityIds.includes(leftLongEdge.id) &&
+        c.entityIds.includes(rightLongEdge.id),
+    )!;
+    expect(braceWidthCn).toBeDefined();
+
+    await page.getByTestId(`drawing-constraint-value-${braceWidthCn.id}`).click();
+    valInput = page.getByTestId('drawing-constraint-value-input');
+    await valInput.fill('3 1/2"');
+    await valInput.press('Enter');
+    await expect(valInput).toHaveCount(0);
+
+    const braceCheck = await page.evaluate(
+      ({ l1Id, l2Id }) => {
+        const state = window.__knifelineDrawingTest!.getState();
+        const l1 = state.lines.find((l) => l.id === l1Id)!;
+        const l2 = state.lines.find((l) => l.id === l2Id)!;
+        const a1 = state.points.find((p) => p.id === l1.p1Id)!;
+        const b1 = state.points.find((p) => p.id === l1.p2Id)!;
+        const a2 = state.points.find((p) => p.id === l2.p1Id)!;
+        const b2 = state.points.find((p) => p.id === l2.p2Id)!;
+        const d1x = b1.x - a1.x;
+        const d1y = b1.y - a1.y;
+        const d2x = b2.x - a2.x;
+        const d2y = b2.y - a2.y;
+        const len1 = Math.hypot(d1x, d1y);
+        const len2 = Math.hypot(d2x, d2y);
+        const crossNorm = Math.abs(d1x * d2y - d1y * d2x) / (len1 * len2);
+        const mx = (a2.x + b2.x) * 0.5;
+        const my = (a2.y + b2.y) * 0.5;
+        const perpDist =
+          Math.abs(d1x * (my - a1.y) - d1y * (mx - a1.x)) / len1;
+        return {
+          status: state.status,
+          conflictedCount: state.conflictedIds.length,
+          crossNorm,
+          perpDist,
+        };
+      },
+      { l1Id: leftLongEdge.id, l2Id: rightLongEdge.id },
+    );
+    expect(braceCheck.status).toBe('solved');
+    expect(braceCheck.conflictedCount).toBe(0);
+    expect(braceCheck.crossNorm).toBeLessThan(1e-4);
+    expect(braceCheck.perpDist).toBeCloseTo(3.5, 4);
+
+    // 5. Clear selection & toggle Construction (K), draw perpendicular square-cut reference line from P_proj (past P_t1) to P_tr,
+    //    apply Perpendicular to leftLongEdge and Point on Line putting P_proj on leftLongEdge
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('Escape'); // clear rectangle selection so K toggles construction draw mode
+    await page.keyboard.press('k');
+    await expect(page.getByTestId('drawing-construction-toggle')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+
+    await page.getByTestId('drawing-tool-line').click();
+    const pTRWorld = await page.evaluate((id: string) => {
+      const pt = window.__knifelineDrawingTest!
+        .getState()
+        .points.find((p) => p.id === id)!;
+      return { x: pt.x, y: pt.y };
+    }, pTR.id);
+
+    // Place P_proj roughly perpendicular above-left of P_tr, then snap end to P_tr
+    // (directing P_proj -> P_tr aligns with topLine P_tl -> P_tr for the acute 52.67° miter wedge)
+    const pProjGuessScreen = await toScreen(pTRWorld.x - 2.1, pTRWorld.y + 2.8);
+    const pTRScreen2 = await getPointScreen(pTR.id);
+    await page.mouse.click(pProjGuessScreen.x, pProjGuessScreen.y);
+    await page.mouse.click(pTRScreen2.x, pTRScreen2.y);
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('k'); // turn construction draw mode back off
+
+    st = await page.evaluate(() => window.__knifelineDrawingTest!.getState());
+    const sqCutLine = st.lines[st.lines.length - 1];
+    expect(sqCutLine.construction).toBe(true);
+    const pProjId = sqCutLine.p1Id;
+
+    // Perpendicular: sqCutLine ⟂ leftLongEdge
+    await page.getByTestId('drawing-tool-perpendicular').click();
+    const sqMid = await getLinePointScreen(sqCutLine.id, 0.5);
+    const leftLongMid2 = await getLinePointScreen(leftLongEdge.id, 0.45);
+    await page.mouse.click(sqMid.x, sqMid.y);
+    await page.mouse.click(leftLongMid2.x, leftLongMid2.y);
+
+    // Point on Line: P_proj on leftLongEdge
+    await page.getByTestId('drawing-tool-point-on-line').click();
+    const pProjScreen = await getPointScreen(pProjId);
+    const leftLongMid3 = await getLinePointScreen(leftLongEdge.id, 0.45);
+    await page.mouse.click(pProjScreen.x, pProjScreen.y);
+    await page.mouse.click(leftLongMid3.x, leftLongMid3.y);
+
+    await expect(page.getByTestId('drawing-solver-status')).toContainText('Solved');
+
+    // 6. Add two driven Measurements (M):
+    //    6a. Long-point-to-long-point length: P_bl to P_proj
+    await page.getByTestId('drawing-tool-measure').click();
+    const pBLScreen3 = await getPointScreen(pBL.id);
+    const pProjScreen2 = await getPointScreen(pProjId);
+    await page.mouse.click(pBLScreen3.x, pBLScreen3.y);
+    await page.mouse.click(pProjScreen2.x, pProjScreen2.y);
+
+    st = await page.evaluate(() => window.__knifelineDrawingTest!.getState());
+    const expectedLen = Math.sqrt(32 * 32 + 20 * 20 - 3.5 * 3.5);
+    const lenMeas = st.constraints.find(
+      (c) =>
+        c.kind === 'distance' &&
+        c.driven &&
+        c.entityIds.includes(pBL.id) &&
+        c.entityIds.includes(pProjId),
+    )!;
+    expect(lenMeas).toBeDefined();
+    expect(Math.abs((lenMeas.value ?? 0) - expectedLen)).toBeLessThan(0.005);
+
+    const lenMeasValBtn = page.getByTestId(
+      `drawing-constraint-value-${lenMeas.id}`,
+    );
+    await expect(lenMeasValBtn).toContainText('37 9/16"');
+    await expect(lenMeasValBtn).toContainText('37.573"');
+
+    //    6b. Miter saw angle: construction square-cut line & top beam's inner edge (topLine)
+    await page.getByTestId('drawing-tool-measure').click();
+    const sqMid2 = await getLinePointScreen(sqCutLine.id, 0.5);
+    const topLeftSpan = await getLinePointScreen(topLine.id, 0.35);
+    await page.mouse.click(sqMid2.x, sqMid2.y);
+    await page.mouse.click(topLeftSpan.x, topLeftSpan.y);
+
+    st = await page.evaluate(() => window.__knifelineDrawingTest!.getState());
+    const expectedMiter =
+      90 -
+      ((Math.atan2(20, 32) + Math.asin(3.5 / Math.hypot(32, 20))) * 180) /
+        Math.PI;
+    const miterMeas = st.constraints.find(
+      (c) =>
+        c.kind === 'angle' &&
+        c.driven &&
+        c.entityIds.includes(sqCutLine.id) &&
+        c.entityIds.includes(topLine.id),
+    )!;
+    expect(miterMeas).toBeDefined();
+    expect(Math.abs((miterMeas.value ?? 0) - expectedMiter)).toBeLessThan(0.1);
+    expect(st.status).toBe('solved');
+    expect(st.conflictedIds).toEqual([]);
+
+    const miterValBtn = page.getByTestId(
+      `drawing-constraint-value-${miterMeas.id}`,
+    );
+    await expect(miterValBtn).toContainText('52.67°');
+    await expect(
+      page.getByTestId(`drawing-constraint-badge-${miterMeas.id}`),
+    ).toContainText('52.67°');
+
+    // 7. Fit view (`0`), clear selection & hover, scroll sidebar to show Measurements & decimal readout, and capture `diagonal-2x4-brace.png`
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+      const list = document.querySelector('[data-testid="drawing-constraints-list"]');
+      if (list) list.scrollTop = list.scrollHeight;
+    });
+    await page.mouse.move(10, 10);
+    await page.keyboard.press('0');
+    await page.keyboard.press('Escape');
+    await maybeCaptureScreenshot(page, 'diagonal-2x4-brace.png');
+
+    // Bonus verification: Measure (M) on 2 parallel lines (bottomLine & topLine) auto-creates a driven Distance (20") instead of Angle!
+    await page.getByTestId('drawing-tool-measure').click();
+    const botSpan = await getLinePointScreen(bottomLine.id, 0.65);
+    const topSpan = await getLinePointScreen(topLine.id, 0.35);
+    await page.mouse.click(botSpan.x, botSpan.y);
+    await page.mouse.click(topSpan.x, topSpan.y);
+
+    st = await page.evaluate(() => window.__knifelineDrawingTest!.getState());
+    const parallelDistMeas = st.constraints.find(
+      (c) =>
+        c.kind === 'distance' &&
+        c.driven &&
+        c.entityIds.includes(bottomLine.id) &&
+        c.entityIds.includes(topLine.id),
+    )!;
+    expect(parallelDistMeas).toBeDefined();
+    expect(parallelDistMeas.value).toBeCloseTo(20, 3);
+
+    await tracker.assertClean(page);
+  });
 });

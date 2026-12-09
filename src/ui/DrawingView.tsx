@@ -14,10 +14,18 @@ import {
   getConstraintAnchor,
   getConstraintReferencedEntityIds,
   isMeasurableConstraintKind,
+  projectPointOntoLine,
   resolvePointAndLine,
   type DrawingEntityMaps,
 } from '../drawing/geometry';
-import { formatInches, tryParseAngle, tryParseLength } from '../dsl/units';
+import {
+  formatDecimalInches,
+  formatInches,
+  formatLengthWithDecimal,
+  isExactFractionInch,
+  tryParseAngle,
+  tryParseLength,
+} from '../dsl/units';
 import { useProjectStore } from '../store/projectStore';
 import type {
   DrawingConstraint,
@@ -67,6 +75,7 @@ const DEFAULT_VIEW: ViewTransform = {
 const MIN_PX_PER_INCH = 1.5;
 const MAX_PX_PER_INCH = 400;
 const POINT_SNAP_RADIUS_PX = 12;
+const LINE_SNAP_RADIUS_PX = 9;
 const POINT_HIT_RADIUS_PX = 9;
 const LINE_HIT_RADIUS_PX = 8;
 const CIRCLE_HIT_RADIUS_PX = 8;
@@ -207,7 +216,7 @@ const CONSTRAINT_META_LIST: ReadonlyArray<ConstraintMeta> = [
     label: 'Distance',
     shortLabel: 'Distance',
     glyph: 'D',
-    hint: 'Click 2 points, or a point and a line',
+    hint: 'Click 2 points, a point and a line, or 2 lines',
   },
   {
     kind: 'angle',
@@ -365,17 +374,38 @@ function parseConstraintValueInput(
   return parsed.value;
 }
 
-function formatConstraintValue(
+function formatDrawingAngle(deg: number): string {
+  if (!Number.isFinite(deg)) return '0.0°';
+  const cleaned = Math.abs(deg) < 1e-6 ? 0 : deg;
+  if (Math.abs(cleaned - Math.round(cleaned * 10) / 10) < 0.005) {
+    return `${cleaned.toFixed(1)}°`;
+  }
+  return `${cleaned.toFixed(2)}°`;
+}
+
+function formatConstraintDisplay(
   kind: DrawingConstraintKind,
   val: number,
-): string {
+): {
+  primary: string;
+  decimalSecondary: string | null;
+  exactTooltip: string;
+} {
   if (kind === 'angle') {
-    return `${val.toFixed(1)}°`;
+    const primary = formatDrawingAngle(val);
+    return {
+      primary,
+      decimalSecondary: null,
+      exactTooltip: `${val.toFixed(3)}°`,
+    };
   }
-  const inches = formatInches(val, 32);
-  if (kind === 'radius') return `R ${inches}`;
-  if (kind === 'diameter') return `Ø ${inches}`;
-  return inches;
+  const { fraction, decimal, showDecimal } = formatLengthWithDecimal(val, 16, 3);
+  const prefix = kind === 'radius' ? 'R ' : kind === 'diameter' ? 'Ø ' : '';
+  return {
+    primary: `${prefix}${fraction}`,
+    decimalSecondary: showDecimal ? `(${decimal})` : null,
+    exactTooltip: `${prefix}${fraction} (${decimal})`,
+  };
 }
 
 function formatAxisTick(val: number): string {
@@ -470,6 +500,34 @@ function tryMatchConstraintSpec(
         return { kind: 'distance', entityIds: [points[0], lines[0]], driven: true };
       }
       if (lines.length === 2 && points.length === 0 && circles.length === 0) {
+        const l1 = maps.lines.get(lines[0]);
+        const l2 = maps.lines.get(lines[1]);
+        if (l1 && l2) {
+          const a1 = maps.points.get(l1.p1Id);
+          const b1 = maps.points.get(l1.p2Id);
+          const a2 = maps.points.get(l2.p1Id);
+          const b2 = maps.points.get(l2.p2Id);
+          if (a1 && b1 && a2 && b2) {
+            const d1x = b1.x - a1.x;
+            const d1y = b1.y - a1.y;
+            const d2x = b2.x - a2.x;
+            const d2y = b2.y - a2.y;
+            const len1 = Math.hypot(d1x, d1y);
+            const len2 = Math.hypot(d2x, d2y);
+            if (len1 > 1e-12 && len2 > 1e-12) {
+              const dot = (d1x * d2x + d1y * d2y) / (len1 * len2);
+              const cross = (d1x * d2y - d1y * d2x) / (len1 * len2);
+              const deg = (Math.atan2(Math.abs(cross), dot) * 180) / Math.PI;
+              if (deg < 0.1 || deg > 179.9) {
+                return {
+                  kind: 'distance',
+                  entityIds: [lines[0], lines[1]],
+                  driven: true,
+                };
+              }
+            }
+          }
+        }
         return { kind: 'angle', entityIds: [lines[0], lines[1]], driven: true };
       }
       return null;
@@ -490,6 +548,9 @@ function tryMatchConstraintSpec(
       }
       if (points.length === 1 && lines.length === 1) {
         return { kind: 'distance', entityIds: [points[0], lines[0]] };
+      }
+      if (lines.length === 2 && points.length === 0) {
+        return { kind: 'distance', entityIds: [lines[0], lines[1]] };
       }
       return null;
 
@@ -606,7 +667,6 @@ function getEligibleTypesForTool(
       if (firstType === 'circle') return new Set<EntityType>(['point']);
       return new Set<EntityType>(['point', 'circle']);
     case 'distance':
-      if (firstType === 'line') return new Set<EntityType>(['point']);
       return new Set<EntityType>(['point', 'line']);
     case 'length':
     case 'horizontal':
@@ -669,17 +729,20 @@ interface ActiveDragState {
 
 interface LineChainAnchor {
   pointId?: string;
+  onLineId?: string;
   x: number;
   y: number;
 }
 
 interface CircleDraft {
   centerPointId?: string;
+  centerOnLineId?: string;
   x: number;
   y: number;
 }
 
 interface RectDraft {
+  onLineId?: string;
   x: number;
   y: number;
 }
@@ -743,6 +806,11 @@ export function DrawingView() {
     null,
   );
   const [snappedPointId, setSnappedPointId] = useState<string | null>(null);
+  const [snappedLine, setSnappedLine] = useState<{
+    lineId: string;
+    x: number;
+    y: number;
+  } | null>(null);
   const [hoveredEntityId, setHoveredEntityId] = useState<string | null>(null);
   const [spaceHeld, setSpaceHeld] = useState(false);
 
@@ -966,6 +1034,7 @@ export function DrawingView() {
     setRectDraft(null);
     setPendingPicks([]);
     setSnappedPointId(null);
+    setSnappedLine(null);
   }, []);
 
   // Apply a matched constraint spec cleanly
@@ -1231,18 +1300,23 @@ export function DrawingView() {
     undoDrawing,
   ]);
 
-  // Snap world coordinates: prioritize existing points within 12px screen radius, then Grid Snap
+  // Snap world coordinates:
+  // (1) Existing point (12px) > (2) Existing line segment (9px, clamped to [0, 1]) > (3) Grid Snap
   const snapScreenPoint = useCallback(
     (
       sx: number,
       sy: number,
-      excludePointIds?: ReadonlySet<string>,
-    ): { x: number; y: number; pointId: string | null } => {
+      options?: {
+        excludePointIds?: ReadonlySet<string>;
+        allowLineSnap?: boolean;
+        chainOrigin?: { x: number; y: number } | null;
+      },
+    ): { x: number; y: number; pointId: string | null; lineId: string | null } => {
       let bestPoint: DrawingPoint | null = null;
       let bestDist = POINT_SNAP_RADIUS_PX;
 
       for (const p of drawing.points) {
-        if (excludePointIds?.has(p.id)) continue;
+        if (options?.excludePointIds?.has(p.id)) continue;
         const ps = worldToScreen(p.x, p.y);
         const d = Math.hypot(sx - ps.x, sy - ps.y);
         if (d <= bestDist) {
@@ -1252,7 +1326,71 @@ export function DrawingView() {
       }
 
       if (bestPoint) {
-        return { x: bestPoint.x, y: bestPoint.y, pointId: bestPoint.id };
+        return {
+          x: bestPoint.x,
+          y: bestPoint.y,
+          pointId: bestPoint.id,
+          lineId: null,
+        };
+      }
+
+      if (options?.allowLineSnap) {
+        let bestLineMatch: {
+          lineId: string;
+          x: number;
+          y: number;
+          distPx: number;
+        } | null = null;
+
+        for (const l of drawing.lines) {
+          const p1 = maps.points.get(l.p1Id);
+          const p2 = maps.points.get(l.p2Id);
+          if (!p1 || !p2) continue;
+          const s1 = worldToScreen(p1.x, p1.y);
+          const s2 = worldToScreen(p2.x, p2.y);
+          const dxS = s2.x - s1.x;
+          const dyS = s2.y - s1.y;
+          const lenSqS = dxS * dxS + dyS * dyS;
+          if (lenSqS < 1e-6) continue;
+          const t = Math.max(
+            0,
+            Math.min(1, ((sx - s1.x) * dxS + (sy - s1.y) * dyS) / lenSqS),
+          );
+          const projSx = s1.x + t * dxS;
+          const projSy = s1.y + t * dyS;
+          const distPx = Math.hypot(sx - projSx, sy - projSy);
+          if (
+            distPx <= LINE_SNAP_RADIUS_PX &&
+            (!bestLineMatch || distPx < bestLineMatch.distPx)
+          ) {
+            const projWx = p1.x + t * (p2.x - p1.x);
+            const projWy = p1.y + t * (p2.y - p1.y);
+            if (
+              options.chainOrigin &&
+              Math.hypot(
+                projWx - options.chainOrigin.x,
+                projWy - options.chainOrigin.y,
+              ) < 1e-3
+            ) {
+              continue;
+            }
+            bestLineMatch = {
+              lineId: l.id,
+              x: projWx,
+              y: projWy,
+              distPx,
+            };
+          }
+        }
+
+        if (bestLineMatch) {
+          return {
+            x: bestLineMatch.x,
+            y: bestLineMatch.y,
+            pointId: null,
+            lineId: bestLineMatch.lineId,
+          };
+        }
       }
 
       const raw = screenToWorld(sx, sy);
@@ -1262,11 +1400,19 @@ export function DrawingView() {
           x: Math.round(raw.x / step) * step,
           y: Math.round(raw.y / step) * step,
           pointId: null,
+          lineId: null,
         };
       }
-      return { x: raw.x, y: raw.y, pointId: null };
+      return { x: raw.x, y: raw.y, pointId: null, lineId: null };
     },
-    [drawing.gridSnap, drawing.points, screenToWorld, worldToScreen],
+    [
+      drawing.gridSnap,
+      drawing.lines,
+      drawing.points,
+      maps.points,
+      screenToWorld,
+      worldToScreen,
+    ],
   );
 
   // Hit-test geometry under screen coordinates (sx, sy)
@@ -1433,11 +1579,23 @@ export function DrawingView() {
         setCanvasBadgeEdit(null);
       }
 
-      const snap = snapScreenPoint(sx, sy);
+      const allowLineSnap =
+        drawingTool === 'point' ||
+        drawingTool === 'line' ||
+        drawingTool === 'circle' ||
+        drawingTool === 'rectangle';
+      const snap = snapScreenPoint(sx, sy, {
+        allowLineSnap,
+        chainOrigin: drawingTool === 'line' ? lineChain : null,
+      });
 
       // Draw tools
       if (drawingTool === 'point') {
-        const pt = addDrawingPoint(snap.x, snap.y);
+        const pt = addDrawingPoint(
+          snap.x,
+          snap.y,
+          snap.lineId ? { onLineId: snap.lineId } : undefined,
+        );
         setDrawingSelectedIds([pt.id]);
         return;
       }
@@ -1446,6 +1604,7 @@ export function DrawingView() {
         if (!lineChain) {
           setLineChain({
             pointId: snap.pointId ?? undefined,
+            onLineId: snap.pointId ? undefined : (snap.lineId ?? undefined),
             x: snap.x,
             y: snap.y,
           });
@@ -1460,7 +1619,10 @@ export function DrawingView() {
           }
           const p1Arg = lineChain.pointId ?? { x: lineChain.x, y: lineChain.y };
           const p2Arg = snap.pointId ?? { x: snap.x, y: snap.y };
-          const created = addDrawingLine(p1Arg, p2Arg, constructionDrawMode);
+          const created = addDrawingLine(p1Arg, p2Arg, constructionDrawMode, {
+            startOnLineId: lineChain.pointId ? undefined : lineChain.onLineId,
+            endOnLineId: snap.pointId ? undefined : (snap.lineId ?? undefined),
+          });
           if (created) {
             const nextP2 = useProjectStore
               .getState()
@@ -1479,6 +1641,9 @@ export function DrawingView() {
         if (!circleDraft) {
           setCircleDraft({
             centerPointId: snap.pointId ?? undefined,
+            centerOnLineId: snap.pointId
+              ? undefined
+              : (snap.lineId ?? undefined),
             x: snap.x,
             y: snap.y,
           });
@@ -1495,6 +1660,9 @@ export function DrawingView() {
               },
               radius,
               constructionDrawMode,
+              circleDraft.centerPointId
+                ? undefined
+                : { centerOnLineId: circleDraft.centerOnLineId },
             );
             if (created) {
               setDrawingSelectedIds([created.id]);
@@ -1507,7 +1675,11 @@ export function DrawingView() {
 
       if (drawingTool === 'rectangle') {
         if (!rectDraft) {
-          setRectDraft({ x: snap.x, y: snap.y });
+          setRectDraft({
+            onLineId: snap.lineId ?? undefined,
+            x: snap.x,
+            y: snap.y,
+          });
         } else {
           const w = Math.abs(snap.x - rectDraft.x);
           const h = Math.abs(snap.y - rectDraft.y);
@@ -1518,6 +1690,10 @@ export function DrawingView() {
               snap.x,
               snap.y,
               constructionDrawMode,
+              {
+                startOnLineId: rectDraft.onLineId,
+                endOnLineId: snap.lineId ?? undefined,
+              },
             );
             setDrawingSelectedIds(res.lineIds);
           }
@@ -1792,14 +1968,24 @@ export function DrawingView() {
         drawingTool === 'text';
 
       if (isDrawingCreation) {
-        const snap = snapScreenPoint(sx, sy);
+        const allowLineSnap = drawingTool !== 'text';
+        const snap = snapScreenPoint(sx, sy, {
+          allowLineSnap,
+          chainOrigin: drawingTool === 'line' ? lineChain : null,
+        });
         setCursorWorld({ x: snap.x, y: snap.y });
         setSnappedPointId(drawingTool === 'text' ? null : snap.pointId);
+        setSnappedLine(
+          allowLineSnap && snap.lineId
+            ? { lineId: snap.lineId, x: snap.x, y: snap.y }
+            : null,
+        );
         setHoveredEntityId(null);
       } else {
         const raw = screenToWorld(sx, sy);
         setCursorWorld(raw);
         setSnappedPointId(null);
+        setSnappedLine(null);
         const eligible = getEligibleTypesForTool(drawingTool, pendingPicks, maps);
         const hit = hitTestEntity(sx, sy, eligible);
         setHoveredEntityId(hit ? hit.id : null);
@@ -1811,6 +1997,7 @@ export function DrawingView() {
       drawing.gridSnap.step,
       drawingTool,
       hitTestEntity,
+      lineChain,
       maps,
       pendingPicks,
       pushDrawingSnapshot,
@@ -1908,8 +2095,10 @@ export function DrawingView() {
       setSidebarEditId(c.id);
       setSidebarEditDraft(
         c.kind === 'angle'
-          ? `${liveVal.toFixed(1)}°`
-          : formatInches(liveVal, 32),
+          ? formatDrawingAngle(liveVal)
+          : isExactFractionInch(liveVal, 16)
+            ? formatInches(liveVal, 16)
+            : formatDecimalInches(liveVal, 3),
       );
       setSidebarEditError(false);
     },
@@ -1952,8 +2141,10 @@ export function DrawingView() {
         screenY,
         draft:
           c.kind === 'angle'
-            ? `${liveVal.toFixed(1)}°`
-            : formatInches(liveVal, 32),
+            ? formatDrawingAngle(liveVal)
+            : isExactFractionInch(liveVal, 16)
+              ? formatInches(liveVal, 16)
+              : formatDecimalInches(liveVal, 3),
         error: false,
       });
     },
@@ -2084,10 +2275,14 @@ export function DrawingView() {
         const liveVal = evaluateConstraintValue(drawing, c);
         const meta = CONSTRAINT_META_MAP.get(c.kind);
         const measurable = isMeasurableConstraintKind(c.kind);
-        const displayLabel =
+        const formatted =
           measurable && liveVal !== null
-            ? formatConstraintValue(c.kind, liveVal)
-            : meta?.glyph ?? c.kind;
+            ? formatConstraintDisplay(c.kind, liveVal)
+            : null;
+        const displayLabel = formatted ? formatted.primary : meta?.glyph ?? c.kind;
+        const tooltip = formatted
+          ? `${meta?.label ?? c.kind}: ${formatted.exactTooltip} — Click to edit`
+          : meta?.label ?? c.kind;
 
         // 1. Length / 2-Point Distance dimension line
         if (
@@ -2147,6 +2342,7 @@ export function DrawingView() {
               badgeBg,
               textColor,
               displayLabel,
+              tooltip,
               isHovered,
               isDriven,
               isConflicted,
@@ -2163,26 +2359,21 @@ export function DrawingView() {
           }
         }
 
-        // 2. Point-to-Line Distance leader
+        // 2. Point-to-Line & Line-to-Line Distance leader
         if (c.kind === 'distance') {
           const ptLine = resolvePointAndLine(maps, c.entityIds);
           if (ptLine) {
-            const dx = ptLine.p2.x - ptLine.p1.x;
-            const dy = ptLine.p2.y - ptLine.p1.y;
-            const lenSq = dx * dx + dy * dy;
-            const t =
-              lenSq > 1e-12
-                ? ((ptLine.point.x - ptLine.p1.x) * dx +
-                    (ptLine.point.y - ptLine.p1.y) * dy) /
-                  lenSq
-                : 0;
-            const projW = { x: ptLine.p1.x + t * dx, y: ptLine.p1.y + t * dy };
+            const projW = projectPointOntoLine(
+              ptLine.point,
+              ptLine.p1,
+              ptLine.p2,
+            );
             const s1 = worldToScreen(ptLine.point.x, ptLine.point.y);
             const s2 = worldToScreen(projW.x, projW.y);
             const segLen = Math.hypot(s2.x - s1.x, s2.y - s1.y);
             const badgePos = staggerBadge(
-              (s1.x + s2.x) * 0.5,
-              (s1.y + s2.y) * 0.5,
+              (s1.x + s2.x) * 0.5 + (c.labelOffset?.dx ?? 0),
+              (s1.y + s2.y) * 0.5 + (c.labelOffset?.dy ?? 0),
             );
             return {
               c,
@@ -2192,6 +2383,7 @@ export function DrawingView() {
               badgeBg,
               textColor,
               displayLabel,
+              tooltip,
               isHovered,
               isDriven,
               isConflicted,
@@ -2201,6 +2393,86 @@ export function DrawingView() {
               s2,
               showArrows: segLen >= 24,
             };
+          }
+
+          if (c.entityIds.length >= 2) {
+            const l1 = maps.lines.get(c.entityIds[0]);
+            const l2 = maps.lines.get(c.entityIds[1]);
+            if (l1 && l2) {
+              const a1 = maps.points.get(l1.p1Id);
+              const b1 = maps.points.get(l1.p2Id);
+              const a2 = maps.points.get(l2.p1Id);
+              const b2 = maps.points.get(l2.p2Id);
+              if (a1 && b1 && a2 && b2) {
+                const mid2 = {
+                  x: (a2.x + b2.x) * 0.5,
+                  y: (a2.y + b2.y) * 0.5,
+                };
+                const dx = b1.x - a1.x;
+                const dy = b1.y - a1.y;
+                const lenSq = dx * dx + dy * dy;
+                const t =
+                  lenSq > 1e-12
+                    ? ((mid2.x - a1.x) * dx + (mid2.y - a1.y) * dy) / lenSq
+                    : 0;
+                const projW = { x: a1.x + t * dx, y: a1.y + t * dy };
+                const s1 = worldToScreen(mid2.x, mid2.y);
+                const s2 = worldToScreen(projW.x, projW.y);
+                const segLen = Math.hypot(s2.x - s1.x, s2.y - s1.y);
+
+                // Subtle witness ticks along l1 direction at both span ends
+                const sA1 = worldToScreen(a1.x, a1.y);
+                const sB1 = worldToScreen(b1.x, b1.y);
+                const l1LenS = Math.hypot(sB1.x - sA1.x, sB1.y - sA1.y);
+                const ux = l1LenS > 1e-6 ? (sB1.x - sA1.x) / l1LenS : 1;
+                const uy = l1LenS > 1e-6 ? (sB1.y - sA1.y) / l1LenS : 0;
+                const tickHalf = 6;
+                const tick1 = {
+                  x1: s1.x - ux * tickHalf,
+                  y1: s1.y - uy * tickHalf,
+                  x2: s1.x + ux * tickHalf,
+                  y2: s1.y + uy * tickHalf,
+                };
+                const tick2 = {
+                  x1: s2.x - ux * tickHalf,
+                  y1: s2.y - uy * tickHalf,
+                  x2: s2.x + ux * tickHalf,
+                  y2: s2.y + uy * tickHalf,
+                };
+                const extLine =
+                  t < 0
+                    ? { x1: sA1.x, y1: sA1.y, x2: s2.x, y2: s2.y }
+                    : t > 1
+                      ? { x1: sB1.x, y1: sB1.y, x2: s2.x, y2: s2.y }
+                      : null;
+
+                const badgePos = staggerBadge(
+                  (s1.x + s2.x) * 0.5 + (c.labelOffset?.dx ?? 0),
+                  (s1.y + s2.y) * 0.5 + (c.labelOffset?.dy ?? 0),
+                );
+                return {
+                  c,
+                  visualKind: 'line-line-dim' as const,
+                  color,
+                  markerKey,
+                  badgeBg,
+                  textColor,
+                  displayLabel,
+                  tooltip,
+                  isHovered,
+                  isDriven,
+                  isConflicted,
+                  measurable,
+                  badgePos,
+                  s1,
+                  s2,
+                  tick1,
+                  tick2,
+                  extLine,
+                  showArrows: segLen >= 20,
+                };
+              }
+            }
           }
         }
 
@@ -2251,6 +2523,7 @@ export function DrawingView() {
                 badgeBg,
                 textColor,
                 displayLabel,
+                tooltip,
                 isHovered,
                 isDriven,
                 isConflicted,
@@ -2297,6 +2570,7 @@ export function DrawingView() {
               badgeBg,
               textColor,
               displayLabel,
+              tooltip,
               isHovered,
               isDriven,
               isConflicted,
@@ -2333,6 +2607,7 @@ export function DrawingView() {
           badgeBg,
           textColor,
           displayLabel,
+          tooltip,
           isHovered,
           isDriven,
           isConflicted,
@@ -2353,17 +2628,17 @@ export function DrawingView() {
   // Active tool contextual hint text
   const activeToolHint = useMemo(() => {
     if (drawingTool === 'point') {
-      return 'Point (P): Click canvas to place a point · Esc for Select';
+      return 'Point (P): Click canvas to place a point (auto-snaps to lines & grid) · Esc for Select';
     }
     if (drawingTool === 'line') {
       return lineChain
-        ? 'Line (S): Click next point to chain · Double-click or Esc to finish chain'
-        : 'Line (S): Click start point (auto-snaps to existing points)';
+        ? 'Line (S): Click next point (snaps to points & lines) · Double-click or Esc to finish chain'
+        : 'Line (S): Click start point (auto-snaps to existing points & lines)';
     }
     if (drawingTool === 'circle') {
       return circleDraft
         ? 'Circle (C): Click perimeter point to set radius · Esc to cancel'
-        : 'Circle (C): Click center point';
+        : 'Circle (C): Click center point (snaps to points & lines)';
     }
     if (drawingTool === 'rectangle') {
       return rectDraft
@@ -2377,7 +2652,7 @@ export function DrawingView() {
       if (pendingPicks.length === 1) {
         const t = getEntityType(maps, pendingPicks[0]);
         if (t === 'line') {
-          return 'Measure (M): Click same line (or Enter) for Length, 2nd line for Angle, or a point for Distance';
+          return 'Measure (M): Click same line (or Enter) for Length, 2nd line for Angle/Distance, or a point for Distance';
         }
         if (t === 'point') {
           return 'Measure (M): Click 2nd point or a line for Distance';
@@ -2591,6 +2866,10 @@ export function DrawingView() {
                 const isDriven = Boolean(c.driven);
                 const measurable = isMeasurableConstraintKind(c.kind);
                 const liveVal = evaluateConstraintValue(drawing, c);
+                const formatted =
+                  measurable && liveVal !== null
+                    ? formatConstraintDisplay(c.kind, liveVal)
+                    : null;
                 const meta = CONSTRAINT_META_MAP.get(c.kind);
                 const isEditing = sidebarEditId === c.id;
 
@@ -2708,7 +2987,11 @@ export function DrawingView() {
                               type="button"
                               data-testid={`drawing-constraint-value-${c.id}`}
                               onClick={() => startSidebarValueEdit(c)}
-                              title="Click to edit dimension value"
+                              title={
+                                formatted
+                                  ? `${formatted.exactTooltip} — Click to edit`
+                                  : 'Click to edit dimension value'
+                              }
                               className={`cursor-pointer rounded px-1.5 py-0.5 font-mono text-[11.5px] font-semibold transition-colors ${
                                 isConflicted
                                   ? 'bg-[#EF4444]/15 text-red-200 hover:bg-[#EF4444]/25'
@@ -2717,9 +3000,18 @@ export function DrawingView() {
                                     : 'bg-[#E08E45]/10 text-[#F2C97D] hover:bg-[#E08E45]/25'
                               }`}
                             >
-                              {liveVal !== null
-                                ? formatConstraintValue(c.kind, liveVal)
-                                : '—'}
+                              {formatted ? (
+                                <span className="inline-flex items-baseline gap-1">
+                                  <span>{formatted.primary}</span>
+                                  {formatted.decimalSecondary && (
+                                    <span className="text-[10px] font-normal opacity-75">
+                                      {formatted.decimalSecondary}
+                                    </span>
+                                  )}
+                                </span>
+                              ) : (
+                                '—'
+                              )}
                             </button>
                           )}
                         </div>
@@ -2847,6 +3139,7 @@ export function DrawingView() {
             setCursorWorld(null);
             setHoveredEntityId(null);
             setSnappedPointId(null);
+            setSnappedLine(null);
           }}
           onDoubleClick={handleDoubleClick}
           onContextMenu={(e) => e.preventDefault()}
@@ -3036,23 +3329,26 @@ export function DrawingView() {
               const isSelected = selectedSet.has(line.id);
               const isPending = pendingPickSet.has(line.id);
               const isHoveredEntity = hoveredEntityId === line.id;
+              const isLineSnapped = snappedLine?.lineId === line.id;
               const isConstraintHighlighted = highlightedEntityIds.has(line.id);
 
               const stroke = isConstraintHighlighted
                 ? highlightColor
                 : isPending
                   ? '#38BDF8'
-                  : isSelected
-                    ? '#E08E45'
-                    : isHoveredEntity
-                      ? '#F2C97D'
-                      : line.construction
-                        ? '#6B7A90'
-                        : '#E6E8EC';
+                  : isLineSnapped
+                    ? '#7DD3FC'
+                    : isSelected
+                      ? '#E08E45'
+                      : isHoveredEntity
+                        ? '#F2C97D'
+                        : line.construction
+                          ? '#6B7A90'
+                          : '#E6E8EC';
 
               const strokeWidth = isConstraintHighlighted
                 ? 3.2
-                : isSelected || isPending
+                : isSelected || isPending || isLineSnapped
                   ? 2.8
                   : line.construction
                     ? 1.5
@@ -3073,6 +3369,18 @@ export function DrawingView() {
                       stroke={highlightColor}
                       strokeWidth={9}
                       strokeOpacity={0.28}
+                      strokeLinecap="round"
+                    />
+                  )}
+                  {isLineSnapped && !isConstraintHighlighted && (
+                    <line
+                      x1={s1.x}
+                      y1={s1.y}
+                      x2={s2.x}
+                      y2={s2.y}
+                      stroke="#38BDF8"
+                      strokeWidth={7}
+                      strokeOpacity={0.22}
                       strokeLinecap="round"
                     />
                   )}
@@ -3214,6 +3522,28 @@ export function DrawingView() {
               );
             })}
           </g>
+
+          {/* On-Line Snap Indicator (diamond target glyph at projected point) */}
+          {snappedLine && (() => {
+            const sp = worldToScreen(snappedLine.x, snappedLine.y);
+            const r = 6.5;
+            return (
+              <g
+                pointerEvents="none"
+                data-testid="drawing-line-snap-indicator"
+                transform={`translate(${sp.x}, ${sp.y})`}
+              >
+                <polygon
+                  points={`0,${-r} ${r},0 0,${r} ${-r},0`}
+                  fill="#0F2533"
+                  fillOpacity={0.9}
+                  stroke="#38BDF8"
+                  strokeWidth={1.8}
+                />
+                <circle cx={0} cy={0} r={2} fill="#7DD3FC" />
+              </g>
+            );
+          })()}
 
           {/* Text Annotations */}
           <g pointerEvents="none">
@@ -3508,6 +3838,60 @@ export function DrawingView() {
                       />
                     )}
 
+                    {vis.visualKind === 'line-line-dim' && (
+                      <>
+                        {vis.extLine && (
+                          <line
+                            x1={vis.extLine.x1}
+                            y1={vis.extLine.y1}
+                            x2={vis.extLine.x2}
+                            y2={vis.extLine.y2}
+                            stroke={color}
+                            strokeWidth={1}
+                            strokeOpacity={isHovered ? 0.9 : 0.45}
+                            strokeDasharray="3 3"
+                          />
+                        )}
+                        <line
+                          x1={vis.tick1.x1}
+                          y1={vis.tick1.y1}
+                          x2={vis.tick1.x2}
+                          y2={vis.tick1.y2}
+                          stroke={color}
+                          strokeWidth={1}
+                          strokeOpacity={isHovered ? 0.95 : 0.55}
+                        />
+                        <line
+                          x1={vis.tick2.x1}
+                          y1={vis.tick2.y1}
+                          x2={vis.tick2.x2}
+                          y2={vis.tick2.y2}
+                          stroke={color}
+                          strokeWidth={1}
+                          strokeOpacity={isHovered ? 0.95 : 0.55}
+                        />
+                        <line
+                          x1={vis.s1.x}
+                          y1={vis.s1.y}
+                          x2={vis.s2.x}
+                          y2={vis.s2.y}
+                          stroke={color}
+                          strokeWidth={strokeW}
+                          strokeDasharray={isDriven ? '4 3' : undefined}
+                          markerStart={
+                            vis.showArrows
+                              ? `url(#dim-arrow-${markerKey}-start)`
+                              : undefined
+                          }
+                          markerEnd={
+                            vis.showArrows
+                              ? `url(#dim-arrow-${markerKey}-end)`
+                              : undefined
+                          }
+                        />
+                      </>
+                    )}
+
                     {vis.visualKind === 'angle-arc' && (
                       <>
                         <line
@@ -3575,6 +3959,7 @@ export function DrawingView() {
                     }}
                     className="cursor-pointer"
                   >
+                    <title>{vis.tooltip}</title>
                     {isHovered && (
                       <rect
                         x={-pillW / 2 - 3}
@@ -3721,6 +4106,17 @@ export function DrawingView() {
                 ? `X ${formatInches(cursorWorld.x, 16)} · Y ${formatInches(cursorWorld.y, 16)}`
                 : 'X 0" · Y 0"'}
             </span>
+            {snappedLine && (
+              <>
+                <span className="h-3 w-px bg-[#2E3440]" />
+                <span
+                  data-testid="drawing-snap-badge"
+                  className="text-[#7DD3FC]"
+                >
+                  On Line
+                </span>
+              </>
+            )}
           </div>
 
           {activeToolHint && (

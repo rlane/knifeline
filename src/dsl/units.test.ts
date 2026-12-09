@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   formatAngle,
+  formatDecimalInches,
   formatFeetInches,
   formatInches,
+  formatLengthWithDecimal,
+  isExactFractionInch,
   parseAngle,
   parseLength,
   tryParseAngle,
@@ -123,6 +126,31 @@ describe('units formatting & round-trip', () => {
     expect(formatAngle(15)).toBe('15°');
     expect(formatAngle(-15.5)).toBe('-15.5°');
     expect(formatAngle(0)).toBe('0°');
+  });
+
+  it('formats exact decimal inches alongside 1/16" fractions only when non-exact', () => {
+    expect(formatDecimalInches(37.57326)).toBe('37.573"');
+    expect(formatDecimalInches(3.5)).toBe('3.500"');
+    expect(formatDecimalInches(-1e-12)).toBe('0.000"');
+
+    expect(isExactFractionInch(3.5)).toBe(true);
+    expect(isExactFractionInch(32)).toBe(true);
+    expect(isExactFractionInch(1 / 16)).toBe(true);
+    expect(isExactFractionInch(37.57326)).toBe(false);
+
+    expect(formatLengthWithDecimal(3.5)).toEqual({
+      fraction: '3 1/2"',
+      decimal: '3.500"',
+      showDecimal: false,
+      combined: '3 1/2"',
+    });
+
+    expect(formatLengthWithDecimal(37.57326)).toEqual({
+      fraction: '37 9/16"',
+      decimal: '37.573"',
+      showDecimal: true,
+      combined: '37 9/16" (37.573")',
+    });
   });
 });
 

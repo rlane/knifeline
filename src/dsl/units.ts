@@ -276,6 +276,55 @@ export function formatFeetInches(inches: number, denominator: number = 16): stri
 }
 
 /**
+ * Format an inch value to fixed decimal places (default 3, e.g. `37.573"`).
+ */
+export function formatDecimalInches(value: number, decimals: number = 3): string {
+  if (!Number.isFinite(value)) {
+    return `${(0).toFixed(decimals)}"`;
+  }
+  const cleaned = Math.abs(value) < 1e-9 ? 0 : value;
+  return `${cleaned.toFixed(decimals)}"`;
+}
+
+/**
+ * Returns true when `value` lies within `tolerance` of an exact `1/denominator"` multiple.
+ */
+export function isExactFractionInch(
+  value: number,
+  denominator: number = 16,
+  tolerance: number = 5e-4,
+): boolean {
+  if (!Number.isFinite(value)) return true;
+  const denom = Math.max(1, Math.round(denominator));
+  return Math.abs(value - Math.round(value * denom) / denom) <= tolerance;
+}
+
+/**
+ * Formats an inch length as a primary `1/16"` fraction alongside exact 3-decimal inches,
+ * flagging `showDecimal: true` whenever the value is not an exact `1/16"` multiple.
+ */
+export function formatLengthWithDecimal(
+  inches: number,
+  denominator: number = 16,
+  decimals: number = 3,
+): {
+  fraction: string;
+  decimal: string;
+  showDecimal: boolean;
+  combined: string;
+} {
+  const fraction = formatInches(inches, denominator);
+  const decimal = formatDecimalInches(inches, decimals);
+  const showDecimal = !isExactFractionInch(inches, denominator, 5e-4);
+  return {
+    fraction,
+    decimal,
+    showDecimal,
+    combined: showDecimal ? `${fraction} (${decimal})` : fraction,
+  };
+}
+
+/**
  * Format an angle in degrees cleanly (e.g. `15°`, `-15.5°`, `0°`).
  */
 export function formatAngle(deg: number): string {

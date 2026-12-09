@@ -28,12 +28,12 @@ const SHORTCUT_SECTIONS: ReadonlyArray<ShortcutSection> = [
       {
         keys: ['P'],
         label: 'Point',
-        detail: 'Click to place a standalone point (auto-snaps to grid)',
+        detail: 'Click to place a standalone point (auto-snaps to lines with On Line constraint, or grid)',
       },
       {
         keys: ['S'],
         label: 'Line (Polyline)',
-        detail: 'Click points to chain segments · Auto-snaps to existing points · Esc or double-click ends chain',
+        detail: 'Click points to chain segments · Auto-snaps to existing points & lines · Esc or double-click ends chain',
       },
       {
         keys: ['C'],
@@ -63,7 +63,7 @@ const SHORTCUT_SECTIONS: ReadonlyArray<ShortcutSection> = [
       {
         keys: ['M'],
         label: 'Measure Mode / Tool',
-        detail: 'Auto-detects Line (Length), 2 Points or Point+Line (Distance), 2 Lines (Angle), Circle (Radius) as cyan non-driving readouts',
+        detail: 'Auto-detects Line (Length), 2 Points / Point+Line / 2 Parallel Lines (Distance), 2 Non-Parallel Lines (Angle), Circle (Radius) as cyan readouts',
       },
       {
         keys: ['Click'],

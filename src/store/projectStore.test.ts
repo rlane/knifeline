@@ -1600,4 +1600,115 @@ describe('projectStore 2D parametric drawing mode', () => {
     expect(useProjectStore.getState().drawing.lines).toEqual([]);
     expect(useProjectStore.getState().drawingSolve.status).toBe('solved');
   });
+
+  it('atomically attaches point-on-line constraints on snapped point/line/circle/rectangle creation in a single undo snapshot', () => {
+    const store = useProjectStore.getState();
+    const baseLine = store.addDrawingLine({ x: 0, y: 0 }, { x: 20, y: 0 })!;
+    expect(baseLine).not.toBeNull();
+    useProjectStore.getState().addDrawingConstraint({
+      kind: 'fix',
+      entityIds: [baseLine.p1Id],
+      x: 0,
+      y: 0,
+    });
+    useProjectStore.getState().addDrawingConstraint({
+      kind: 'fix',
+      entityIds: [baseLine.p2Id],
+      x: 20,
+      y: 0,
+    });
+
+    // 1. Snapped point on line
+    const past0 = useProjectStore.getState().drawingPast.length;
+    const constraintsBefore0 = useProjectStore.getState().drawing.constraints.length;
+    const snappedPt = useProjectStore
+      .getState()
+      .addDrawingPoint(5, 0.5, { onLineId: baseLine.id });
+    expect(useProjectStore.getState().drawingPast.length).toBe(past0 + 1);
+    expect(
+      useProjectStore
+        .getState()
+        .drawing.constraints.some(
+          (c) =>
+            c.kind === 'point-on-line' &&
+            c.entityIds.includes(snappedPt.id) &&
+            c.entityIds.includes(baseLine.id),
+        ),
+    ).toBe(true);
+    // Solver projects point directly onto fixed base line (y -> 0)
+    expect(
+      useProjectStore
+        .getState()
+        .drawing.points.find((p) => p.id === snappedPt.id)!.y,
+    ).toBeCloseTo(0, 5);
+
+    // Single undo removes both the point and its point-on-line constraint
+    useProjectStore.getState().undoDrawing();
+    expect(useProjectStore.getState().drawing.constraints).toHaveLength(
+      constraintsBefore0,
+    );
+    expect(
+      useProjectStore
+        .getState()
+        .drawing.points.some((p) => p.id === snappedPt.id),
+    ).toBe(false);
+
+    // 2. Snapped line endpoint on line
+    const past1 = useProjectStore.getState().drawingPast.length;
+    const lineSnap = useProjectStore
+      .getState()
+      .addDrawingLine({ x: 2, y: 10 }, { x: 8, y: 0 }, false, {
+        endOnLineId: baseLine.id,
+      })!;
+    expect(useProjectStore.getState().drawingPast.length).toBe(past1 + 1);
+    expect(
+      useProjectStore
+        .getState()
+        .drawing.constraints.some(
+          (c) =>
+            c.kind === 'point-on-line' &&
+            c.entityIds.includes(lineSnap.p2Id) &&
+            c.entityIds.includes(baseLine.id),
+        ),
+    ).toBe(true);
+
+    // 3. Snapped circle center on line
+    const past2 = useProjectStore.getState().drawingPast.length;
+    const circleSnap = useProjectStore
+      .getState()
+      .addDrawingCircle({ x: 12, y: 0 }, 3, false, {
+        centerOnLineId: baseLine.id,
+      })!;
+    expect(useProjectStore.getState().drawingPast.length).toBe(past2 + 1);
+    expect(
+      useProjectStore
+        .getState()
+        .drawing.constraints.some(
+          (c) =>
+            c.kind === 'point-on-line' &&
+            c.entityIds.includes(circleSnap.centerId) &&
+            c.entityIds.includes(baseLine.id),
+        ),
+    ).toBe(true);
+
+    // 4. Snapped rectangle corner on line
+    const past3 = useProjectStore.getState().drawingPast.length;
+    const rectSnap = useProjectStore
+      .getState()
+      .addDrawingRectangle(14, 0, 18, 4, false, {
+        startOnLineId: baseLine.id,
+      });
+    expect(useProjectStore.getState().drawingPast.length).toBe(past3 + 1);
+    expect(
+      useProjectStore
+        .getState()
+        .drawing.constraints.some(
+          (c) =>
+            c.kind === 'point-on-line' &&
+            c.entityIds.includes(rectSnap.pointIds[0]) &&
+            c.entityIds.includes(baseLine.id),
+        ),
+    ).toBe(true);
+    expect(useProjectStore.getState().drawingSolve.status).toBe('solved');
+  });
 });

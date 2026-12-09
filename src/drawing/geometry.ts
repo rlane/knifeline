@@ -178,10 +178,10 @@ function pointToLineDistance(
   return Math.abs(dx * (p.y - a.y) - dy * (p.x - a.x)) / len;
 }
 
-function projectPointOntoLine(
-  p: DrawingPoint,
-  a: DrawingPoint,
-  b: DrawingPoint,
+export function projectPointOntoLine(
+  p: { x: number; y: number },
+  a: { x: number; y: number },
+  b: { x: number; y: number },
 ): { x: number; y: number } {
   const dx = b.x - a.x;
   const dy = b.y - a.y;
@@ -406,6 +406,20 @@ export function getConstraintAnchor(
         return {
           x: (ptLine.point.x + proj.x) * 0.5,
           y: (ptLine.point.y + proj.y) * 0.5,
+        };
+      }
+
+      const l1 = getLinePoints(maps, ids[0]);
+      const l2 = getLinePoints(maps, ids[1]);
+      if (l1 && l2) {
+        const mid2 = {
+          x: (l2[0].x + l2[1].x) * 0.5,
+          y: (l2[0].y + l2[1].y) * 0.5,
+        };
+        const proj = projectPointOntoLine(mid2, l1[0], l1[1]);
+        return {
+          x: (mid2.x + proj.x) * 0.5,
+          y: (mid2.y + proj.y) * 0.5,
         };
       }
 

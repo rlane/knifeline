@@ -214,16 +214,22 @@ export interface ProjectStoreState {
   setDrawingSelectedIds: (ids: string[]) => void;
   setDrawingHoveredConstraintId: (id: string | null) => void;
   setDrawingGridSnap: (patch: Partial<GridSnapSettings>) => void;
-  addDrawingPoint: (x: number, y: number) => DrawingPoint;
+  addDrawingPoint: (
+    x: number,
+    y: number,
+    options?: { onLineId?: string },
+  ) => DrawingPoint;
   addDrawingLine: (
     p1: { x: number; y: number } | string,
     p2: { x: number; y: number } | string,
     construction?: boolean,
+    options?: { startOnLineId?: string; endOnLineId?: string },
   ) => DrawingLine | null;
   addDrawingCircle: (
     center: { x: number; y: number } | string,
     radius: number,
     construction?: boolean,
+    options?: { centerOnLineId?: string },
   ) => DrawingCircle | null;
   addDrawingRectangle: (
     x1: number,
@@ -231,6 +237,7 @@ export interface ProjectStoreState {
     x2: number,
     y2: number,
     construction?: boolean,
+    options?: { startOnLineId?: string; endOnLineId?: string },
   ) => ParametricRectangleResult;
   addDrawingText: (x: number, y: number, text: string) => DrawingText;
   updateDrawingText: (
@@ -1505,16 +1512,35 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     });
   },
 
-  addDrawingPoint: (x: number, y: number) => {
+  addDrawingPoint: (
+    x: number,
+    y: number,
+    options?: { onLineId?: string },
+  ) => {
     const point: DrawingPoint = {
       id: generateDrawingId('pt'),
       x: Number.isFinite(x) ? x : 0,
       y: Number.isFinite(y) ? y : 0,
     };
+    let resolvedPoint: DrawingPoint = point;
     set((state) => {
       const nextDoc = cloneDrawingDocument(state.drawing);
       nextDoc.points.push({ ...point });
-      const solve = evaluateDrawingSolveStatus(nextDoc);
+      const hasOnLine =
+        Boolean(options?.onLineId) &&
+        nextDoc.lines.some((l) => l.id === options?.onLineId);
+      if (hasOnLine && options?.onLineId) {
+        nextDoc.constraints.push({
+          id: generateDrawingId('cn'),
+          kind: 'point-on-line',
+          entityIds: [point.id, options.onLineId],
+        });
+      }
+      const solve = hasOnLine
+        ? solveDrawing(nextDoc)
+        : evaluateDrawingSolveStatus(nextDoc);
+      const solvedPt = solve.doc.points.find((p) => p.id === point.id);
+      if (solvedPt) resolvedPoint = { ...solvedPt };
       return {
         drawingPast: pushDrawingPast(state.drawingPast, state.drawing),
         drawingFuture: [],
@@ -1523,19 +1549,22 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         ...markDirty(state),
       };
     });
-    return point;
+    return resolvedPoint;
   },
 
   addDrawingLine: (
     p1: { x: number; y: number } | string,
     p2: { x: number; y: number } | string,
     construction?: boolean,
+    options?: { startOnLineId?: string; endOnLineId?: string },
   ) => {
     const state = get();
     const nextDoc = cloneDrawingDocument(state.drawing);
     const pointIds = new Set(nextDoc.points.map((p) => p.id));
+    const existingLineIds = new Set(nextDoc.lines.map((l) => l.id));
 
     let p1Id: string;
+    let p1Created = false;
     if (typeof p1 === 'string') {
       if (!pointIds.has(p1)) return null;
       p1Id = p1;
@@ -1548,9 +1577,11 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       nextDoc.points.push(created);
       pointIds.add(created.id);
       p1Id = created.id;
+      p1Created = true;
     }
 
     let p2Id: string;
+    let p2Created = false;
     if (typeof p2 === 'string') {
       if (!pointIds.has(p2)) return null;
       p2Id = p2;
@@ -1563,6 +1594,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       nextDoc.points.push(created);
       pointIds.add(created.id);
       p2Id = created.id;
+      p2Created = true;
     }
 
     if (p1Id === p2Id) return null;
@@ -1574,6 +1606,29 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     };
     if (construction) line.construction = true;
     nextDoc.lines.push(line);
+
+    if (
+      p1Created &&
+      options?.startOnLineId &&
+      existingLineIds.has(options.startOnLineId)
+    ) {
+      nextDoc.constraints.push({
+        id: generateDrawingId('cn'),
+        kind: 'point-on-line',
+        entityIds: [p1Id, options.startOnLineId],
+      });
+    }
+    if (
+      p2Created &&
+      options?.endOnLineId &&
+      existingLineIds.has(options.endOnLineId)
+    ) {
+      nextDoc.constraints.push({
+        id: generateDrawingId('cn'),
+        kind: 'point-on-line',
+        entityIds: [p2Id, options.endOnLineId],
+      });
+    }
 
     const solve = solveDrawing(nextDoc);
     set((curr) => ({
@@ -1590,13 +1645,16 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     center: { x: number; y: number } | string,
     radius: number,
     construction?: boolean,
+    options?: { centerOnLineId?: string },
   ) => {
     if (!Number.isFinite(radius) || radius <= 0) return null;
     const state = get();
     const nextDoc = cloneDrawingDocument(state.drawing);
     const pointIds = new Set(nextDoc.points.map((p) => p.id));
+    const existingLineIds = new Set(nextDoc.lines.map((l) => l.id));
 
     let centerId: string;
+    let centerCreated = false;
     if (typeof center === 'string') {
       if (!pointIds.has(center)) return null;
       centerId = center;
@@ -1608,6 +1666,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       };
       nextDoc.points.push(created);
       centerId = created.id;
+      centerCreated = true;
     }
 
     const circle: DrawingCircle = {
@@ -1617,6 +1676,18 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     };
     if (construction) circle.construction = true;
     nextDoc.circles.push(circle);
+
+    if (
+      centerCreated &&
+      options?.centerOnLineId &&
+      existingLineIds.has(options.centerOnLineId)
+    ) {
+      nextDoc.constraints.push({
+        id: generateDrawingId('cn'),
+        kind: 'point-on-line',
+        entityIds: [centerId, options.centerOnLineId],
+      });
+    }
 
     const solve = solveDrawing(nextDoc);
     set((curr) => ({
@@ -1635,8 +1706,10 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     x2: number,
     y2: number,
     construction?: boolean,
+    options?: { startOnLineId?: string; endOnLineId?: string },
   ) => {
     const state = get();
+    const existingLineIds = new Set(state.drawing.lines.map((l) => l.id));
     const created = createParametricRectangle(
       state.drawing,
       x1,
@@ -1645,6 +1718,30 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       y2,
       construction,
     );
+    // Map (x1, y1) and (x2, y2) to their exact corner indices in [pBL, pBR, pTR, pTL]
+    const startIdx =
+      x1 <= x2
+        ? y1 <= y2
+          ? 0
+          : 3
+        : y1 <= y2
+          ? 1
+          : 2;
+    const endIdx = (startIdx + 2) % 4;
+    if (options?.startOnLineId && existingLineIds.has(options.startOnLineId)) {
+      created.doc.constraints.push({
+        id: generateDrawingId('cn'),
+        kind: 'point-on-line',
+        entityIds: [created.pointIds[startIdx], options.startOnLineId],
+      });
+    }
+    if (options?.endOnLineId && existingLineIds.has(options.endOnLineId)) {
+      created.doc.constraints.push({
+        id: generateDrawingId('cn'),
+        kind: 'point-on-line',
+        entityIds: [created.pointIds[endIdx], options.endOnLineId],
+      });
+    }
     const solve = solveDrawing(created.doc);
     set((curr) => ({
       drawingPast: pushDrawingPast(curr.drawingPast, curr.drawing),

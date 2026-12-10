@@ -3090,7 +3090,8 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
       page.getByTestId(`drawing-constraint-value-${measureCn!.id}`),
     ).toContainText('18"');
 
-    // 7. Apply driving `Length` constraint to bottom line, then edit inline to `24"`!
+    // 7. Apply driving `Length` constraint to bottom line (via Constraint [K] submode), then edit inline to `24"`!
+    await page.getByTestId('drawing-tool-constraint').click();
     await page.getByTestId('drawing-tool-length').click();
     const botMid = await toScreen(-5, -4);
     await page.mouse.click(botMid.x, botMid.y);
@@ -3139,6 +3140,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
         return helper.worldToScreen((p1.x + p2.x) * 0.5, (p1.y + p2.y) * 0.5);
       }, lnId);
 
+    await page.getByTestId('drawing-tool-constraint').click();
     await page.getByTestId('drawing-tool-parallel').click();
     const b1Mid = await getLineMidScreen(braceLine1Id);
     const b2Mid = await getLineMidScreen(braceLine2Id);
@@ -3168,6 +3170,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     expect(parallelCross).toBeLessThan(1e-3);
 
     // 9. Apply `Angle` constraint between bottom horizontal line and braceLine1, and set it to `75°`
+    await page.getByTestId('drawing-tool-constraint').click();
     await page.getByTestId('drawing-tool-angle').click();
     const botMidAfter = await getLineMidScreen(bottomLineId);
     const b1MidAfter = await getLineMidScreen(braceLine1Id);
@@ -3250,7 +3253,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await expect(helpDialog).toBeVisible();
     await expect(helpDialog).toHaveAttribute('aria-modal', 'true');
     await expect(helpDialog).toContainText('Draw Tools');
-    await expect(helpDialog).toContainText('Constraints & Measurements');
+    await expect(helpDialog).toContainText('Constraint Submode');
     await page.keyboard.press('?');
     await expect(helpDialog).toHaveCount(0);
 
@@ -3343,11 +3346,13 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     const [bottomLine, , topLine, leftLine] = rectState.lines;
 
     // Fix P_bl
+    await page.getByTestId('drawing-tool-constraint').click();
     await page.getByTestId('drawing-tool-fix').click();
     const pBLScreen = await getPointScreen(pBL.id);
     await page.mouse.click(pBLScreen.x, pBLScreen.y);
 
     // Set horizontal length = 32" on bottom edge
+    await page.getByTestId('drawing-tool-constraint').click();
     await page.getByTestId('drawing-tool-length').click();
     const botMid = await getLinePointScreen(bottomLine.id, 0.5);
     await page.mouse.click(botMid.x, botMid.y);
@@ -3364,6 +3369,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await expect(valInput).toHaveCount(0);
 
     // Set vertical length = 20" on left edge
+    await page.getByTestId('drawing-tool-constraint').click();
     await page.getByTestId('drawing-tool-length').click();
     const leftMid = await getLinePointScreen(leftLine.id, 0.5);
     await page.mouse.click(leftMid.x, leftMid.y);
@@ -3431,6 +3437,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     const leftLongEdge = st.lines[7]; // P_t1 -> P_bl
 
     // 4. Apply line-to-line Distance between the two long edges and set it to `3 1/2"`
+    await page.getByTestId('drawing-tool-constraint').click();
     await page.getByTestId('drawing-tool-distance').click();
     const leftLongMid = await getLinePointScreen(leftLongEdge.id, 0.5);
     const rightLongMid = await getLinePointScreen(rightLongEdge.id, 0.5);
@@ -3487,13 +3494,13 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     expect(braceCheck.crossNorm).toBeLessThan(1e-4);
     expect(braceCheck.perpDist).toBeCloseTo(3.5, 4);
 
-    // 5. Clear selection & toggle Construction (K), draw perpendicular square-cut reference line from P_proj (past P_t1) to P_tr,
+    // 5. Clear selection & toggle Construction (Q), draw perpendicular square-cut reference line from P_proj (past P_t1) to P_tr,
     //    apply Perpendicular to leftLongEdge and Point on Line putting P_proj on leftLongEdge
     await page.evaluate(() => {
       (document.activeElement as HTMLElement | null)?.blur?.();
     });
-    await page.keyboard.press('Escape'); // clear rectangle selection so K toggles construction draw mode
-    await page.keyboard.press('k');
+    await page.keyboard.press('Escape'); // clear rectangle selection so Q toggles construction draw mode
+    await page.keyboard.press('q');
     await expect(page.getByTestId('drawing-construction-toggle')).toHaveAttribute(
       'aria-pressed',
       'true',
@@ -3514,7 +3521,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await page.mouse.click(pProjGuessScreen.x, pProjGuessScreen.y);
     await page.mouse.click(pTRScreen2.x, pTRScreen2.y);
     await page.keyboard.press('Escape');
-    await page.keyboard.press('k'); // turn construction draw mode back off
+    await page.keyboard.press('q'); // turn construction draw mode back off
 
     st = await page.evaluate(() => window.__knifelineDrawingTest!.getState());
     const sqCutLine = st.lines[st.lines.length - 1];
@@ -3522,6 +3529,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     const pProjId = sqCutLine.p1Id;
 
     // Perpendicular: sqCutLine ⟂ leftLongEdge
+    await page.getByTestId('drawing-tool-constraint').click();
     await page.getByTestId('drawing-tool-perpendicular').click();
     const sqMid = await getLinePointScreen(sqCutLine.id, 0.5);
     const leftLongMid2 = await getLinePointScreen(leftLongEdge.id, 0.45);
@@ -3529,6 +3537,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await page.mouse.click(leftLongMid2.x, leftLongMid2.y);
 
     // Point on Line: P_proj on leftLongEdge
+    await page.getByTestId('drawing-tool-constraint').click();
     await page.getByTestId('drawing-tool-point-on-line').click();
     const pProjScreen = await getPointScreen(pProjId);
     const leftLongMid3 = await getLinePointScreen(leftLongEdge.id, 0.45);
@@ -3685,10 +3694,12 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     const [pBL, , pTR] = rectState.points;
     const [bottomLine, , topLine, leftLine] = rectState.lines;
 
+    await page.getByTestId('drawing-tool-constraint').click();
     await page.getByTestId('drawing-tool-fix').click();
     const pBLScreen = await getPointScreen(pBL.id);
     await page.mouse.click(pBLScreen.x, pBLScreen.y);
 
+    await page.getByTestId('drawing-tool-constraint').click();
     await page.getByTestId('drawing-tool-length').click();
     const botMid = await getLinePointScreen(bottomLine.id, 0.5);
     await page.mouse.click(botMid.x, botMid.y);
@@ -3702,6 +3713,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await valInput.press('Enter');
     await expect(valInput).toHaveCount(0);
 
+    await page.getByTestId('drawing-tool-constraint').click();
     await page.getByTestId('drawing-tool-length').click();
     const leftMid = await getLinePointScreen(leftLine.id, 0.5);
     await page.mouse.click(leftMid.x, leftMid.y);
@@ -3737,6 +3749,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     const rightLongEdge = st.lines[5];
     const leftLongEdge = st.lines[7];
 
+    await page.getByTestId('drawing-tool-constraint').click();
     await page.getByTestId('drawing-tool-distance').click();
     const leftLongMid = await getLinePointScreen(leftLongEdge.id, 0.5);
     const rightLongMid = await getLinePointScreen(rightLongEdge.id, 0.5);
@@ -4273,6 +4286,436 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await expect(diagBanner).toBeVisible();
     await expect(diagBanner).toContainText('Undefined variable');
     await expect(diagBanner).toContainText('unknown_len');
+
+    await tracker.assertClean(page);
+  });
+
+  test('Journey 18: Drawing UX v2 — draggable badges, segment-oriented angles, Vim k-submode, Collinear, uniform dock, non-pickable badges', async ({
+    page,
+  }) => {
+    const tracker = await attachErrorTrackers(page);
+    await page.goto('/');
+
+    // 1. Switch to Drawing (`W`). Verify normal dock buttons, uniform styling, and hidden constraints
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('w');
+    await expect(page.getByTestId('drawing-workspace')).toBeVisible();
+    await expect(page.getByTestId('drawing-canvas')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineDrawingTest));
+
+    const normalIds = [
+      'drawing-tool-select',
+      'drawing-tool-point',
+      'drawing-tool-line',
+      'drawing-tool-circle',
+      'drawing-tool-rectangle',
+      'drawing-tool-text',
+      'drawing-tool-measure',
+      'drawing-tool-constraint',
+      'drawing-tool-export',
+    ];
+    for (const tid of normalIds) {
+      await expect(page.getByTestId(tid)).toBeVisible();
+    }
+
+    // Verify uniform button styling: Measure & Constraint match inactive Line button (no cyan tint, no divider)
+    const lineBtnClass =
+      (await page.getByTestId('drawing-tool-line').getAttribute('class')) ?? '';
+    const measureBtnClass =
+      (await page.getByTestId('drawing-tool-measure').getAttribute('class')) ??
+      '';
+    const constraintBtnClass =
+      (await page
+        .getByTestId('drawing-tool-constraint')
+        .getAttribute('class')) ?? '';
+    expect(measureBtnClass).toBe(lineBtnClass);
+    expect(constraintBtnClass).toBe(lineBtnClass);
+    expect(measureBtnClass).not.toContain('38BDF8');
+    expect(measureBtnClass).not.toContain('112533');
+
+    // No vertical divider in normal dock
+    await expect(
+      page.locator('[data-testid="drawing-normal-dock"] > span'),
+    ).toHaveCount(0);
+
+    // Constraint buttons are hidden in normal mode
+    await expect(page.getByTestId('drawing-tool-vertical')).toHaveCount(0);
+    await expect(page.getByTestId('drawing-tool-collinear')).toHaveCount(0);
+    await expect(page.getByTestId('drawing-tool-length')).toHaveCount(0);
+
+    // Construction toggle displays `Q`
+    await expect(page.getByTestId('drawing-construction-toggle')).toContainText(
+      'Q',
+    );
+
+    const toScreen = async (wx: number, wy: number) =>
+      page.evaluate(
+        ({ x, y }) => window.__knifelineDrawingTest!.worldToScreen(x, y),
+        { x: wx, y: wy },
+      );
+
+    const getLineMidScreen = async (lnId: string, frac = 0.5) =>
+      page.evaluate(
+        ({ id, t }) => {
+          const helper = window.__knifelineDrawingTest!;
+          const st = helper.getState();
+          const ln = st.lines.find((l) => l.id === id)!;
+          const p1 = st.points.find((p) => p.id === ln.p1Id)!;
+          const p2 = st.points.find((p) => p.id === ln.p2Id)!;
+          return helper.worldToScreen(
+            p1.x + t * (p2.x - p1.x),
+            p1.y + t * (p2.y - p1.y),
+          );
+        },
+        { id: lnId, t: frac },
+      );
+
+    // 2. Press `k` -> normal buttons hidden, all 15 constraint buttons visible; Space & Escape exit back to normal mode
+    await page.keyboard.press('k');
+    await expect(page.getByTestId('drawing-tool-select')).toHaveCount(0);
+    await expect(page.getByTestId('drawing-tool-line')).toHaveCount(0);
+    await expect(page.getByTestId('drawing-tool-measure')).toHaveCount(0);
+    await expect(page.getByTestId('drawing-tool-constraint')).toHaveCount(0);
+
+    const constraintIds = [
+      'drawing-tool-length',
+      'drawing-tool-distance',
+      'drawing-tool-angle',
+      'drawing-tool-parallel',
+      'drawing-tool-perpendicular',
+      'drawing-tool-horizontal',
+      'drawing-tool-vertical',
+      'drawing-tool-collinear',
+      'drawing-tool-coincident',
+      'drawing-tool-equal',
+      'drawing-tool-point-on-line',
+      'drawing-tool-point-on-circle',
+      'drawing-tool-radius',
+      'drawing-tool-diameter',
+      'drawing-tool-fix',
+    ];
+    for (const tid of constraintIds) {
+      await expect(page.getByTestId(tid)).toBeVisible();
+    }
+    await expect(
+      page.getByTestId('drawing-constraint-submode-exit'),
+    ).toBeVisible();
+
+    await maybeCaptureScreenshot(page, 'drawing-constraint-submode.png');
+
+    // Space exits back to normal mode (without activating Space-pan)
+    await page.keyboard.press('Space');
+    await expect(page.getByTestId('drawing-tool-select')).toBeVisible();
+    await expect(page.getByTestId('drawing-tool-collinear')).toHaveCount(0);
+
+    // `k` then `Escape` exits back to normal mode
+    await page.keyboard.press('k');
+    await expect(page.getByTestId('drawing-tool-collinear')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('drawing-tool-select')).toBeVisible();
+    await expect(page.getByTestId('drawing-tool-collinear')).toHaveCount(0);
+
+    // 3. Draw two unaligned separate line segments, apply Collinear via `k` + `i`
+    await page.keyboard.press('s'); // Line tool
+    const c1a = await toScreen(-15, 7);
+    const c1b = await toScreen(-7, 7);
+    await page.mouse.click(c1a.x, c1a.y);
+    await page.mouse.click(c1b.x, c1b.y);
+    await page.keyboard.press('Escape');
+
+    const c2a = await toScreen(-2, 9);
+    const c2b = await toScreen(6, 11);
+    await page.mouse.click(c2a.x, c2a.y);
+    await page.mouse.click(c2b.x, c2b.y);
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('v'); // Select
+
+    const beforeCol = await page.evaluate(() =>
+      window.__knifelineDrawingTest!.getState(),
+    );
+    expect(beforeCol.lines).toHaveLength(2);
+    const colLine1Id = beforeCol.lines[0].id;
+    const colLine2Id = beforeCol.lines[1].id;
+
+    // Vim chord `k` + `i` (Collinear)
+    await page.keyboard.press('k');
+    await page.keyboard.press('i');
+    await expect(page.getByTestId('drawing-tool-collinear')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    const col1Mid = await getLineMidScreen(colLine1Id);
+    const col2Mid = await getLineMidScreen(colLine2Id);
+    await page.mouse.click(col1Mid.x, col1Mid.y);
+    await page.mouse.click(col2Mid.x, col2Mid.y);
+
+    // Dock returned to normal mode & Collinear solved cleanly
+    await expect(page.getByTestId('drawing-tool-select')).toBeVisible();
+    await expect(page.getByTestId('drawing-tool-collinear')).toHaveCount(0);
+
+    const colCheck = await page.evaluate(
+      ({ id1, id2 }) => {
+        const st = window.__knifelineDrawingTest!.getState();
+        const colCn = st.constraints.find((c) => c.kind === 'collinear');
+        const l1 = st.lines.find((l) => l.id === id1)!;
+        const l2 = st.lines.find((l) => l.id === id2)!;
+        const a1 = st.points.find((p) => p.id === l1.p1Id)!;
+        const b1 = st.points.find((p) => p.id === l1.p2Id)!;
+        const a2 = st.points.find((p) => p.id === l2.p1Id)!;
+        const b2 = st.points.find((p) => p.id === l2.p2Id)!;
+        const dx = b1.x - a1.x;
+        const dy = b1.y - a1.y;
+        const len = Math.hypot(dx, dy);
+        const distA2 = Math.abs(dx * (a2.y - a1.y) - dy * (a2.x - a1.x)) / len;
+        const distB2 = Math.abs(dx * (b2.y - a1.y) - dy * (b2.x - a1.x)) / len;
+        return {
+          hasCollinear: Boolean(colCn),
+          status: st.status,
+          constraintSubmode: st.constraintSubmode,
+          distA2,
+          distB2,
+        };
+      },
+      { id1: colLine1Id, id2: colLine2Id },
+    );
+    expect(colCheck.hasCollinear).toBe(true);
+    expect(colCheck.status).toBe('solved');
+    expect(colCheck.constraintSubmode).toBe(false);
+    expect(colCheck.distA2).toBeLessThan(1e-3);
+    expect(colCheck.distB2).toBeLessThan(1e-3);
+
+    // 4. Verify Vim chords `k` + `l` (Length) and `k` + `a` (Angle) stay in Drawing mode (do NOT switch to Cut List or Assembly!)
+    await page.keyboard.press('k');
+    await page.keyboard.press('l');
+    await expect(page.getByTestId('drawing-workspace')).toBeVisible();
+    await expect(page.getByTestId('drawing-tool-length')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    // Apply Length to colLine1 (will also serve as our draggable dimension badge!)
+    const col1MidNow = await getLineMidScreen(colLine1Id);
+    await page.mouse.click(col1MidNow.x, col1MidNow.y);
+    await expect(page.getByTestId('drawing-tool-select')).toBeVisible();
+
+    await page.keyboard.press('k');
+    await page.keyboard.press('a');
+    await expect(page.getByTestId('drawing-workspace')).toBeVisible();
+    await expect(page.getByTestId('drawing-tool-angle')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await page.keyboard.press('Space');
+    await expect(page.getByTestId('drawing-tool-select')).toBeVisible();
+
+    // 5. Segment-Oriented Angles:
+    //    5a) 45° V-corner with reversed draw direction: (-14, -7) -> (-6, -7) and (-6, 1) -> (-14, -7)
+    await page.keyboard.press('s');
+    const v45o = await toScreen(-14, -7);
+    const v45x = await toScreen(-6, -7);
+    await page.mouse.click(v45o.x, v45o.y);
+    await page.mouse.click(v45x.x, v45x.y);
+    await page.keyboard.press('Escape');
+
+    const v45d = await toScreen(-6, 1);
+    await page.mouse.click(v45d.x, v45d.y);
+    await page.mouse.click(v45o.x, v45o.y); // reversed direction into shared corner!
+    await page.keyboard.press('Escape');
+
+    const stAfter45 = await page.evaluate(() =>
+      window.__knifelineDrawingTest!.getState(),
+    );
+    const seg45aId = stAfter45.lines[stAfter45.lines.length - 2].id;
+    const seg45bId = stAfter45.lines[stAfter45.lines.length - 1].id;
+
+    await page.keyboard.press('m'); // Measure
+    const s45aMid = await getLineMidScreen(seg45aId);
+    const s45bMid = await getLineMidScreen(seg45bId);
+    await page.mouse.click(s45aMid.x, s45aMid.y);
+    await page.mouse.click(s45bMid.x, s45bMid.y);
+
+    const stAfter45Meas = await page.evaluate(() =>
+      window.__knifelineDrawingTest!.getState(),
+    );
+    const ang45Cn = stAfter45Meas.constraints.find(
+      (c) =>
+        c.kind === 'angle' &&
+        c.entityIds.includes(seg45aId) &&
+        c.entityIds.includes(seg45bId),
+    )!;
+    expect(ang45Cn).toBeDefined();
+    expect(ang45Cn.value).toBeCloseTo(45, 1);
+    await expect(
+      page.getByTestId(`drawing-constraint-badge-${ang45Cn.id}`),
+    ).toContainText('45.0°');
+
+    //    5b) Obtuse 120° V-corner: disable Grid Snap briefly for exact 120° angle
+    await page.getByTestId('drawing-grid-snap-toggle').click();
+    await page.keyboard.press('s');
+    const v120o = await toScreen(6, -7);
+    const v120x = await toScreen(14, -7);
+    await page.mouse.click(v120o.x, v120o.y);
+    await page.mouse.click(v120x.x, v120x.y);
+    await page.keyboard.press('Escape');
+
+    const v120d = await toScreen(2, -7 + 6.9282);
+    await page.mouse.click(v120o.x, v120o.y);
+    await page.mouse.click(v120d.x, v120d.y);
+    await page.keyboard.press('Escape');
+    await page.getByTestId('drawing-grid-snap-toggle').click(); // re-enable snap
+
+    const stAfter120 = await page.evaluate(() =>
+      window.__knifelineDrawingTest!.getState(),
+    );
+    const seg120aId = stAfter120.lines[stAfter120.lines.length - 2].id;
+    const seg120bId = stAfter120.lines[stAfter120.lines.length - 1].id;
+
+    await page.keyboard.press('m');
+    const s120aMid = await getLineMidScreen(seg120aId);
+    const s120bMid = await getLineMidScreen(seg120bId);
+    await page.mouse.click(s120aMid.x, s120aMid.y);
+    await page.mouse.click(s120bMid.x, s120bMid.y);
+
+    const stAfter120Meas = await page.evaluate(() =>
+      window.__knifelineDrawingTest!.getState(),
+    );
+    const ang120Cn = stAfter120Meas.constraints.find(
+      (c) =>
+        c.kind === 'angle' &&
+        c.entityIds.includes(seg120aId) &&
+        c.entityIds.includes(seg120bId),
+    )!;
+    expect(ang120Cn).toBeDefined();
+    expect(Math.abs((ang120Cn.value ?? 0) - 120)).toBeLessThan(0.5);
+    await expect(
+      page.getByTestId(`drawing-constraint-badge-${ang120Cn.id}`),
+    ).toContainText('120.0°');
+
+    // 6. Non-pickable badges during Measure (`M`) and Constraint (`k` + `l`):
+    //    Verify all badge `<g>` elements have `pointer-events: none` AND clicking directly over a badge hits the geometry underneath!
+    const assertAllBadgesPointerEvents = async (expected: 'none' | 'auto') => {
+      const results = await page.evaluate(() => {
+        const nodes = Array.from(
+          document.querySelectorAll('[data-testid^="drawing-constraint-badge-"]'),
+        );
+        return nodes.map((el) => getComputedStyle(el).pointerEvents);
+      });
+      expect(results.length).toBeGreaterThanOrEqual(4);
+      for (const pe of results) {
+        expect(pe).toBe(expected);
+      }
+    };
+
+    // In Select mode, badges are pickable
+    await assertAllBadgesPointerEvents('auto');
+
+    // Activate Measure (`M`): all badges must have pointer-events: none
+    await page.keyboard.press('m');
+    await assertAllBadgesPointerEvents('none');
+    await page.keyboard.press('Escape');
+
+    // Drag the colLine1 Length badge temporarily right onto colLine2's midpoint, then use `k` + `l`
+    // and click DIRECTLY on that badge's center to prove clicks pass right through to colLine2 underneath!
+    const lenCn = stAfter120Meas.constraints.find(
+      (c) => c.kind === 'length' && c.entityIds[0] === colLine1Id,
+    )!;
+    expect(lenCn).toBeDefined();
+    const lenBadge = page.getByTestId(`drawing-constraint-badge-${lenCn.id}`);
+    const lenBadgeBox0 = await lenBadge.boundingBox();
+    expect(lenBadgeBox0).not.toBeNull();
+    const col2Target = await getLineMidScreen(colLine2Id);
+
+    await page.mouse.move(
+      lenBadgeBox0!.x + lenBadgeBox0!.width * 0.5,
+      lenBadgeBox0!.y + lenBadgeBox0!.height * 0.5,
+    );
+    await page.mouse.down();
+    await page.mouse.move(col2Target.x, col2Target.y, { steps: 6 });
+    await page.mouse.up();
+
+    // Now activate `k` + `l` (Length), confirm pointer-events: none, and click directly on the badge sitting over colLine2!
+    await page.keyboard.press('k');
+    await page.keyboard.press('l');
+    await assertAllBadgesPointerEvents('none');
+
+    const overlappedBox = await lenBadge.boundingBox();
+    expect(overlappedBox).not.toBeNull();
+    await page.mouse.click(
+      overlappedBox!.x + overlappedBox!.width * 0.5,
+      overlappedBox!.y + overlappedBox!.height * 0.5,
+    );
+    // Clicking over the badge hit colLine2 underneath and created a Length constraint on colLine2!
+    const stAfterOverlapClick = await page.evaluate(() =>
+      window.__knifelineDrawingTest!.getState(),
+    );
+    const col2LenCn = stAfterOverlapClick.constraints.find(
+      (c) => c.kind === 'length' && c.entityIds[0] === colLine2Id,
+    );
+    expect(col2LenCn).toBeDefined();
+
+    // Undo the extra colLine2 length constraint and the temporary overlap drag so colLine1's badge is back at default
+    await page.keyboard.press('Control+z');
+    await page.keyboard.press('Control+z');
+
+    // 7. Draggable badges: in Select (`V`) mode, drag dimension badge by (+60px, -45px), verify labelOffset & 1-step Ctrl+Z undo!
+    await assertAllBadgesPointerEvents('auto');
+    const beforeDragState = await page.evaluate(
+      (id: string) =>
+        window.__knifelineDrawingTest!
+          .getState()
+          .constraints.find((c) => c.id === id)?.labelOffset,
+      lenCn.id,
+    );
+    expect(beforeDragState).toBeUndefined();
+
+    const dragBox = await lenBadge.boundingBox();
+    expect(dragBox).not.toBeNull();
+    const startX = dragBox!.x + dragBox!.width * 0.5;
+    const startY = dragBox!.y + dragBox!.height * 0.5;
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.mouse.move(startX + 60, startY - 45, { steps: 8 });
+    await page.mouse.up();
+
+    const afterDragOffset = await page.evaluate(
+      (id: string) =>
+        window.__knifelineDrawingTest!
+          .getState()
+          .constraints.find((c) => c.id === id)?.labelOffset,
+      lenCn.id,
+    );
+    expect(afterDragOffset).toBeDefined();
+    expect(Math.hypot(afterDragOffset!.dx, afterDragOffset!.dy)).toBeGreaterThan(
+      1,
+    );
+
+    // Single Ctrl+Z undoes the entire badge drag cleanly in 1 step!
+    await page.keyboard.press('Control+z');
+    const afterUndoOffset = await page.evaluate(
+      (id: string) =>
+        window.__knifelineDrawingTest!
+          .getState()
+          .constraints.find((c) => c.id === id)?.labelOffset,
+      lenCn.id,
+    );
+    expect(afterUndoOffset).toBeUndefined();
+
+    // Re-drag slightly for a clean showcase screenshot (`drawing-ux-v2.png`)
+    const reDragBox = await lenBadge.boundingBox();
+    expect(reDragBox).not.toBeNull();
+    const rx = reDragBox!.x + reDragBox!.width * 0.5;
+    const ry = reDragBox!.y + reDragBox!.height * 0.5;
+    await page.mouse.move(rx, ry);
+    await page.mouse.down();
+    await page.mouse.move(rx + 42, ry - 32, { steps: 6 });
+    await page.mouse.up();
+
+    // Frame nicely and capture `drawing-ux-v2.png`
+    await page.mouse.move(10, 10);
+    await page.keyboard.press('0');
+    await page.keyboard.press('Escape');
+    await maybeCaptureScreenshot(page, 'drawing-ux-v2.png');
 
     await tracker.assertClean(page);
   });

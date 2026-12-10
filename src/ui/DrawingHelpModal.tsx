@@ -51,9 +51,19 @@ const SHORTCUT_SECTIONS: ReadonlyArray<ShortcutSection> = [
         detail: 'Click canvas to place & type inline · Double-click existing text in Select mode to edit',
       },
       {
-        keys: ['K'],
+        keys: ['Q'],
         label: 'Construction Toggle',
         detail: 'Toggle dashed construction style on selected lines/circles or for new geometry',
+      },
+      {
+        keys: ['M'],
+        label: 'Measure Tool',
+        detail: 'Auto-detects Line (Length), 2 Points / Point+Line / 2 Parallel Lines (Distance), 2 Non-Parallel Lines (Angle), Circle (Radius) as cyan readouts',
+      },
+      {
+        keys: ['K'],
+        label: 'Constraint Submode',
+        detail: 'Open Vim-style constraint dock — press a single key below (or click) to apply, Esc / Space to cancel',
       },
       {
         keys: ['X'],
@@ -63,38 +73,63 @@ const SHORTCUT_SECTIONS: ReadonlyArray<ShortcutSection> = [
     ],
   },
   {
-    title: 'Constraints & Measurements',
+    title: 'Constraint Submode (K → Key)',
     rows: [
       {
-        keys: ['M'],
-        label: 'Measure Mode / Tool',
-        detail: 'Auto-detects Line (Length), 2 Points / Point+Line / 2 Parallel Lines (Distance), 2 Non-Parallel Lines (Angle), Circle (Radius) as cyan readouts',
+        keys: ['L', 'D', 'A'],
+        label: 'Length / Distance / Angle',
+        detail: 'L: Line or 2 pts · D: 2 pts, pt+line, or 2 lines · A: Segment-oriented angle between 2 lines',
       },
       {
-        keys: ['Click'],
-        label: 'Pre-Select or Command-First',
-        detail: 'Pre-select entities then click a constraint to apply immediately, or click a constraint tool first and pick step-by-step',
+        keys: ['P', 'T', 'I'],
+        label: 'Parallel / Perp / Collinear',
+        detail: 'P: Parallel 2 lines · T: Perpendicular 2 lines · I: Collinear 2 lines on one shared line',
       },
       {
-        keys: ['Click Value'],
+        keys: ['H', 'V', 'C'],
+        label: 'Horiz / Vert / Coincident',
+        detail: 'H: Horizontal line or 2 pts · V: Vertical line or 2 pts · C: Coincident 2 points',
+      },
+      {
+        keys: ['E', 'O', 'G'],
+        label: 'Equal / On Line / On Circ',
+        detail: 'E: Equal 2 lines or 2 circles · O: Point on Line · G: Point on Circle',
+      },
+      {
+        keys: ['R', 'M', 'F'],
+        label: 'Radius / Diam / Fix',
+        detail: 'R: Circle Radius · M: Circle Diameter · F: Lock (Fix) point coordinates',
+      },
+      {
+        keys: ['Esc', 'Space'],
+        label: 'Exit Constraint Submode',
+        detail: 'Cancel pending picks and return to normal Select mode without activating Space-pan',
+      },
+    ],
+  },
+  {
+    title: 'Badges, Editing & Navigation',
+    rows: [
+      {
+        keys: ['Drag Badge'],
+        label: 'Reposition Dimension & Icon Badges',
+        detail: 'In Select mode, drag any constraint or measurement badge to offset cleanly (witness lines & dashed leaders update live; 1-step Ctrl+Z undo)',
+      },
+      {
+        keys: ['Dbl-Click'],
         label: 'Edit Dimension Inline',
-        detail: 'Click any dimensional value in sidebar or canvas badge — accepts Imperial fractions (31 3/4", 2\' 6") & angles (15°)',
+        detail: 'Double-click any dimensional canvas badge (or click its sidebar value) — accepts Imperial fractions (31 3/4", 2\' 6") & angles (15°)',
       },
       {
-        keys: ['Click Row'],
-        label: 'Name Variable (Cut Editor)',
-        detail: 'Select a measurable constraint/measurement row in the sidebar to assign a variable name (e.g. brace_len) live-linked to Cut Editor',
+        keys: ['Click Badge'],
+        label: 'Select & Name Variable',
+        detail: 'Click a canvas badge or sidebar row to select & assign a Cut Editor variable name (e.g. brace_len); badges stay non-pickable while drawing/picking',
       },
       {
         keys: ['Hover'],
         label: 'Bidirectional Highlight',
         detail: 'Hover a sidebar constraint row or canvas badge to highlight both and glow all referenced geometry',
       },
-    ],
-  },
-  {
-    title: 'Canvas, Editing & History',
-    rows: [
       {
         keys: ['0'],
         label: 'Home / Fit View',
@@ -104,11 +139,6 @@ const SHORTCUT_SECTIONS: ReadonlyArray<ShortcutSection> = [
         keys: ['Mouse'],
         label: 'Zoom & Pan',
         detail: 'Scroll Wheel zooms around cursor · Middle-Drag, Right-Drag, Space+Drag, or empty Left-Drag (Select) pans',
-      },
-      {
-        keys: ['Esc'],
-        label: 'Cancel / Deselect',
-        detail: 'End polyline chain, cancel active tool/pick, or clear selection in Select mode',
       },
       {
         keys: ['Del', 'Backspace'],

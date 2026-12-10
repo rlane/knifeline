@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { DRAWING_CONSTRAINT_KIND_SET } from './drawing/geometry';
 import { useProjectStore } from './store/projectStore';
 import { AssemblyView } from './ui/AssemblyView';
 import { CutEditorView } from './ui/CutEditorView';
@@ -93,6 +94,15 @@ export function App() {
         hasOpenModal() ||
         isEditableTarget(event.target) ||
         isEditableTarget(document.activeElement)
+      ) {
+        return;
+      }
+
+      const st = useProjectStore.getState();
+      if (
+        st.mode === 'drawing' &&
+        (st.drawingConstraintSubmode ||
+          DRAWING_CONSTRAINT_KIND_SET.has(st.drawingTool))
       ) {
         return;
       }

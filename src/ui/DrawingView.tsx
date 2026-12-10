@@ -24,6 +24,7 @@ import {
   isMeasurableConstraintKind,
   projectPointOntoLine,
   resolvePointAndLine,
+  resolveSegmentAngleRays,
   validateDrawingVariableName,
   type DrawingEntityMaps,
 } from '../drawing/geometry';
@@ -62,6 +63,7 @@ export interface DrawingTestHelper {
     selectedIds: string[];
     hoveredConstraintId: string | null;
     tool: DrawingTool;
+    constraintSubmode: boolean;
     measureMode: boolean;
     view: ViewTransform;
   };
@@ -109,6 +111,7 @@ interface ConstraintMeta {
   kind: DrawingConstraintKind;
   label: string;
   shortLabel: string;
+  shortcut: string;
   glyph: string;
   hint: string;
 }
@@ -157,8 +160,8 @@ function ConstraintGlyphSvg({
     case 'collinear':
       return (
         <svg width={size} height={size} viewBox="0 0 12 12" fill="none" aria-hidden="true">
-          <path d="M1.5 9.5L4.8 6.2M7.2 3.8L10.5 0.5" stroke={color} strokeWidth="1.4" strokeLinecap="round" />
-          <path d="M5.4 5.6L6.6 4.4" stroke={color} strokeWidth="1.1" strokeLinecap="round" strokeDasharray="1 1.5" />
+          <path d="M1.2 6H4.6M7.4 6H10.8" stroke={color} strokeWidth="1.5" strokeLinecap="round" />
+          <path d="M5.5 6H6.5" stroke={color} strokeWidth="1.1" strokeLinecap="round" strokeOpacity="0.6" />
         </svg>
       );
     case 'horizontal':
@@ -228,6 +231,7 @@ const CONSTRAINT_META_LIST: ReadonlyArray<ConstraintMeta> = [
     kind: 'length',
     label: 'Length',
     shortLabel: 'Length',
+    shortcut: 'L',
     glyph: 'L',
     hint: 'Click a line or 2 points to set length',
   },
@@ -235,6 +239,7 @@ const CONSTRAINT_META_LIST: ReadonlyArray<ConstraintMeta> = [
     kind: 'distance',
     label: 'Distance',
     shortLabel: 'Distance',
+    shortcut: 'D',
     glyph: 'D',
     hint: 'Click 2 points, a point and a line, or 2 lines',
   },
@@ -242,6 +247,7 @@ const CONSTRAINT_META_LIST: ReadonlyArray<ConstraintMeta> = [
     kind: 'angle',
     label: 'Angle',
     shortLabel: 'Angle',
+    shortcut: 'A',
     glyph: 'A',
     hint: 'Click 2 lines to constrain the angle between them',
   },
@@ -249,6 +255,7 @@ const CONSTRAINT_META_LIST: ReadonlyArray<ConstraintMeta> = [
     kind: 'parallel',
     label: 'Parallel',
     shortLabel: 'Parallel',
+    shortcut: 'P',
     glyph: '//',
     hint: 'Click 2 lines to make them parallel',
   },
@@ -256,13 +263,15 @@ const CONSTRAINT_META_LIST: ReadonlyArray<ConstraintMeta> = [
     kind: 'perpendicular',
     label: 'Perpendicular',
     shortLabel: 'Perp',
-    glyph: 'T',
+    shortcut: 'T',
+    glyph: '⊥',
     hint: 'Click 2 lines to make them perpendicular',
   },
   {
     kind: 'horizontal',
     label: 'Horizontal',
     shortLabel: 'Horiz',
+    shortcut: 'H',
     glyph: 'H',
     hint: 'Click a line or 2 points to align horizontally',
   },
@@ -270,13 +279,23 @@ const CONSTRAINT_META_LIST: ReadonlyArray<ConstraintMeta> = [
     kind: 'vertical',
     label: 'Vertical',
     shortLabel: 'Vert',
+    shortcut: 'V',
     glyph: 'V',
     hint: 'Click a line or 2 points to align vertically',
+  },
+  {
+    kind: 'collinear',
+    label: 'Collinear',
+    shortLabel: 'Collinear',
+    shortcut: 'I',
+    glyph: '— —',
+    hint: 'Click 2 lines to make them collinear',
   },
   {
     kind: 'coincident',
     label: 'Coincident',
     shortLabel: 'Coinc',
+    shortcut: 'C',
     glyph: 'Co',
     hint: 'Click 2 points to make them coincident',
   },
@@ -284,6 +303,7 @@ const CONSTRAINT_META_LIST: ReadonlyArray<ConstraintMeta> = [
     kind: 'equal',
     label: 'Equal',
     shortLabel: 'Equal',
+    shortcut: 'E',
     glyph: '=',
     hint: 'Click 2 lines or 2 circles to make them equal',
   },
@@ -291,6 +311,7 @@ const CONSTRAINT_META_LIST: ReadonlyArray<ConstraintMeta> = [
     kind: 'point-on-line',
     label: 'Point on Line',
     shortLabel: 'On Line',
+    shortcut: 'O',
     glyph: 'PL',
     hint: 'Click a point and a line',
   },
@@ -298,6 +319,7 @@ const CONSTRAINT_META_LIST: ReadonlyArray<ConstraintMeta> = [
     kind: 'point-on-circle',
     label: 'Point on Circle',
     shortLabel: 'On Circ',
+    shortcut: 'G',
     glyph: 'PC',
     hint: 'Click a point and a circle',
   },
@@ -305,6 +327,7 @@ const CONSTRAINT_META_LIST: ReadonlyArray<ConstraintMeta> = [
     kind: 'radius',
     label: 'Radius',
     shortLabel: 'Radius',
+    shortcut: 'R',
     glyph: 'R',
     hint: 'Click a circle to set its radius',
   },
@@ -312,6 +335,7 @@ const CONSTRAINT_META_LIST: ReadonlyArray<ConstraintMeta> = [
     kind: 'diameter',
     label: 'Diameter',
     shortLabel: 'Diam',
+    shortcut: 'M',
     glyph: 'Ø',
     hint: 'Click a circle to set its diameter',
   },
@@ -319,6 +343,7 @@ const CONSTRAINT_META_LIST: ReadonlyArray<ConstraintMeta> = [
     kind: 'fix',
     label: 'Fix',
     shortLabel: 'Fix',
+    shortcut: 'F',
     glyph: 'Fix',
     hint: 'Click a point to lock its position',
   },
@@ -326,6 +351,10 @@ const CONSTRAINT_META_LIST: ReadonlyArray<ConstraintMeta> = [
 
 const CONSTRAINT_META_MAP = new Map<DrawingConstraintKind, ConstraintMeta>(
   CONSTRAINT_META_LIST.map((m) => [m.kind, m]),
+);
+
+const CONSTRAINT_SHORTCUT_MAP = new Map<string, DrawingConstraintKind>(
+  CONSTRAINT_META_LIST.map((m) => [m.shortcut.toLowerCase(), m.kind]),
 );
 
 const DRAW_TOOL_BUTTONS: ReadonlyArray<{
@@ -750,7 +779,7 @@ interface CanvasBadgeEditState {
 }
 
 interface ActiveDragState {
-  kind: 'pan' | 'points' | 'text';
+  kind: 'pan' | 'points' | 'text' | 'badge';
   pointerId: number;
   startScreenX: number;
   startScreenY: number;
@@ -764,6 +793,9 @@ interface ActiveDragState {
   textId?: string;
   textStartX?: number;
   textStartY?: number;
+  badgeConstraintId?: string;
+  badgeStartOffsetX?: number;
+  badgeStartOffsetY?: number;
 }
 
 interface LineChainAnchor {
@@ -791,6 +823,9 @@ export function DrawingView() {
   const cutScript = useProjectStore((s) => s.cutScript);
   const drawingSolve = useProjectStore((s) => s.drawingSolve);
   const drawingTool = useProjectStore((s) => s.drawingTool);
+  const drawingConstraintSubmode = useProjectStore(
+    (s) => s.drawingConstraintSubmode,
+  );
   const drawingMeasureMode = useProjectStore((s) => s.drawingMeasureMode);
   const drawingSelectedIds = useProjectStore((s) => s.drawingSelectedIds);
   const drawingHoveredConstraintId = useProjectStore(
@@ -803,6 +838,9 @@ export function DrawingView() {
   const futureCount = useProjectStore((s) => s.drawingFuture.length);
 
   const setDrawingTool = useProjectStore((s) => s.setDrawingTool);
+  const setDrawingConstraintSubmode = useProjectStore(
+    (s) => s.setDrawingConstraintSubmode,
+  );
   const setDrawingMeasureMode = useProjectStore((s) => s.setDrawingMeasureMode);
   const setDrawingSelectedIds = useProjectStore((s) => s.setDrawingSelectedIds);
   const setDrawingHoveredConstraintId = useProjectStore(
@@ -813,6 +851,9 @@ export function DrawingView() {
   );
   const setDrawingConstraintName = useProjectStore(
     (s) => s.setDrawingConstraintName,
+  );
+  const setDrawingConstraintLabelOffset = useProjectStore(
+    (s) => s.setDrawingConstraintLabelOffset,
   );
   const setDrawingGridSnap = useProjectStore((s) => s.setDrawingGridSnap);
   const addDrawingPoint = useProjectStore((s) => s.addDrawingPoint);
@@ -920,9 +961,16 @@ export function DrawingView() {
     x: number;
     y: number;
   } | null>(null);
+  const [draggingBadgeId, setDraggingBadgeId] = useState<string | null>(null);
 
   const dragRef = useRef<ActiveDragState | null>(null);
+  const suppressNextBadgeClickRef = useRef(false);
   const textCommittedRef = useRef(false);
+
+  const inConstraintSubmode =
+    drawingConstraintSubmode || isConstraintTool(drawingTool);
+  const badgesPickable =
+    drawingTool === 'select' && !drawingConstraintSubmode;
   const sidebarEditCommittedRef = useRef(false);
   const canvasBadgeCommittedRef = useRef(false);
   const skipNameBlurCommitRef = useRef(false);
@@ -1107,6 +1155,7 @@ export function DrawingView() {
           selectedIds: st.drawingSelectedIds,
           hoveredConstraintId: st.drawingHoveredConstraintId,
           tool: st.drawingTool,
+          constraintSubmode: st.drawingConstraintSubmode,
           measureMode: st.drawingMeasureMode,
           view: viewRef.current,
         };
@@ -1237,10 +1286,36 @@ export function DrawingView() {
       resetDrafts();
       setTextEdit(null);
       setCanvasBadgeEdit(null);
+      setDrawingHoveredConstraintId(null);
       setDrawingTool(tool);
     },
-    [resetDrafts, setDrawingTool],
+    [resetDrafts, setDrawingHoveredConstraintId, setDrawingTool],
   );
+
+  // Enter Vim-style Constraint submode (`K`)
+  const handleEnterConstraintSubmode = useCallback(() => {
+    resetDrafts();
+    setTextEdit(null);
+    setCanvasBadgeEdit(null);
+    setDrawingHoveredConstraintId(null);
+    const st = useProjectStore.getState();
+    if (st.drawingTool !== 'select' && !isConstraintTool(st.drawingTool)) {
+      setDrawingTool('select');
+    }
+    setDrawingConstraintSubmode(true);
+  }, [
+    resetDrafts,
+    setDrawingConstraintSubmode,
+    setDrawingHoveredConstraintId,
+    setDrawingTool,
+  ]);
+
+  // Exit Constraint submode back to normal Select mode (`Esc` / `Space`)
+  const handleExitConstraintSubmode = useCallback(() => {
+    resetDrafts();
+    setDrawingConstraintSubmode(false);
+    setDrawingTool('select');
+  }, [resetDrafts, setDrawingConstraintSubmode, setDrawingTool]);
 
   // Activate or immediately apply a constraint / Measure tool
   const handleSelectConstraintOrMeasureTool = useCallback(
@@ -1250,6 +1325,7 @@ export function DrawingView() {
       setLineChain(null);
       setCircleDraft(null);
       setRectDraft(null);
+      setDrawingHoveredConstraintId(null);
 
       const st = useProjectStore.getState();
       const currentMaps = buildEntityMaps(st.drawing);
@@ -1267,6 +1343,7 @@ export function DrawingView() {
 
       // 2. Toggle off if already active with no pending picks
       if (st.drawingTool === tool && pendingPicks.length === 0) {
+        setDrawingConstraintSubmode(false);
         setDrawingTool('select');
         setPendingPicks([]);
         return;
@@ -1277,16 +1354,28 @@ export function DrawingView() {
         st.drawingSelectedIds.length === 1 &&
         canSeedFirstPick(tool, st.drawingSelectedIds[0], currentMaps)
       ) {
+        if (tool !== 'measure') {
+          setDrawingConstraintSubmode(true);
+        }
         setDrawingTool(tool);
         setPendingPicks([st.drawingSelectedIds[0]]);
         return;
       }
 
       // 4. Otherwise enter command-first picking mode
+      if (tool !== 'measure') {
+        setDrawingConstraintSubmode(true);
+      }
       setDrawingTool(tool);
       setPendingPicks([]);
     },
-    [applyConstraintSpec, pendingPicks.length, setDrawingTool],
+    [
+      applyConstraintSpec,
+      pendingPicks.length,
+      setDrawingConstraintSubmode,
+      setDrawingHoveredConstraintId,
+      setDrawingTool,
+    ],
   );
 
   // Toggle construction on selected lines/circles, or toggle construction draw mode
@@ -1345,6 +1434,11 @@ export function DrawingView() {
 
       if (event.key === ' ' || event.code === 'Space') {
         event.preventDefault();
+        const st = useProjectStore.getState();
+        if (st.drawingConstraintSubmode || isConstraintTool(st.drawingTool)) {
+          handleExitConstraintSubmode();
+          return;
+        }
         setSpaceHeld(true);
         return;
       }
@@ -1362,6 +1456,62 @@ export function DrawingView() {
             entityIds: [pendingPicks[0]],
             driven: true,
           });
+        }
+        return;
+      }
+
+      if (key === 'escape') {
+        event.preventDefault();
+        if (textEdit) {
+          setTextEdit(null);
+          return;
+        }
+        if (canvasBadgeEdit) {
+          setCanvasBadgeEdit(null);
+          return;
+        }
+        const st = useProjectStore.getState();
+        if (st.drawingConstraintSubmode || isConstraintTool(st.drawingTool)) {
+          handleExitConstraintSubmode();
+          return;
+        }
+        if (lineChain || circleDraft || rectDraft || pendingPicks.length > 0) {
+          resetDrafts();
+          return;
+        }
+        if (st.drawingTool !== 'select') {
+          setDrawingTool('select');
+        } else if (
+          st.drawingSelectedIds.length > 0 ||
+          st.selectedDrawingConstraintId !== null
+        ) {
+          setDrawingSelectedIds([]);
+          setSelectedDrawingConstraintId(null);
+        }
+        return;
+      }
+
+      // Vim-style Constraint submode single-key shortcuts (`k` + key)
+      const currentState = useProjectStore.getState();
+      if (
+        currentState.drawingConstraintSubmode ||
+        isConstraintTool(currentState.drawingTool)
+      ) {
+        const constraintKind = CONSTRAINT_SHORTCUT_MAP.get(key);
+        if (constraintKind) {
+          event.preventDefault();
+          handleSelectConstraintOrMeasureTool(constraintKind);
+          return;
+        }
+        if (key === 'k') {
+          event.preventDefault();
+          handleExitConstraintSubmode();
+          return;
+        }
+        if (key === '0') {
+          event.preventDefault();
+          handleHomeView();
+          return;
         }
         return;
       }
@@ -1395,11 +1545,15 @@ export function DrawingView() {
           event.preventDefault();
           handleSelectConstraintOrMeasureTool('measure');
           break;
+        case 'k':
+          event.preventDefault();
+          handleEnterConstraintSubmode();
+          break;
         case 'x':
           event.preventDefault();
           activateDrawTool('export');
           break;
-        case 'k':
+        case 'q':
           event.preventDefault();
           handleToggleConstruction();
           break;
@@ -1407,32 +1561,6 @@ export function DrawingView() {
           event.preventDefault();
           handleHomeView();
           break;
-        case 'escape': {
-          event.preventDefault();
-          if (textEdit) {
-            setTextEdit(null);
-            return;
-          }
-          if (canvasBadgeEdit) {
-            setCanvasBadgeEdit(null);
-            return;
-          }
-          if (lineChain || circleDraft || rectDraft || pendingPicks.length > 0) {
-            resetDrafts();
-            return;
-          }
-          const st = useProjectStore.getState();
-          if (st.drawingTool !== 'select') {
-            setDrawingTool('select');
-          } else if (
-            st.drawingSelectedIds.length > 0 ||
-            st.selectedDrawingConstraintId !== null
-          ) {
-            setDrawingSelectedIds([]);
-            setSelectedDrawingConstraintId(null);
-          }
-          break;
-        }
         case 'delete':
         case 'backspace': {
           const st = useProjectStore.getState();
@@ -1469,6 +1597,8 @@ export function DrawingView() {
     canvasBadgeEdit,
     circleDraft,
     deleteSelectedDrawingEntities,
+    handleEnterConstraintSubmode,
+    handleExitConstraintSubmode,
     handleHomeView,
     handleSelectConstraintOrMeasureTool,
     handleToggleConstruction,
@@ -1727,6 +1857,35 @@ export function DrawingView() {
       sy: event.clientY - rect.top,
     };
   };
+
+  // Start potential drag on a constraint or measurement badge (Select mode only)
+  const handleBadgePointerDown = useCallback(
+    (event: ReactPointerEvent<SVGGElement>, c: DrawingConstraint) => {
+      if (!badgesPickable || event.button !== 0 || spaceHeld) return;
+      event.stopPropagation();
+      if (canvasBadgeEdit) {
+        setCanvasBadgeEdit(null);
+      }
+      const { sx, sy } = getRelativePointer(event);
+      const worldStart = screenToWorld(sx, sy);
+      dragRef.current = {
+        kind: 'badge',
+        pointerId: event.pointerId,
+        startScreenX: sx,
+        startScreenY: sy,
+        startWorldX: worldStart.x,
+        startWorldY: worldStart.y,
+        startPanX: view.panX,
+        startPanY: view.panY,
+        moved: false,
+        snapshotPushed: false,
+        badgeConstraintId: c.id,
+        badgeStartOffsetX: c.labelOffset?.dx ?? 0,
+        badgeStartOffsetY: c.labelOffset?.dy ?? 0,
+      };
+    },
+    [badgesPickable, canvasBadgeEdit, screenToWorld, spaceHeld, view.panX, view.panY],
+  );
 
   // Handle pointer down on SVG canvas
   const handlePointerDown = useCallback(
@@ -2167,6 +2326,27 @@ export function DrawingView() {
           setCursorWorld(worldNow);
           return;
         }
+
+        if (drag.kind === 'badge' && drag.badgeConstraintId && drag.moved) {
+          if (!drag.snapshotPushed) {
+            svgRef.current?.setPointerCapture(event.pointerId);
+            pushDrawingSnapshot();
+            drag.snapshotPushed = true;
+            setDraggingBadgeId(drag.badgeConstraintId);
+          }
+          const worldNow = screenToWorld(sx, sy);
+          const nextDx =
+            (drag.badgeStartOffsetX ?? 0) + (worldNow.x - drag.startWorldX);
+          const nextDy =
+            (drag.badgeStartOffsetY ?? 0) + (worldNow.y - drag.startWorldY);
+          setDrawingConstraintLabelOffset(
+            drag.badgeConstraintId,
+            { dx: nextDx, dy: nextDy },
+            false,
+          );
+          setCursorWorld(worldNow);
+          return;
+        }
         return;
       }
 
@@ -2231,6 +2411,7 @@ export function DrawingView() {
       pendingPicks,
       pushDrawingSnapshot,
       screenToWorld,
+      setDrawingConstraintLabelOffset,
       snapScreenPoint,
       view.pxPerInch,
     ],
@@ -2264,6 +2445,21 @@ export function DrawingView() {
         });
       }
 
+      if (drag.kind === 'badge' && drag.badgeConstraintId) {
+        if (drag.moved) {
+          suppressNextBadgeClickRef.current = true;
+          window.setTimeout(() => {
+            suppressNextBadgeClickRef.current = false;
+          }, 0);
+        } else {
+          setSelectedDrawingConstraintId(drag.badgeConstraintId);
+          if (drawingSelectedIds.length > 0) {
+            setDrawingSelectedIds([]);
+          }
+        }
+      }
+
+      setDraggingBadgeId(null);
       setDragTextPreview(null);
       dragRef.current = null;
     },
@@ -2474,11 +2670,16 @@ export function DrawingView() {
   // Precompute visual placement for all canvas constraint badges & dimension lines
   const constraintVisuals = useMemo(() => {
     const placedBadges: Array<{ x: number; y: number; w: number }> = [];
-    const staggerBadge = (
+    const placeBadge = (
       bx: number,
       by: number,
       badgeW: number,
+      lockPos: boolean,
     ): { x: number; y: number } => {
+      if (lockPos) {
+        placedBadges.push({ x: bx, y: by, w: badgeW });
+        return { x: bx, y: by };
+      }
       let x = bx;
       let y = by;
       for (let attempt = 0; attempt < 10; attempt++) {
@@ -2522,6 +2723,19 @@ export function DrawingView() {
             ? '#BAE6FD'
             : '#FDE6C4';
 
+        const offWorldX =
+          c.labelOffset && Number.isFinite(c.labelOffset.dx)
+            ? c.labelOffset.dx
+            : 0;
+        const offWorldY =
+          c.labelOffset && Number.isFinite(c.labelOffset.dy)
+            ? c.labelOffset.dy
+            : 0;
+        const offWorldDist = Math.hypot(offWorldX, offWorldY);
+        const hasCustomOffset = offWorldDist > 1e-6;
+        const offSx = offWorldX * view.pxPerInch;
+        const offSy = -offWorldY * view.pxPerInch;
+
         const liveVal = evaluateConstraintValue(drawing, c);
         const meta = CONSTRAINT_META_MAP.get(c.kind);
         const measurable = isMeasurableConstraintKind(c.kind);
@@ -2536,8 +2750,8 @@ export function DrawingView() {
             : formatted.primary
           : meta?.glyph ?? c.kind;
         const tooltip = formatted
-          ? `${varName ? `${varName} · ` : ''}${meta?.label ?? c.kind}: ${formatted.exactTooltip} — Click to edit`
-          : meta?.label ?? c.kind;
+          ? `${varName ? `${varName} · ` : ''}${meta?.label ?? c.kind}: ${formatted.exactTooltip} — Drag to move · Double-click to edit`
+          : `${meta?.label ?? c.kind} — Drag to move`;
         const estBadgeW = Math.max(
           measurable ? 44 : 22,
           displayLabel.length * 7.2 + 14,
@@ -2569,9 +2783,13 @@ export function DrawingView() {
             const dx = s2.x - s1.x;
             const dy = s2.y - s1.y;
             const segLen = Math.hypot(dx, dy);
+            let ux = 1;
+            let uy = 0;
             let nx = 0;
             let ny = -1;
             if (segLen > 1) {
+              ux = dx / segLen;
+              uy = dy / segLen;
               nx = -dy / segLen;
               ny = dx / segLen;
               // Prefer offsetting upward (negative screen Y) or rightward (positive screen X)
@@ -2586,13 +2804,30 @@ export function DrawingView() {
               }
             }
             const baseOffset = isDriven ? 42 : 26;
-            const o1x = s1.x + nx * baseOffset;
-            const o1y = s1.y + ny * baseOffset;
-            const o2x = s2.x + nx * baseOffset;
-            const o2y = s2.y + ny * baseOffset;
-            const rawMidX = (o1x + o2x) * 0.5 + (c.labelOffset?.dx ?? 0);
-            const rawMidY = (o1y + o2y) * 0.5 + (c.labelOffset?.dy ?? 0);
-            const badgePos = staggerBadge(rawMidX, rawMidY, estBadgeW);
+            const normalDelta = offSx * nx + offSy * ny;
+            const dimOffset = baseOffset + normalDelta;
+            const o1x = s1.x + nx * dimOffset;
+            const o1y = s1.y + ny * dimOffset;
+            const o2x = s2.x + nx * dimOffset;
+            const o2y = s2.y + ny * dimOffset;
+            const overshoot =
+              Math.abs(dimOffset) >= 2 ? (dimOffset >= 0 ? 5 : -5) : 0;
+            const baseMidX = (s1.x + s2.x) * 0.5 + nx * baseOffset;
+            const baseMidY = (s1.y + s2.y) * 0.5 + ny * baseOffset;
+            const badgePos = placeBadge(
+              baseMidX + offSx,
+              baseMidY + offSy,
+              estBadgeW,
+              hasCustomOffset,
+            );
+            const tAlong =
+              (badgePos.x - o1x) * ux + (badgePos.y - o1y) * uy;
+            const tailLine =
+              tAlong < -4
+                ? { x1: o1x, y1: o1y, x2: badgePos.x, y2: badgePos.y }
+                : tAlong > segLen + 4
+                  ? { x1: o2x, y1: o2y, x2: badgePos.x, y2: badgePos.y }
+                  : null;
             return {
               c,
               visualKind: 'linear-dim' as const,
@@ -2612,8 +2847,15 @@ export function DrawingView() {
               s2,
               o1: { x: o1x, y: o1y },
               o2: { x: o2x, y: o2y },
-              ext1: { x: s1.x + nx * (baseOffset + 5), y: s1.y + ny * (baseOffset + 5) },
-              ext2: { x: s2.x + nx * (baseOffset + 5), y: s2.y + ny * (baseOffset + 5) },
+              ext1: {
+                x: s1.x + nx * (dimOffset + overshoot),
+                y: s1.y + ny * (dimOffset + overshoot),
+              },
+              ext2: {
+                x: s2.x + nx * (dimOffset + overshoot),
+                y: s2.y + ny * (dimOffset + overshoot),
+              },
+              tailLine,
               showArrows: segLen >= 28,
             };
           }
@@ -2631,11 +2873,50 @@ export function DrawingView() {
             const s1 = worldToScreen(ptLine.point.x, ptLine.point.y);
             const s2 = worldToScreen(projW.x, projW.y);
             const segLen = Math.hypot(s2.x - s1.x, s2.y - s1.y);
-            const badgePos = staggerBadge(
-              (s1.x + s2.x) * 0.5 + (c.labelOffset?.dx ?? 0),
-              (s1.y + s2.y) * 0.5 + (c.labelOffset?.dy ?? 0),
+            const sA = worldToScreen(ptLine.p1.x, ptLine.p1.y);
+            const sB = worldToScreen(ptLine.p2.x, ptLine.p2.y);
+            const lineLenS = Math.hypot(sB.x - sA.x, sB.y - sA.y);
+            const tx = lineLenS > 1e-6 ? (sB.x - sA.x) / lineLenS : 1;
+            const ty = lineLenS > 1e-6 ? (sB.y - sA.y) / lineLenS : 0;
+            const slide = offSx * tx + offSy * ty;
+            const o1 = { x: s1.x + tx * slide, y: s1.y + ty * slide };
+            const o2 = { x: s2.x + tx * slide, y: s2.y + ty * slide };
+            const slideOvershoot =
+              Math.abs(slide) > 2 ? (slide >= 0 ? 5 : -5) : 0;
+            const ext1 =
+              Math.abs(slide) > 2
+                ? {
+                    x1: s1.x,
+                    y1: s1.y,
+                    x2: o1.x + tx * slideOvershoot,
+                    y2: o1.y + ty * slideOvershoot,
+                  }
+                : null;
+            const ext2 =
+              Math.abs(slide) > 2
+                ? {
+                    x1: s2.x,
+                    y1: s2.y,
+                    x2: o2.x + tx * slideOvershoot,
+                    y2: o2.y + ty * slideOvershoot,
+                  }
+                : null;
+            const badgePos = placeBadge(
+              (s1.x + s2.x) * 0.5 + offSx,
+              (s1.y + s2.y) * 0.5 + offSy,
               estBadgeW,
+              hasCustomOffset,
             );
+            const sxDir = segLen > 1 ? (s2.x - s1.x) / segLen : 0;
+            const syDir = segLen > 1 ? (s2.y - s1.y) / segLen : 1;
+            const tSpan =
+              (badgePos.x - o1.x) * sxDir + (badgePos.y - o1.y) * syDir;
+            const tailLine =
+              segLen > 1 && tSpan < -4
+                ? { x1: o1.x, y1: o1.y, x2: badgePos.x, y2: badgePos.y }
+                : segLen > 1 && tSpan > segLen + 4
+                  ? { x1: o2.x, y1: o2.y, x2: badgePos.x, y2: badgePos.y }
+                  : null;
             return {
               c,
               visualKind: 'pt-line-dim' as const,
@@ -2651,8 +2932,11 @@ export function DrawingView() {
               isConflicted,
               measurable,
               badgePos,
-              s1,
-              s2,
+              o1,
+              o2,
+              ext1,
+              ext2,
+              tailLine,
               showArrows: segLen >= 24,
             };
           }
@@ -2688,19 +2972,30 @@ export function DrawingView() {
                 const l1LenS = Math.hypot(sB1.x - sA1.x, sB1.y - sA1.y);
                 const ux = l1LenS > 1e-6 ? (sB1.x - sA1.x) / l1LenS : 1;
                 const uy = l1LenS > 1e-6 ? (sB1.y - sA1.y) / l1LenS : 0;
+                const slide = offSx * ux + offSy * uy;
+                const o1 = { x: s1.x + ux * slide, y: s1.y + uy * slide };
+                const o2 = { x: s2.x + ux * slide, y: s2.y + uy * slide };
                 const tickHalf = 6;
                 const tick1 = {
-                  x1: s1.x - ux * tickHalf,
-                  y1: s1.y - uy * tickHalf,
-                  x2: s1.x + ux * tickHalf,
-                  y2: s1.y + uy * tickHalf,
+                  x1: o1.x - ux * tickHalf,
+                  y1: o1.y - uy * tickHalf,
+                  x2: o1.x + ux * tickHalf,
+                  y2: o1.y + uy * tickHalf,
                 };
                 const tick2 = {
-                  x1: s2.x - ux * tickHalf,
-                  y1: s2.y - uy * tickHalf,
-                  x2: s2.x + ux * tickHalf,
-                  y2: s2.y + uy * tickHalf,
+                  x1: o2.x - ux * tickHalf,
+                  y1: o2.y - uy * tickHalf,
+                  x2: o2.x + ux * tickHalf,
+                  y2: o2.y + uy * tickHalf,
                 };
+                const witness1 =
+                  Math.abs(slide) > 2
+                    ? { x1: s1.x, y1: s1.y, x2: o1.x, y2: o1.y }
+                    : null;
+                const witness2 =
+                  Math.abs(slide) > 2
+                    ? { x1: s2.x, y1: s2.y, x2: o2.x, y2: o2.y }
+                    : null;
                 const extLine =
                   t < 0
                     ? { x1: sA1.x, y1: sA1.y, x2: s2.x, y2: s2.y }
@@ -2708,11 +3003,22 @@ export function DrawingView() {
                       ? { x1: sB1.x, y1: sB1.y, x2: s2.x, y2: s2.y }
                       : null;
 
-                const badgePos = staggerBadge(
-                  (s1.x + s2.x) * 0.5 + (c.labelOffset?.dx ?? 0),
-                  (s1.y + s2.y) * 0.5 + (c.labelOffset?.dy ?? 0),
+                const badgePos = placeBadge(
+                  (s1.x + s2.x) * 0.5 + offSx,
+                  (s1.y + s2.y) * 0.5 + offSy,
                   estBadgeW,
+                  hasCustomOffset,
                 );
+                const sxDir = segLen > 1 ? (s2.x - s1.x) / segLen : 0;
+                const syDir = segLen > 1 ? (s2.y - s1.y) / segLen : 1;
+                const tSpan =
+                  (badgePos.x - o1.x) * sxDir + (badgePos.y - o1.y) * syDir;
+                const tailLine =
+                  segLen > 1 && tSpan < -4
+                    ? { x1: o1.x, y1: o1.y, x2: badgePos.x, y2: badgePos.y }
+                    : segLen > 1 && tSpan > segLen + 4
+                      ? { x1: o2.x, y1: o2.y, x2: badgePos.x, y2: badgePos.y }
+                      : null;
                 return {
                   c,
                   visualKind: 'line-line-dim' as const,
@@ -2728,11 +3034,14 @@ export function DrawingView() {
                   isConflicted,
                   measurable,
                   badgePos,
-                  s1,
-                  s2,
+                  o1,
+                  o2,
                   tick1,
                   tick2,
+                  witness1,
+                  witness2,
                   extLine,
+                  tailLine,
                   showArrows: segLen >= 20,
                 };
               }
@@ -2740,72 +3049,140 @@ export function DrawingView() {
           }
         }
 
-        // 3. Angle Arc
+        // 3. Segment-Oriented Angle Arc (strictly between actual segment rays u1 and u2)
         if (c.kind === 'angle' && c.entityIds.length >= 2) {
           const l1 = maps.lines.get(c.entityIds[0]);
           const l2 = maps.lines.get(c.entityIds[1]);
-          const anchor = getConstraintAnchor(drawing, c);
-          if (l1 && l2 && anchor) {
+          if (l1 && l2) {
             const a1 = maps.points.get(l1.p1Id);
             const b1 = maps.points.get(l1.p2Id);
             const a2 = maps.points.get(l2.p1Id);
             const b2 = maps.points.get(l2.p2Id);
             if (a1 && b1 && a2 && b2) {
-              const vs = worldToScreen(anchor.x, anchor.y);
-              const d1x = b1.x - a1.x;
-              const d1y = b1.y - a1.y;
-              const d2x = b2.x - a2.x;
-              const d2y = b2.y - a2.y;
-              const mid1W = { x: (a1.x + b1.x) * 0.5, y: (a1.y + b1.y) * 0.5 };
-              const mid2W = { x: (a2.x + b2.x) * 0.5, y: (a2.y + b2.y) * 0.5 };
-              const side1 = (mid1W.x - anchor.x) * d1x + (mid1W.y - anchor.y) * d1y;
-              const side2 = (mid2W.x - anchor.x) * d2x + (mid2W.y - anchor.y) * d2y;
-              const flipBoth = side1 < 0 && side2 < 0 ? Math.PI : 0;
-              const ang1 = Math.atan2(-d1y, d1x) + flipBoth;
-              const ang2 = Math.atan2(-d2y, d2x) + flipBoth;
-              let diff = ang2 - ang1;
-              while (diff > Math.PI) diff -= 2 * Math.PI;
-              while (diff < -Math.PI) diff += 2 * Math.PI;
-              const arcR = 32;
-              const rayR = arcR + 8;
-              const startX = vs.x + Math.cos(ang1) * arcR;
-              const startY = vs.y + Math.sin(ang1) * arcR;
-              const endX = vs.x + Math.cos(ang1 + diff) * arcR;
-              const endY = vs.y + Math.sin(ang1 + diff) * arcR;
-              const sweepFlag = diff >= 0 ? 1 : 0;
-              const arcPath = `M ${startX.toFixed(1)} ${startY.toFixed(1)} A ${arcR} ${arcR} 0 0 ${sweepFlag} ${endX.toFixed(1)} ${endY.toFixed(1)}`;
-              const bisector = ang1 + diff * 0.5;
-              const badgePos = staggerBadge(
-                vs.x + Math.cos(bisector) * (arcR + 20),
-                vs.y + Math.sin(bisector) * (arcR + 20),
-                estBadgeW,
-              );
-              return {
-                c,
-                visualKind: 'angle-arc' as const,
-                color,
-                markerKey,
-                badgeBg,
-                textColor,
-                displayLabel,
-                tooltip,
-                isHovered,
-                isSelected,
-                isDriven,
-                isConflicted,
-                measurable,
-                badgePos,
-                vertex: vs,
-                ray1End: {
-                  x: vs.x + Math.cos(ang1) * rayR,
-                  y: vs.y + Math.sin(ang1) * rayR,
-                },
-                ray2End: {
-                  x: vs.x + Math.cos(ang1 + diff) * rayR,
-                  y: vs.y + Math.sin(ang1 + diff) * rayR,
-                },
-                arcPath,
-              };
+              const rays = resolveSegmentAngleRays(a1, b1, a2, b2);
+              if (rays) {
+                const vs = worldToScreen(rays.vertex.x, rays.vertex.y);
+                const ang1 = Math.atan2(-rays.u1.y, rays.u1.x);
+                const ang2 = Math.atan2(-rays.u2.y, rays.u2.x);
+                let diff = ang2 - ang1;
+                while (diff > Math.PI) diff -= 2 * Math.PI;
+                while (diff < -Math.PI) diff += 2 * Math.PI;
+                const bisector = ang1 + diff * 0.5;
+                const baseArcR = 32;
+                const baseBadgeX = vs.x + Math.cos(bisector) * (baseArcR + 20);
+                const baseBadgeY = vs.y + Math.sin(bisector) * (baseArcR + 20);
+                const badgePos = placeBadge(
+                  baseBadgeX + offSx,
+                  baseBadgeY + offSy,
+                  estBadgeW,
+                  hasCustomOffset,
+                );
+
+                // Smoothly adjust arc radius when dragged inside the wedge; otherwise draw leader
+                const badgeAng = Math.atan2(
+                  badgePos.y - vs.y,
+                  badgePos.x - vs.x,
+                );
+                let angDelta = badgeAng - bisector;
+                while (angDelta > Math.PI) angDelta -= 2 * Math.PI;
+                while (angDelta < -Math.PI) angDelta += 2 * Math.PI;
+                const distFromVertex = Math.hypot(
+                  badgePos.x - vs.x,
+                  badgePos.y - vs.y,
+                );
+                const inWedge =
+                  Math.abs(angDelta) <= Math.abs(diff) * 0.5 + 0.2;
+                const arcR =
+                  hasCustomOffset && inWedge
+                    ? Math.max(20, Math.min(90, distFromVertex - 18))
+                    : baseArcR;
+
+                const startX = vs.x + Math.cos(ang1) * arcR;
+                const startY = vs.y + Math.sin(ang1) * arcR;
+                const endX = vs.x + Math.cos(ang1 + diff) * arcR;
+                const endY = vs.y + Math.sin(ang1 + diff) * arcR;
+                const sweepFlag = diff >= 0 ? 1 : 0;
+                const arcPath = `M ${startX.toFixed(1)} ${startY.toFixed(1)} A ${arcR.toFixed(1)} ${arcR.toFixed(1)} 0 0 ${sweepFlag} ${endX.toFixed(1)} ${endY.toFixed(1)}`;
+                const arcMid = {
+                  x: vs.x + Math.cos(bisector) * arcR,
+                  y: vs.y + Math.sin(bisector) * arcR,
+                };
+                const leaderLine =
+                  Math.hypot(badgePos.x - arcMid.x, badgePos.y - arcMid.y) > 26
+                    ? {
+                        x1: arcMid.x,
+                        y1: arcMid.y,
+                        x2: badgePos.x,
+                        y2: badgePos.y,
+                      }
+                    : null;
+
+                // Subtle dashed ray extension lines ONLY when vertex lies outside a segment
+                const buildRayExt = (
+                  pA: DrawingPoint,
+                  pB: DrawingPoint,
+                  u: { x: number; y: number },
+                  ang: number,
+                ): { x1: number; y1: number; x2: number; y2: number } | null => {
+                  const dA =
+                    (pA.x - rays.vertex.x) * u.x + (pA.y - rays.vertex.y) * u.y;
+                  const dB =
+                    (pB.x - rays.vertex.x) * u.x + (pB.y - rays.vertex.y) * u.y;
+                  const minAlong = Math.min(dA, dB);
+                  const maxAlong = Math.max(dA, dB);
+                  if (minAlong > 1e-3) {
+                    const extLenPx = Math.max(
+                      minAlong * view.pxPerInch,
+                      arcR + 6,
+                    );
+                    return {
+                      x1: vs.x,
+                      y1: vs.y,
+                      x2: vs.x + Math.cos(ang) * extLenPx,
+                      y2: vs.y + Math.sin(ang) * extLenPx,
+                    };
+                  }
+                  if (maxAlong * view.pxPerInch < arcR - 1) {
+                    const startLenPx = Math.max(0, maxAlong * view.pxPerInch);
+                    const extLenPx = arcR + 6;
+                    return {
+                      x1: vs.x + Math.cos(ang) * startLenPx,
+                      y1: vs.y + Math.sin(ang) * startLenPx,
+                      x2: vs.x + Math.cos(ang) * extLenPx,
+                      y2: vs.y + Math.sin(ang) * extLenPx,
+                    };
+                  }
+                  return null;
+                };
+
+                const ray1Ext = rays.isParallel
+                  ? null
+                  : buildRayExt(a1, b1, rays.u1, ang1);
+                const ray2Ext = rays.isParallel
+                  ? null
+                  : buildRayExt(a2, b2, rays.u2, ang1 + diff);
+
+                return {
+                  c,
+                  visualKind: 'angle-arc' as const,
+                  color,
+                  markerKey,
+                  badgeBg,
+                  textColor,
+                  displayLabel,
+                  tooltip,
+                  isHovered,
+                  isSelected,
+                  isDriven,
+                  isConflicted,
+                  measurable,
+                  badgePos,
+                  ray1Ext,
+                  ray2Ext,
+                  arcPath,
+                  leaderLine,
+                };
+              }
             }
           }
         }
@@ -2822,13 +3199,21 @@ export function DrawingView() {
             const rimY = cs.y + Math.sin(ang) * rPx;
             const startPt =
               c.kind === 'diameter'
-                ? { x: cs.x - Math.cos(ang) * rPx, y: cs.y - Math.sin(ang) * rPx }
+                ? {
+                    x: cs.x - Math.cos(ang) * rPx,
+                    y: cs.y - Math.sin(ang) * rPx,
+                  }
                 : cs;
-            const badgePos = staggerBadge(
-              rimX + Math.cos(ang) * 20,
-              rimY + Math.sin(ang) * 20,
+            const badgePos = placeBadge(
+              rimX + Math.cos(ang) * 20 + offSx,
+              rimY + Math.sin(ang) * 20 + offSy,
               estBadgeW,
+              hasCustomOffset,
             );
+            const leaderLine =
+              offWorldDist > 0.3
+                ? { x1: rimX, y1: rimY, x2: badgePos.x, y2: badgePos.y }
+                : null;
             return {
               c,
               visualKind: 'radial-dim' as const,
@@ -2846,6 +3231,7 @@ export function DrawingView() {
               badgePos,
               s1: startPt,
               s2: { x: rimX, y: rimY },
+              leaderLine,
               isDiameter: c.kind === 'diameter',
             };
           }
@@ -2866,7 +3252,16 @@ export function DrawingView() {
         } else {
           gy -= 14;
         }
-        const badgePos = staggerBadge(gx, gy, estBadgeW);
+        const badgePos = placeBadge(
+          gx + offSx,
+          gy + offSy,
+          estBadgeW,
+          hasCustomOffset,
+        );
+        const leaderLine =
+          offWorldDist > 0.3
+            ? { x1: as.x, y1: as.y, x2: badgePos.x, y2: badgePos.y }
+            : null;
         return {
           c,
           visualKind: 'glyph' as const,
@@ -2882,6 +3277,7 @@ export function DrawingView() {
           isConflicted,
           measurable,
           badgePos,
+          leaderLine,
         };
       })
       .filter((v): v is NonNullable<typeof v> => v !== null);
@@ -2940,13 +3336,17 @@ export function DrawingView() {
           ? ' [Measure Mode]'
           : '';
       if (pendingPicks.length > 0) {
-        return `${meta?.label ?? drawingTool}${modeTag}: Pick next entity (Esc to cancel)`;
+        return `${meta?.label ?? drawingTool}${modeTag}: Pick next entity (Esc / Space to cancel)`;
       }
-      return `${meta?.label ?? drawingTool}${modeTag}: ${meta?.hint ?? 'Pick entities'} (Esc to cancel)`;
+      return `${meta?.label ?? drawingTool}${modeTag}: ${meta?.hint ?? 'Pick entities'} (Esc / Space to cancel)`;
+    }
+    if (drawingConstraintSubmode) {
+      return 'Constraint Mode (K): Press a constraint shortcut key or click below · Esc / Space to cancel';
     }
     return null;
   }, [
     circleDraft,
+    drawingConstraintSubmode,
     drawingMeasureMode,
     drawingTool,
     lineChain,
@@ -3033,11 +3433,13 @@ export function DrawingView() {
   const formatConstraintEntities = (c: DrawingConstraint): string =>
     c.entityIds.map((id) => entityTagMap.get(id) ?? id.slice(0, 4)).join(' · ');
 
-  const cursorClass = spaceHeld
-    ? 'cursor-grab'
-    : drawingTool === 'select'
-      ? 'cursor-default'
-      : 'cursor-crosshair';
+  const cursorClass = draggingBadgeId
+    ? 'cursor-grabbing'
+    : spaceHeld
+      ? 'cursor-grab'
+      : drawingTool === 'select' && !drawingConstraintSubmode
+        ? 'cursor-default'
+        : 'cursor-crosshair';
 
   const textEditScreenPos = textEdit
     ? worldToScreen(textEdit.worldX, textEdit.worldY)
@@ -3127,7 +3529,8 @@ export function DrawingView() {
             <div className="rounded-lg border border-dashed border-[#2E3440] bg-[#181B20]/60 px-3 py-5 text-center text-[11px] leading-relaxed text-[#9AA2B1]">
               <p className="font-medium text-[#CBD5E1]">No constraints yet</p>
               <p className="mt-1">
-                Sketch geometry on the canvas, then pick a constraint or{' '}
+                Sketch geometry on the canvas, then press{' '}
+                <span className="text-[#F2C97D]">Constraint (K)</span> or{' '}
                 <span className="text-[#38BDF8]">Measure (M)</span> below.
               </p>
             </div>
@@ -3516,7 +3919,7 @@ export function DrawingView() {
                 >
                   <span>Construction (Dashed)</span>
                   <kbd className="rounded bg-[#181B20] px-1 py-px font-mono text-[10px] text-[#9AA2B1]">
-                    K
+                    Q
                   </kbd>
                 </button>
               )}
@@ -3579,6 +3982,11 @@ export function DrawingView() {
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
+          onPointerCancel={() => {
+            setDraggingBadgeId(null);
+            setDragTextPreview(null);
+            dragRef.current = null;
+          }}
           onPointerLeave={() => {
             setCursorWorld(null);
             setHoveredEntityId(null);
@@ -4309,7 +4717,7 @@ export function DrawingView() {
           })()}
 
           {/* Canvas Constraint & Measurement Dimension Lines + Badges */}
-          <g pointerEvents={drawingTool === 'export' ? 'none' : undefined}>
+          <g pointerEvents={badgesPickable ? 'auto' : 'none'}>
             {constraintVisuals.map((vis) => {
               const {
                 c,
@@ -4330,10 +4738,14 @@ export function DrawingView() {
               );
               const pillH = measurable ? 20 : 18;
               const strokeW = isHovered ? 2.2 : 1.3;
+              const isDraggingThis = draggingBadgeId === c.id;
 
               return (
-                <g key={c.id}>
-                  {/* Dimension lines / arcs (non-blocking pointerEvents) */}
+                <g
+                  key={c.id}
+                  pointerEvents={badgesPickable ? 'auto' : 'none'}
+                >
+                  {/* Dimension lines / arcs / leaders (non-blocking pointerEvents) */}
                   <g pointerEvents="none">
                     {vis.visualKind === 'linear-dim' && (
                       <>
@@ -4374,29 +4786,77 @@ export function DrawingView() {
                               : undefined
                           }
                         />
+                        {vis.tailLine && (
+                          <line
+                            x1={vis.tailLine.x1}
+                            y1={vis.tailLine.y1}
+                            x2={vis.tailLine.x2}
+                            y2={vis.tailLine.y2}
+                            stroke={color}
+                            strokeWidth={1}
+                            strokeOpacity={isHovered ? 0.9 : 0.65}
+                            strokeDasharray="3 3"
+                          />
+                        )}
                       </>
                     )}
 
                     {vis.visualKind === 'pt-line-dim' && (
-                      <line
-                        x1={vis.s1.x}
-                        y1={vis.s1.y}
-                        x2={vis.s2.x}
-                        y2={vis.s2.y}
-                        stroke={color}
-                        strokeWidth={strokeW}
-                        strokeDasharray="4 3"
-                        markerStart={
-                          vis.showArrows
-                            ? `url(#dim-arrow-${markerKey}-start)`
-                            : undefined
-                        }
-                        markerEnd={
-                          vis.showArrows
-                            ? `url(#dim-arrow-${markerKey}-end)`
-                            : undefined
-                        }
-                      />
+                      <>
+                        {vis.ext1 && (
+                          <line
+                            x1={vis.ext1.x1}
+                            y1={vis.ext1.y1}
+                            x2={vis.ext1.x2}
+                            y2={vis.ext1.y2}
+                            stroke={color}
+                            strokeWidth={1}
+                            strokeOpacity={isHovered ? 0.95 : 0.5}
+                          />
+                        )}
+                        {vis.ext2 && (
+                          <line
+                            x1={vis.ext2.x1}
+                            y1={vis.ext2.y1}
+                            x2={vis.ext2.x2}
+                            y2={vis.ext2.y2}
+                            stroke={color}
+                            strokeWidth={1}
+                            strokeOpacity={isHovered ? 0.95 : 0.5}
+                          />
+                        )}
+                        <line
+                          x1={vis.o1.x}
+                          y1={vis.o1.y}
+                          x2={vis.o2.x}
+                          y2={vis.o2.y}
+                          stroke={color}
+                          strokeWidth={strokeW}
+                          strokeDasharray="4 3"
+                          markerStart={
+                            vis.showArrows
+                              ? `url(#dim-arrow-${markerKey}-start)`
+                              : undefined
+                          }
+                          markerEnd={
+                            vis.showArrows
+                              ? `url(#dim-arrow-${markerKey}-end)`
+                              : undefined
+                          }
+                        />
+                        {vis.tailLine && (
+                          <line
+                            x1={vis.tailLine.x1}
+                            y1={vis.tailLine.y1}
+                            x2={vis.tailLine.x2}
+                            y2={vis.tailLine.y2}
+                            stroke={color}
+                            strokeWidth={1}
+                            strokeOpacity={isHovered ? 0.9 : 0.65}
+                            strokeDasharray="3 3"
+                          />
+                        )}
+                      </>
                     )}
 
                     {vis.visualKind === 'line-line-dim' && (
@@ -4411,6 +4871,28 @@ export function DrawingView() {
                             strokeWidth={1}
                             strokeOpacity={isHovered ? 0.9 : 0.45}
                             strokeDasharray="3 3"
+                          />
+                        )}
+                        {vis.witness1 && (
+                          <line
+                            x1={vis.witness1.x1}
+                            y1={vis.witness1.y1}
+                            x2={vis.witness1.x2}
+                            y2={vis.witness1.y2}
+                            stroke={color}
+                            strokeWidth={1}
+                            strokeOpacity={isHovered ? 0.9 : 0.5}
+                          />
+                        )}
+                        {vis.witness2 && (
+                          <line
+                            x1={vis.witness2.x1}
+                            y1={vis.witness2.y1}
+                            x2={vis.witness2.x2}
+                            y2={vis.witness2.y2}
+                            stroke={color}
+                            strokeWidth={1}
+                            strokeOpacity={isHovered ? 0.9 : 0.5}
                           />
                         )}
                         <line
@@ -4432,10 +4914,10 @@ export function DrawingView() {
                           strokeOpacity={isHovered ? 0.95 : 0.55}
                         />
                         <line
-                          x1={vis.s1.x}
-                          y1={vis.s1.y}
-                          x2={vis.s2.x}
-                          y2={vis.s2.y}
+                          x1={vis.o1.x}
+                          y1={vis.o1.y}
+                          x2={vis.o2.x}
+                          y2={vis.o2.y}
                           stroke={color}
                           strokeWidth={strokeW}
                           strokeDasharray={isDriven ? '4 3' : undefined}
@@ -4450,31 +4932,47 @@ export function DrawingView() {
                               : undefined
                           }
                         />
+                        {vis.tailLine && (
+                          <line
+                            x1={vis.tailLine.x1}
+                            y1={vis.tailLine.y1}
+                            x2={vis.tailLine.x2}
+                            y2={vis.tailLine.y2}
+                            stroke={color}
+                            strokeWidth={1}
+                            strokeOpacity={isHovered ? 0.9 : 0.65}
+                            strokeDasharray="3 3"
+                          />
+                        )}
                       </>
                     )}
 
                     {vis.visualKind === 'angle-arc' && (
                       <>
-                        <line
-                          x1={vis.vertex.x}
-                          y1={vis.vertex.y}
-                          x2={vis.ray1End.x}
-                          y2={vis.ray1End.y}
-                          stroke={color}
-                          strokeWidth={1}
-                          strokeOpacity={isHovered ? 0.85 : 0.45}
-                          strokeDasharray="3 3"
-                        />
-                        <line
-                          x1={vis.vertex.x}
-                          y1={vis.vertex.y}
-                          x2={vis.ray2End.x}
-                          y2={vis.ray2End.y}
-                          stroke={color}
-                          strokeWidth={1}
-                          strokeOpacity={isHovered ? 0.85 : 0.45}
-                          strokeDasharray="3 3"
-                        />
+                        {vis.ray1Ext && (
+                          <line
+                            x1={vis.ray1Ext.x1}
+                            y1={vis.ray1Ext.y1}
+                            x2={vis.ray1Ext.x2}
+                            y2={vis.ray1Ext.y2}
+                            stroke={color}
+                            strokeWidth={1}
+                            strokeOpacity={isHovered ? 0.85 : 0.45}
+                            strokeDasharray="3 3"
+                          />
+                        )}
+                        {vis.ray2Ext && (
+                          <line
+                            x1={vis.ray2Ext.x1}
+                            y1={vis.ray2Ext.y1}
+                            x2={vis.ray2Ext.x2}
+                            y2={vis.ray2Ext.y2}
+                            stroke={color}
+                            strokeWidth={1}
+                            strokeOpacity={isHovered ? 0.85 : 0.45}
+                            strokeDasharray="3 3"
+                          />
+                        )}
                         <path
                           d={vis.arcPath}
                           fill="none"
@@ -4482,37 +4980,97 @@ export function DrawingView() {
                           strokeWidth={strokeW}
                           strokeDasharray={isDriven ? '4 3' : undefined}
                         />
+                        {vis.leaderLine && (
+                          <line
+                            x1={vis.leaderLine.x1}
+                            y1={vis.leaderLine.y1}
+                            x2={vis.leaderLine.x2}
+                            y2={vis.leaderLine.y2}
+                            stroke={color}
+                            strokeWidth={1}
+                            strokeOpacity={isHovered ? 0.9 : 0.55}
+                            strokeDasharray="3 3"
+                          />
+                        )}
                       </>
                     )}
 
                     {vis.visualKind === 'radial-dim' && (
+                      <>
+                        <line
+                          x1={vis.s1.x}
+                          y1={vis.s1.y}
+                          x2={vis.s2.x}
+                          y2={vis.s2.y}
+                          stroke={color}
+                          strokeWidth={strokeW}
+                          strokeDasharray={isDriven ? '4 3' : undefined}
+                          markerStart={
+                            vis.isDiameter
+                              ? `url(#dim-arrow-${markerKey}-start)`
+                              : undefined
+                          }
+                          markerEnd={`url(#dim-arrow-${markerKey}-end)`}
+                        />
+                        {vis.leaderLine && (
+                          <line
+                            x1={vis.leaderLine.x1}
+                            y1={vis.leaderLine.y1}
+                            x2={vis.leaderLine.x2}
+                            y2={vis.leaderLine.y2}
+                            stroke={color}
+                            strokeWidth={1}
+                            strokeOpacity={isHovered ? 0.9 : 0.55}
+                            strokeDasharray="3 3"
+                          />
+                        )}
+                      </>
+                    )}
+
+                    {vis.visualKind === 'glyph' && vis.leaderLine && (
                       <line
-                        x1={vis.s1.x}
-                        y1={vis.s1.y}
-                        x2={vis.s2.x}
-                        y2={vis.s2.y}
+                        x1={vis.leaderLine.x1}
+                        y1={vis.leaderLine.y1}
+                        x2={vis.leaderLine.x2}
+                        y2={vis.leaderLine.y2}
                         stroke={color}
-                        strokeWidth={strokeW}
-                        strokeDasharray={isDriven ? '4 3' : undefined}
-                        markerStart={
-                          vis.isDiameter
-                            ? `url(#dim-arrow-${markerKey}-start)`
-                            : undefined
-                        }
-                        markerEnd={`url(#dim-arrow-${markerKey}-end)`}
+                        strokeWidth={1}
+                        strokeOpacity={isHovered ? 0.9 : 0.55}
+                        strokeDasharray="3 3"
                       />
                     )}
                   </g>
 
-                  {/* Interactive Hoverable / Clickable Constraint Badge */}
+                  {/* Interactive Hoverable / Draggable / Double-Clickable Constraint Badge */}
                   <g
                     data-testid={`drawing-constraint-badge-${c.id}`}
                     data-highlighted={isHovered ? 'true' : 'false'}
+                    pointerEvents={badgesPickable ? 'auto' : 'none'}
+                    style={{ pointerEvents: badgesPickable ? 'auto' : 'none' }}
                     transform={`translate(${badgePos.x}, ${badgePos.y})`}
-                    onMouseEnter={() => setDrawingHoveredConstraintId(c.id)}
-                    onMouseLeave={() => setDrawingHoveredConstraintId(null)}
-                    onPointerDown={(e) => e.stopPropagation()}
+                    onMouseEnter={() => {
+                      if (!badgesPickable) return;
+                      setDrawingHoveredConstraintId(c.id);
+                    }}
+                    onMouseLeave={() => {
+                      if (!badgesPickable) return;
+                      setDrawingHoveredConstraintId(null);
+                    }}
+                    onPointerDown={(e) => handleBadgePointerDown(e, c)}
                     onClick={(e) => {
+                      if (!badgesPickable) return;
+                      e.stopPropagation();
+                      if (suppressNextBadgeClickRef.current) {
+                        suppressNextBadgeClickRef.current = false;
+                        return;
+                      }
+                      setSelectedDrawingConstraintId(c.id);
+                      if (drawingSelectedIds.length > 0) {
+                        setDrawingSelectedIds([]);
+                      }
+                    }}
+                    onDoubleClick={(e) => {
+                      if (!badgesPickable) return;
                       e.stopPropagation();
                       setSelectedDrawingConstraintId(c.id);
                       if (drawingSelectedIds.length > 0) {
@@ -4522,7 +5080,13 @@ export function DrawingView() {
                         startCanvasBadgeEdit(c, badgePos.x, badgePos.y);
                       }
                     }}
-                    className="cursor-pointer"
+                    className={
+                      badgesPickable
+                        ? isDraggingThis
+                          ? 'cursor-grabbing'
+                          : 'cursor-grab'
+                        : undefined
+                    }
                   >
                     <title>{vis.tooltip}</title>
                     {(isHovered || isSelected) && (
@@ -4637,6 +5201,8 @@ export function DrawingView() {
               data-testid="drawing-canvas-value-input"
               aria-label="Edit canvas dimension value"
               value={canvasBadgeEdit.draft}
+              onPointerDown={(e) => e.stopPropagation()}
+              onMouseDown={(e) => e.stopPropagation()}
               onChange={(e) =>
                 setCanvasBadgeEdit((prev) =>
                   prev ? { ...prev, draft: e.target.value, error: false } : null,
@@ -4792,13 +5358,13 @@ export function DrawingView() {
             />
           </button>
 
-          {/* Construction (K) Toggle */}
+          {/* Construction (Q) Toggle */}
           <button
             type="button"
             data-testid="drawing-construction-toggle"
             aria-pressed={constructionDrawMode}
             onClick={handleToggleConstruction}
-            title="Toggle dashed construction mode / selected entities (K)"
+            title="Toggle dashed construction mode / selected entities (Q)"
             className={`flex cursor-pointer items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium shadow-sm transition-colors ${
               constructionDrawMode
                 ? 'border-[#38BDF8] bg-[#38BDF8]/15 text-[#BAE6FD]'
@@ -4807,7 +5373,7 @@ export function DrawingView() {
           >
             <span>Construction</span>
             <kbd className="rounded bg-[#181B20] px-1 py-px font-mono text-[10px] text-[#9AA2B1]">
-              K
+              Q
             </kbd>
           </button>
 
@@ -4824,131 +5390,188 @@ export function DrawingView() {
           </button>
         </div>
 
-        {/* Compact Bottom Floating Toolbar: Draw Tools + Constraints & Measure */}
+        {/* Compact Bottom Floating Toolbar: Normal Unified Row OR Vim-Style Constraint Submode */}
         <div className="pointer-events-none absolute inset-x-3 bottom-3 z-20 flex justify-center">
           <div
             data-testid="drawing-toolbar"
             className="pointer-events-auto flex max-w-full flex-col items-center gap-1.5 rounded-xl border border-[#2E3440] bg-[#20242B]/95 px-2.5 py-2 shadow-2xl backdrop-blur-xs"
           >
-            {/* Row 1: Draw Tools & Smart Measure */}
-            <div className="flex flex-wrap items-center justify-center gap-1">
-              {DRAW_TOOL_BUTTONS.map((btn) => {
-                const active = drawingTool === btn.id;
-                return (
-                  <button
-                    key={btn.id}
-                    type="button"
-                    data-testid={`drawing-tool-${btn.id}`}
-                    aria-pressed={active}
-                    title={`${btn.label} (${btn.shortcut})`}
-                    onClick={() => activateDrawTool(btn.id)}
-                    className={`flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                      active
-                        ? 'bg-[#E08E45] text-[#181B20] shadow-xs'
-                        : 'bg-[#181B20] text-[#E6E8EC] ring-1 ring-[#2E3440] hover:bg-[#262B34]'
-                    }`}
-                  >
-                    <span>{btn.label}</span>
-                    <kbd
-                      className={`rounded px-1 py-px font-mono text-[10px] font-semibold ${
+            {!inConstraintSubmode ? (
+              /* Normal Mode: Single Unified Tool Row (uniform styling, no cyan tint, no divider) */
+              <div
+                data-testid="drawing-normal-dock"
+                className="flex flex-wrap items-center justify-center gap-1"
+              >
+                {DRAW_TOOL_BUTTONS.map((btn) => {
+                  const active = drawingTool === btn.id;
+                  return (
+                    <button
+                      key={btn.id}
+                      type="button"
+                      data-testid={`drawing-tool-${btn.id}`}
+                      aria-pressed={active}
+                      title={`${btn.label} (${btn.shortcut})`}
+                      onClick={() => activateDrawTool(btn.id)}
+                      className={`flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                         active
-                          ? 'bg-[#181B20]/15 text-[#181B20]'
-                          : 'bg-[#262B34] text-[#9AA2B1]'
+                          ? 'bg-[#E08E45] text-[#181B20] shadow-xs'
+                          : 'bg-[#181B20] text-[#E6E8EC] ring-1 ring-[#2E3440] hover:bg-[#262B34]'
                       }`}
                     >
-                      {btn.shortcut}
-                    </kbd>
-                  </button>
-                );
-              })}
+                      <span>{btn.label}</span>
+                      <kbd
+                        className={`rounded px-1 py-px font-mono text-[10px] font-semibold ${
+                          active
+                            ? 'bg-[#181B20]/15 text-[#181B20]'
+                            : 'bg-[#262B34] text-[#9AA2B1]'
+                        }`}
+                      >
+                        {btn.shortcut}
+                      </kbd>
+                    </button>
+                  );
+                })}
 
-              <span className="mx-1 h-4 w-px bg-[#2E3440]" />
-
-              <button
-                type="button"
-                data-testid="drawing-tool-measure"
-                aria-pressed={drawingTool === 'measure'}
-                title="Smart Non-Driving Measurement (M)"
-                onClick={() => handleSelectConstraintOrMeasureTool('measure')}
-                className={`flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                  drawingTool === 'measure'
-                    ? 'bg-[#38BDF8] text-[#14171C] shadow-xs'
-                    : 'bg-[#112533] text-[#7DD3FC] ring-1 ring-[#38BDF8]/40 hover:bg-[#163447]'
-                }`}
-              >
-                <span>Measure</span>
-                <kbd
-                  className={`rounded px-1 py-px font-mono text-[10px] font-semibold ${
+                <button
+                  type="button"
+                  data-testid="drawing-tool-measure"
+                  aria-pressed={drawingTool === 'measure'}
+                  title="Smart Non-Driving Measurement (M)"
+                  onClick={() => handleSelectConstraintOrMeasureTool('measure')}
+                  className={`flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                     drawingTool === 'measure'
-                      ? 'bg-[#14171C]/15 text-[#14171C]'
-                      : 'bg-[#0C1D29] text-[#7DD3FC]'
+                      ? 'bg-[#E08E45] text-[#181B20] shadow-xs'
+                      : 'bg-[#181B20] text-[#E6E8EC] ring-1 ring-[#2E3440] hover:bg-[#262B34]'
                   }`}
                 >
-                  M
-                </kbd>
-              </button>
-
-              <button
-                type="button"
-                data-testid="drawing-tool-export"
-                aria-pressed={drawingTool === 'export'}
-                title="Export closed shape to Cut Editor (X)"
-                onClick={() =>
-                  activateDrawTool(drawingTool === 'export' ? 'select' : 'export')
-                }
-                className={`flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                  drawingTool === 'export'
-                    ? 'bg-[#E08E45] text-[#181B20] shadow-xs'
-                    : 'bg-[#2B2014] text-[#F2C97D] ring-1 ring-[#E08E45]/45 hover:bg-[#3A2A19]'
-                }`}
-              >
-                <span>Export</span>
-                <kbd
-                  className={`rounded px-1 py-px font-mono text-[10px] font-semibold ${
-                    drawingTool === 'export'
-                      ? 'bg-[#181B20]/15 text-[#181B20]'
-                      : 'bg-[#181B20]/70 text-[#F2C97D]'
-                  }`}
-                >
-                  X
-                </kbd>
-              </button>
-            </div>
-
-            {/* Row 2: All 14 Constraint Tools */}
-            <div className="flex flex-wrap items-center justify-center gap-1 border-t border-[#2E3440]/80 pt-1.5">
-              {CONSTRAINT_META_LIST.map((meta) => {
-                const active = drawingTool === meta.kind;
-                const isMeasureStyled =
-                  drawingMeasureMode && isMeasurableConstraintKind(meta.kind);
-                return (
-                  <button
-                    key={meta.kind}
-                    type="button"
-                    data-testid={`drawing-tool-${meta.kind}`}
-                    aria-pressed={active}
-                    title={`${meta.label}: ${meta.hint}`}
-                    onClick={() =>
-                      handleSelectConstraintOrMeasureTool(meta.kind)
-                    }
-                    className={`flex cursor-pointer items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                      active
-                        ? isMeasureStyled
-                          ? 'bg-[#38BDF8] text-[#14171C]'
-                          : 'bg-[#E08E45] text-[#181B20]'
-                        : isMeasureStyled
-                          ? 'bg-[#112533]/80 text-[#7DD3FC] ring-1 ring-[#38BDF8]/30 hover:bg-[#163447]'
-                          : 'bg-[#181B20] text-[#CBD5E1] ring-1 ring-[#2E3440] hover:border-[#454E5E] hover:bg-[#262B34]'
+                  <span>Measure</span>
+                  <kbd
+                    className={`rounded px-1 py-px font-mono text-[10px] font-semibold ${
+                      drawingTool === 'measure'
+                        ? 'bg-[#181B20]/15 text-[#181B20]'
+                        : 'bg-[#262B34] text-[#9AA2B1]'
                     }`}
                   >
-                    <span className="flex items-center opacity-85">
-                      <ConstraintGlyphSvg kind={meta.kind} size={11} />
-                    </span>
-                    <span>{meta.shortLabel}</span>
-                  </button>
-                );
-              })}
-            </div>
+                    M
+                  </kbd>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="drawing-tool-constraint"
+                  aria-pressed={inConstraintSubmode}
+                  title="Constraint Submode (K)"
+                  onClick={handleEnterConstraintSubmode}
+                  className={`flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                    inConstraintSubmode
+                      ? 'bg-[#E08E45] text-[#181B20] shadow-xs'
+                      : 'bg-[#181B20] text-[#E6E8EC] ring-1 ring-[#2E3440] hover:bg-[#262B34]'
+                  }`}
+                >
+                  <span>Constraint</span>
+                  <kbd
+                    className={`rounded px-1 py-px font-mono text-[10px] font-semibold ${
+                      inConstraintSubmode
+                        ? 'bg-[#181B20]/15 text-[#181B20]'
+                        : 'bg-[#262B34] text-[#9AA2B1]'
+                    }`}
+                  >
+                    K
+                  </kbd>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="drawing-tool-export"
+                  aria-pressed={drawingTool === 'export'}
+                  title="Export closed shape to Cut Editor (X)"
+                  onClick={() =>
+                    activateDrawTool(
+                      drawingTool === 'export' ? 'select' : 'export',
+                    )
+                  }
+                  className={`flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                    drawingTool === 'export'
+                      ? 'bg-[#E08E45] text-[#181B20] shadow-xs'
+                      : 'bg-[#181B20] text-[#E6E8EC] ring-1 ring-[#2E3440] hover:bg-[#262B34]'
+                  }`}
+                >
+                  <span>Export</span>
+                  <kbd
+                    className={`rounded px-1 py-px font-mono text-[10px] font-semibold ${
+                      drawingTool === 'export'
+                        ? 'bg-[#181B20]/15 text-[#181B20]'
+                        : 'bg-[#262B34] text-[#9AA2B1]'
+                    }`}
+                  >
+                    X
+                  </kbd>
+                </button>
+              </div>
+            ) : (
+              /* Constraint Submode: ONLY the 15 Constraint Tools + Esc/Space exit chip */
+              <div
+                data-testid="drawing-constraint-dock"
+                className="flex flex-wrap items-center justify-center gap-1"
+              >
+                {CONSTRAINT_META_LIST.map((meta) => {
+                  const active = drawingTool === meta.kind;
+                  const isMeasureStyled =
+                    drawingMeasureMode && isMeasurableConstraintKind(meta.kind);
+                  return (
+                    <button
+                      key={meta.kind}
+                      type="button"
+                      data-testid={`drawing-tool-${meta.kind}`}
+                      aria-pressed={active}
+                      title={`${meta.label} (${meta.shortcut}): ${meta.hint}`}
+                      onClick={() =>
+                        handleSelectConstraintOrMeasureTool(meta.kind)
+                      }
+                      className={`flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+                        active
+                          ? isMeasureStyled
+                            ? 'bg-[#38BDF8] text-[#14171C] shadow-xs'
+                            : 'bg-[#E08E45] text-[#181B20] shadow-xs'
+                          : isMeasureStyled
+                            ? 'bg-[#112533]/80 text-[#7DD3FC] ring-1 ring-[#38BDF8]/30 hover:bg-[#163447]'
+                            : 'bg-[#181B20] text-[#E6E8EC] ring-1 ring-[#2E3440] hover:bg-[#262B34]'
+                      }`}
+                    >
+                      <span className="flex items-center opacity-85">
+                        <ConstraintGlyphSvg kind={meta.kind} size={11} />
+                      </span>
+                      <span>{meta.shortLabel}</span>
+                      <kbd
+                        className={`rounded px-1 py-px font-mono text-[9.5px] font-semibold ${
+                          active
+                            ? 'bg-[#181B20]/15 text-[#181B20]'
+                            : 'bg-[#262B34] text-[#9AA2B1]'
+                        }`}
+                      >
+                        {meta.shortcut}
+                      </kbd>
+                    </button>
+                  );
+                })}
+
+                <button
+                  type="button"
+                  data-testid="drawing-constraint-submode-exit"
+                  title="Exit Constraint Submode (Esc / Space)"
+                  onClick={handleExitConstraintSubmode}
+                  className="ml-1 flex cursor-pointer items-center gap-1 rounded-md border border-[#2E3440] bg-[#181B20] px-2 py-1 text-[10.5px] font-medium text-[#9AA2B1] transition-colors hover:border-[#E08E45]/60 hover:text-[#E6E8EC]"
+                >
+                  <kbd className="rounded bg-[#262B34] px-1 py-px font-mono text-[9.5px] text-[#CBD5E1]">
+                    Esc
+                  </kbd>
+                  <span>/</span>
+                  <kbd className="rounded bg-[#262B34] px-1 py-px font-mono text-[9.5px] text-[#CBD5E1]">
+                    Space
+                  </kbd>
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </div>

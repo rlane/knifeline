@@ -139,8 +139,8 @@ describe('projectStore', () => {
     expect(originalLegA).toBeDefined();
     expect(store.isPartOrphaned('leg_a')).toBe(false);
 
-    // Introduce a DSL typo that drops `leg_a`
-    store.setCutScript(`stock 2x4 8'\ncrosscut 32 1/2" -> crossmember, _\n`);
+    // Introduce a DSL edit that drops `leg_a`
+    store.setCutScript(`stock 2x4 8'\ncrosscut 32 1/2" as crossmember\n`);
 
     const afterTypo = useProjectStore.getState();
     expect(afterTypo.isDirty).toBe(true);
@@ -157,7 +157,7 @@ describe('projectStore', () => {
 
     // Fix the DSL — leg_a recovers and is no longer orphaned
     afterTypo.setCutScript(
-      `stock 2x4 8'\ncrosscut 30" bevel 15 -> leg_a, @\ncrosscut 32 1/2" -> crossmember, _\n`,
+      `stock 2x4 8'\ncrosscut 30" bevel 15 as leg_a\ncrosscut 32 1/2" as crossmember\n`,
     );
     const recovered = useProjectStore.getState();
     expect(recovered.isPartOrphaned('leg_a')).toBe(false);
@@ -561,7 +561,7 @@ describe('projectStore', () => {
     store.newProject();
     useProjectStore
       .getState()
-      .setCutScript(`stock 2x4\ncrosscut 24" -> rail, _\n`);
+      .setCutScript(`stock 2x4\ncrosscut 24" as rail\n`);
 
     const state = useProjectStore.getState();
     expect(state.instances).toHaveLength(0);
@@ -962,7 +962,7 @@ function makeSampleProjectFile(name: string, lengthIn = 40): ProjectFile {
       gridSnap: { enabled: true, step: 0.125 },
       angleSnap: { enabled: true, stepDeg: 15 },
     },
-    cutScript: `stock 2x4 8'\ncrosscut ${lengthIn}" -> beam, _\n`,
+    cutScript: `stock 2x4 8'\ncrosscut ${lengthIn}" as beam\n`,
     assembly: {
       instances: [
         {
@@ -1722,7 +1722,7 @@ describe('projectStore 2D parametric drawing mode', () => {
     const block = [
       '# Exported from Drawing: exported_brace',
       'stock 2x4',
-      'crosscut 24" -> exported_brace, _',
+      'crosscut 24" as exported_brace',
     ].join('\n');
 
     useProjectStore.getState().appendCutScriptBlock(block);

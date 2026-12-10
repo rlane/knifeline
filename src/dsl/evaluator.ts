@@ -51,9 +51,9 @@ export const DEFAULT_STOCK_Z_GAP = 10.0;
 export const SAWHORSE_DSL = `# Sawhorse top beam, legs, and braces from 2x4 stock
 stock 2x4 8'
 trim left 1/4"
-crosscut 32" miter 15 -> leg, @
-crosscut 36" -> top_beam, @
-crosscut 14" -> brace, _
+crosscut 32" miter 15 as leg
+crosscut 36" as top_beam
+crosscut 14" as brace
 
 # Angle the opposite end of the leg parallel to the first cut (0" long-point trim)
 select leg
@@ -61,7 +61,7 @@ trim left 0" miter 15
 
 # Gussets from 1x6 stock
 stock 1x6 4'
-crosscut 10" miter 45 -> gusset, _
+crosscut 10" miter 45 as gusset
 select gusset
 trim left 0" miter -45
 `;
@@ -83,7 +83,7 @@ function normalizeRollDeg(deg: number): RollAngle {
 
 interface WorkingPiece {
   key: string;
-  /** User-facing part name if named, or undefined if anonymous (`@` / unnamed stock) */
+  /** User-facing part name if named, or undefined if anonymous (unnamed remainder / stock) */
   name?: string;
   discarded: boolean;
   stockIndex: number;

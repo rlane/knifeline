@@ -30,7 +30,7 @@ function makeProject(name = 'Shop Bench'): ProjectFile {
       gridSnap: { enabled: true, step: 0.125 },
       angleSnap: { enabled: true, stepDeg: 15 },
     },
-    cutScript: "stock 2x4 8'\ncrosscut 36\" -> rail, _\n",
+    cutScript: "stock 2x4 8'\ncrosscut 36\" as rail\n",
     assembly: {
       instances: [
         {

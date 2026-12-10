@@ -13,7 +13,7 @@
       "stepDeg": 15
     }
   },
-  "cutScript": "# Legs & I-beam crossmembers (2 legs share one 15° bevel cut + 1 crossmember per 8' board)\nstock 2x4\ncrosscut 31 3/4\" bevel 15 -> leg_a, @\ncrosscut 31 3/4\" -> leg_b, @\ncrosscut 32 1/2\" -> crossmember, _\n\n# Trapezoidal leg gussets (9-1/4\" long point, opposite 15° miters across the 3-1/2\" face)\nstock 2x4\ntrim left 0\" miter -15\ncrosscut 9 3/8\" miter 15 -> gusset, _",
+  "cutScript": "# Legs & I-beam crossmembers (2 legs share one 15° bevel cut + 1 crossmember per 8' board)\nstock 2x4\ncrosscut 31 3/4\" bevel 15 as leg_a\ncrosscut 31 3/4\" as leg_b\ncrosscut 32 1/2\" as crossmember\n\n# Trapezoidal leg gussets (9-1/4\" long point, opposite 15° miters across the 3-1/2\" face)\nstock 2x4\ntrim left 0\" miter -15\ncrosscut 9 3/8\" miter 15 as gusset",
   "assembly": {
     "instances": [
       {

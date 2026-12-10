@@ -23,7 +23,7 @@ function makeValidProject(): ProjectFile {
       gridSnap: { enabled: true, step: 0.125 },
       angleSnap: { enabled: true, stepDeg: 15 },
     },
-    cutScript: 'stock 2x4 8\'\ncrosscut 32" miter 15 -> leg, @\n',
+    cutScript: 'stock 2x4 8\'\ncrosscut 32" miter 15 as leg\n',
     assembly: {
       instances: [
         {

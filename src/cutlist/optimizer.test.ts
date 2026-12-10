@@ -770,7 +770,7 @@ describe('extractTopDownOutline — true 2D cut shapes & bevel creases', () => {
   it('extracts a 5-vertex chamfered pentagon for a negative-trim dog-ear chamfer', () => {
     const dsl = `
 stock 2x4 4'
-crosscut 24" -> ear, _
+crosscut 24" as ear
 select ear
 trim left -2.5" miter 45
 `;
@@ -793,7 +793,7 @@ trim left -2.5" miter 45
   it('extracts a rectangular outline plus a vertical bevel crease line for a pure 45° bevel cut', () => {
     const dsl = `
 stock 2x4 4'
-crosscut 24" bevel 45 -> beveled_rail, _
+crosscut 24" bevel 45 as beveled_rail
 `;
     const evalRes = evaluateCutScript(dsl, 0.125);
     expect(evalRes.diagnostics).toEqual([]);
@@ -824,11 +824,12 @@ crosscut 24" bevel 45 -> beveled_rail, _
 describe('BoardCutStep per-cut shop checklist generation', () => {
   it('emits every physical cut (including negative-offset trim) on the exact user example', () => {
     const dsl = `stock 2x4 8'
-crosscut 12" miter -45 -> @a, rem
+crosscut 12" miter -45 as a, rem
+select a
 trim right -1" miter 45
 select rem
 trim left 0" miter 45
-crosscut 12" -> b, _`;
+crosscut 12" as b`;
 
     const evalRes = evaluateCutScript(dsl, 0.125);
     expect(evalRes.diagnostics).toEqual([]);
@@ -896,7 +897,7 @@ crosscut 12" -> b, _`;
   it('emits exact 2 steps for a single left-miter + square crosscut piece', () => {
     const dsl = `stock 2x4 8'
 trim left 0" miter 45
-crosscut 12" -> b_clean, _`;
+crosscut 12" as b_clean`;
 
     const evalRes = evaluateCutScript(dsl, 0.125);
     expect(evalRes.diagnostics).toEqual([]);
@@ -919,7 +920,7 @@ crosscut 12" -> b_clean, _`;
 
   it('preserves primary Square end and emits negative-offset left dog-ear trim step', () => {
     const dsl = `stock 2x4 4'
-crosscut 24" -> ear, _
+crosscut 24" as ear
 select ear
 trim left -2.5" miter 45`;
 
@@ -950,8 +951,9 @@ trim left -2.5" miter 45`;
   it('emits board-level rip step, square-off step after angled piece, and use-full for uncut stock', () => {
     // 1. Ripped board
     const ripDsl = `stock 2x4 8'
-rip 1.5" -> @strip, _
-crosscut 24" -> cleat, _`;
+rip 1.5" as _strip
+select _strip
+crosscut 24" as cleat`;
     const ripEval = evaluateCutScript(ripDsl, 0.125);
     const ripCutList = optimizeCutList(ripEval.parts, makeInstances('cleat', 1), 0.125);
     expect(ripCutList.boards[0].steps[0]).toEqual({
@@ -1004,11 +1006,12 @@ crosscut 24" -> cleat, _`;
 
 describe('Stock-Unit grouping — indivisible stock commands & shared cuts', () => {
   const AB_CHEVRON_DSL = `stock 2x4 8'
-crosscut 12" miter -45 -> @a, rem
+crosscut 12" miter -45 as a, rem
+select a
 trim right -1" miter 45
 select rem
 trim left 0" miter 45
-crosscut 12" -> b, _`;
+crosscut 12" as b`;
 
   it('keeps pieces from a single stock command in exact stock order with nested shared cuts (a before b)', () => {
     const evalRes = evaluateCutScript(AB_CHEVRON_DSL, 0.125);
@@ -1161,16 +1164,16 @@ crosscut 12" -> b, _`;
   it('packs multiple separate stock commands optimally onto 8-foot boards without splitting any stock unit', () => {
     const dsl = `
 stock 2x4 8'
-crosscut 15" -> s0_short, @
-crosscut 25" -> s0_long, _
+crosscut 15" as s0_short
+crosscut 25" as s0_long
 
 stock 2x4 8'
-crosscut 12" -> s1_short, @
-crosscut 38" -> s1_long, _
+crosscut 12" as s1_short
+crosscut 38" as s1_long
 
 stock 2x4 8'
-crosscut 20" -> s2_first, @
-crosscut 25" -> s2_second, _
+crosscut 20" as s2_first
+crosscut 25" as s2_second
 `;
     const evalRes = evaluateCutScript(dsl, 0.125);
     expect(evalRes.diagnostics).toEqual([]);
@@ -1210,8 +1213,8 @@ crosscut 25" -> s2_second, _
   it('omits duplicate left-end miter step on shared crosscut, but emits trim step when left angle differs', () => {
     // Shared -45° crosscut with no extra trims -> exact 2 steps total
     const sharedDsl = `stock 2x4 8'
-crosscut 12" miter -45 -> shared_a, @
-crosscut 12" -> shared_b, _`;
+crosscut 12" miter -45 as shared_a
+crosscut 12" as shared_b`;
     const sharedEval = evaluateCutScript(sharedDsl, 0.125);
     expect(sharedEval.diagnostics).toEqual([]);
     const sharedRes = optimizeCutList(
@@ -1227,9 +1230,9 @@ crosscut 12" -> shared_b, _`;
 
     // Different angle on second piece's left end -> MUST still emit a left-end trim step
     const diffAngleDsl = `stock 2x4 8'
-crosscut 16" miter 15 -> first_p, @
+crosscut 16" miter 15 as first_p
 trim left 1" miter -15
-crosscut 16" -> second_p, _`;
+crosscut 16" as second_p`;
     const diffEval = evaluateCutScript(diffAngleDsl, 0.125);
     expect(diffEval.diagnostics).toEqual([]);
     const diffRes = optimizeCutList(
@@ -1248,9 +1251,10 @@ crosscut 16" -> second_p, _`;
   it('keeps crosscuts from one ripped strip together in stock order while keeping side-by-side rip strips separate', () => {
     // 1. Single ripped strip crosscut into short then long cleat -> stays in stock order
     const stripDsl = `stock 2x4 8'
-rip 1.5" -> @strip, _
-crosscut 18" -> short_cleat, @
-crosscut 30" -> long_cleat, _`;
+rip 1.5" as _strip
+select _strip
+crosscut 18" as short_cleat
+crosscut 30" as long_cleat`;
     const stripEval = evaluateCutScript(stripDsl, 0.125);
     expect(stripEval.diagnostics).toEqual([]);
     const stripRes = optimizeCutList(
@@ -1263,8 +1267,8 @@ crosscut 30" -> long_cleat, _`;
 
     // 2. Two side-by-side 48" ripped strips from the same stock -> placed sequentially, never overlapping at x = 0
     const twoLaneDsl = `stock 2x4 4'
-rip 1.5" -> lane_a, @
-rip 1.5" -> lane_b, _`;
+rip 1.5" as lane_a
+rip 1.5" as lane_b`;
     const twoLaneEval = evaluateCutScript(twoLaneDsl, 0.125);
     expect(twoLaneEval.diagnostics).toEqual([]);
     const twoLaneRes = optimizeCutList(
@@ -1279,7 +1283,8 @@ rip 1.5" -> lane_b, _`;
 
 describe('Rolled cuts & explicit Roll steps in cut list', () => {
   const PYRAMID_POST_DSL = `stock 4x4 4'
-crosscut 12" -> @post, _
+crosscut 12" as post
+select post
 trim left -1 3/4" miter 45
 roll
 trim left -1 3/4" miter 45
@@ -1359,8 +1364,9 @@ trim left -1 3/4" miter 45`;
   it('notes resawn 2x4 thickness rips cleanly in BoardCutPlan and steps (Roll 90° -> Rip to 3/4" thick)', () => {
     const resawDsl = `stock 2x4 8'
 roll
-rip 3/4" -> @thin, _
-crosscut 24" -> slat, _`;
+rip 3/4" as _thin
+select _thin
+crosscut 24" as slat`;
     const evalRes = evaluateCutScript(resawDsl, 0.125);
     expect(evalRes.diagnostics).toEqual([]);
 
@@ -1394,11 +1400,11 @@ crosscut 24" -> slat, _`;
   it('computes shortest 90° roll turns (Roll -90° and Roll 180°) for rolled angled cuts', () => {
     const dsl = `stock 2x4 8'
 roll -90
-crosscut 20" miter 30 -> left_rolled, _
+crosscut 20" miter 30 as left_rolled
 
 stock 2x4 8'
 roll 180
-crosscut 20" miter 30 -> flipped, _`;
+crosscut 20" miter 30 as flipped`;
     const evalRes = evaluateCutScript(dsl, 0.125);
     expect(evalRes.diagnostics).toEqual([]);
 

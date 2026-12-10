@@ -88,7 +88,7 @@ function getEvaluatedTopDownPolygon(part: ConvexPart): {
 // ---------------------------------------------------------------------------
 
 describe('Drawing -> Cut DSL export engine', () => {
-  it('1. exports a simple 24" x 3.5" rectangle as stock 2x4 + crosscut 24" -> part, _', () => {
+  it('1. exports a simple 24" x 3.5" rectangle as stock 2x4 + crosscut 24" as part', () => {
     const { doc } = createParametricRectangle(createEmptyDrawing(), 0, 0, 24, 3.5);
 
     const hit = hitTestDrawingExportTarget(doc, 12, 1.75);
@@ -115,7 +115,7 @@ describe('Drawing -> Cut DSL export engine', () => {
     expect(dsl).toContain('# Exported from Drawing: part');
     expect(dsl).toContain('stock 2x4');
     expect(dsl).not.toContain("8'");
-    expect(dsl).toContain('crosscut 24" -> part, _');
+    expect(dsl).toContain('crosscut 24" as part');
 
     const evalRes = evaluateCutScript(dsl);
     expect(evalRes.diagnostics).toEqual([]);
@@ -192,7 +192,7 @@ describe('Drawing -> Cut DSL export engine', () => {
     const dsl = analysis.buildDsl('brace');
     expect(dsl).toContain('stock 2x4');
     expect(dsl).toMatch(/trim left 0" miter 52\.67/);
-    expect(dsl).toMatch(/crosscut 37\.573" miter 52\.67 -> brace, _/);
+    expect(dsl).toMatch(/crosscut 37\.573" miter 52\.67 as brace/);
 
     const evalRes = evaluateCutScript(dsl);
     expect(evalRes.diagnostics).toEqual([]);
@@ -222,8 +222,9 @@ describe('Drawing -> Cut DSL export engine', () => {
 
     const dsl = analysis.buildDsl('apron');
     expect(dsl).toContain('stock 2x6');
-    expect(dsl).toContain('rip 4 1/4" from back -> @, _');
-    expect(dsl).toContain('crosscut 30" -> apron, _');
+    expect(dsl).toContain('rip 4 1/4" from back as _strip');
+    expect(dsl).toContain('select _strip');
+    expect(dsl).toContain('crosscut 30" as apron');
 
     const evalRes = evaluateCutScript(dsl);
     expect(evalRes.diagnostics).toEqual([]);
@@ -292,7 +293,7 @@ describe('Drawing -> Cut DSL export engine', () => {
 
     const dsl = analysis.buildDsl('long_beam');
     expect(dsl).toContain("stock 2x4 10'");
-    expect(dsl).toContain('crosscut 110" -> long_beam, _');
+    expect(dsl).toContain('crosscut 110" as long_beam');
 
     const evalRes = evaluateCutScript(dsl);
     expect(evalRes.diagnostics).toEqual([]);
@@ -479,9 +480,9 @@ describe('Drawing -> Cut DSL export engine', () => {
 # Existing workshop project
 stock 2x4 as full_stud
 stock 2x6 10'
-crosscut 24" -> drawing_part_1, @
-crosscut 18" -> @leg_a, _scrap
-rip 2 1/2" from back -> rail, _
+crosscut 24" as drawing_part_1
+crosscut 18" as leg_a, _scrap
+rip 2 1/2" from back as rail
 `;
 
     // Suggests next unused numbered name

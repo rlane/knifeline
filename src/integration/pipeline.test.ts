@@ -280,10 +280,10 @@ describe('Headless end-to-end CAD pipeline integration', () => {
     const initialInstances = store.instances;
     expect(initialInstances).toHaveLength(9);
 
-    // Break DSL by removing `@` before a subsequent cut and renaming leg_a to discarded `_bad_leg`
+    // Break DSL with a malformed `as` clause on the leg_a line
     const brokenDsl = DEFAULT_SAWHORSE_DSL.replace(
-      'crosscut 31 3/4" bevel 15 -> leg_a, @',
-      'crosscut 31 3/4" bevel 15 -> _bad_leg, _',
+      'crosscut 31 3/4" bevel 15 as leg_a',
+      'crosscut 31 3/4" bevel 15 as',
     );
     store.setCutScript(brokenDsl);
 
@@ -359,8 +359,8 @@ describe('Headless end-to-end CAD pipeline integration', () => {
   it('Oversized > 8\' Bench fixture: 100" + 40" packs onto a single 12\' board through full pipeline', () => {
     const benchDsl = `# Oversized 100" workbench top beam + 40" apron from 2x6 stock
 stock 2x6 14'
-crosscut 100" -> bench_span, @
-crosscut 40" -> bench_apron, _
+crosscut 100" as bench_span
+crosscut 40" as bench_apron
 `;
     const evalResult = evaluateCutScript(benchDsl, { kerf: DEFAULT_KERF });
     expect(evalResult.diagnostics).toEqual([]);
@@ -459,11 +459,12 @@ crosscut 40" -> bench_apron, _
   it('Ripped Frame fixture: rip + 45° mitered corner mate/flush -> angled kerf cutlist -> JSON round-trip -> PDF', () => {
     const frameDsl = `# Picture frame ripped from 1x6 stock to 2 1/2" wide with 45° miters
 stock 1x6 8'
-rip 2 1/2" -> @, _offcut
-crosscut 24" miter 45 -> frame_rail, @
+rip 2 1/2" as _strip
+select _strip
+crosscut 24" miter 45 as frame_rail
 # Square the offcut end before cutting the stile to an exact 18" long point
 trim left 3"
-crosscut 18" miter 45 -> frame_stile, _
+crosscut 18" miter 45 as frame_stile
 
 select frame_rail
 trim left 0" miter -45

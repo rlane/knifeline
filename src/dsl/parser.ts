@@ -6,8 +6,8 @@
  *   select <name>
  *   roll [<deg>]
  *   trim <left|right> <dist> [miter <deg>] [bevel <deg>]
- *   crosscut <dist> [from left|right] [miter <deg>] [bevel <deg>] -> <outA>, <outB>
- *   rip <width> [from front|back] [bevel <deg>] -> <outA>, <outB>
+ *   crosscut <dist> [from left|right] [miter <deg>] [bevel <deg>] [as <nameA>[, <nameB>]]
+ *   rip <width> [from front|back] [bevel <deg>] [as <nameA>[, <nameB>]]
  */
 
 import type { Diagnostic, StockProfile } from '../types.ts';
@@ -116,45 +116,69 @@ function validateIdentifier(raw: string, context: string): string {
   return name;
 }
 
-function parseOutputBinding(raw: string): OutputBinding {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    throw new Error('Missing output target after "->"');
-  }
-  if (trimmed === '@') {
-    return { kind: 'active', active: true };
-  }
-  if (trimmed.startsWith('@')) {
-    const rest = trimmed.slice(1);
-    if (rest === '_') {
-      throw new Error(
-        `Invalid output target "@_": use '@' for an anonymous active piece, or '@_name' for a discarded named active piece`,
-      );
-    }
-    if (!IDENT_RE.test(rest)) {
-      throw new Error(
-        `Invalid active output target "${trimmed}": expected '@' or '@<name>' where <name> starts with a letter or '_' and contains only letters, digits, or '_'`,
-      );
-    }
-    const name = validateIdentifier(rest, 'active output name');
-    if (isDiscardedName(name)) {
-      return { kind: 'discard', name, active: true };
-    }
-    return { kind: 'part', name, active: true };
-  }
-  const name = validateIdentifier(trimmed, 'output name');
+const LEGACY_SYNTAX_ERROR =
+  'The "->" / "@" syntax has been replaced by "as <name>[, <remainder>]" (the remainder stays active automatically)';
+
+function bindOutputName(raw: string, active: boolean, context: string): OutputBinding {
+  const name = validateIdentifier(raw, context);
   if (isDiscardedName(name)) {
-    return { kind: 'discard', name, active: false };
+    return { kind: 'discard', name, active };
   }
-  return { kind: 'part', name, active: false };
+  return { kind: 'part', name, active };
 }
 
-function parseOutputPair(rhs: string): [OutputBinding, OutputBinding] {
-  const parts = rhs.split(',');
-  if (parts.length !== 2) {
-    throw new Error('Expected exactly two comma-separated outputs after "->" (e.g. "-> leg, @")');
+/**
+ * Splits a `crosscut` or `rip` line at its optional `as` output clause.
+ * Rejects legacy `->` / `@` syntax with a migration diagnostic.
+ */
+function splitAsClause(rawLine: string): { lhs: string; asRhs: string | null } {
+  if (rawLine.includes('->') || rawLine.includes('@')) {
+    throw new Error(LEGACY_SYNTAX_ERROR);
   }
-  return [parseOutputBinding(parts[0]), parseOutputBinding(parts[1])];
+  const asMatch = /\sas(?=\s|$)/i.exec(rawLine);
+  if (!asMatch) {
+    return { lhs: rawLine, asRhs: null };
+  }
+  const lhs = rawLine.slice(0, asMatch.index).trim();
+  const asRhs = rawLine.slice(asMatch.index + asMatch[0].length);
+  return { lhs, asRhs };
+}
+
+/**
+ * Parses the optional `as <nameA>[, <nameB>]` clause for `crosscut` and `rip`.
+ * Remainder (`outB`) ALWAYS stays active (`active: true`).
+ */
+function parseAsOutputs(asRhs: string | null): [OutputBinding, OutputBinding] {
+  if (asRhs === null) {
+    return [
+      { kind: 'discard', name: '_', active: false },
+      { kind: 'active', active: true },
+    ];
+  }
+  const trimmed = asRhs.trim();
+  if (!trimmed) {
+    throw new Error('Expected part name after "as" (e.g. "as leg" or "as leg, remainder")');
+  }
+  const parts = trimmed.split(',');
+  if (parts.length > 2) {
+    throw new Error('Expected at most two comma-separated names after "as" (e.g. "as part, remainder")');
+  }
+  const rawA = parts[0].trim();
+  if (!rawA) {
+    throw new Error('Missing output name before "," after "as"');
+  }
+  const outA = bindOutputName(rawA, false, 'output name');
+
+  if (parts.length === 1) {
+    return [outA, { kind: 'active', active: true }];
+  }
+
+  const rawB = parts[1].trim();
+  if (!rawB) {
+    throw new Error('Missing remainder name after "," in "as" clause');
+  }
+  const outB = bindOutputName(rawB, true, 'remainder name');
+  return [outA, outB];
 }
 
 /**
@@ -178,6 +202,9 @@ export const DEFAULT_STOCK_LENGTH = 96; // 8'
 
 function parseStockLine(tokens: string[], lineNumber: number): StockStatement {
   // stock <profile> [<length...>] [as <name>]
+  if (tokens.some((t) => t.includes('->') || t.includes('@'))) {
+    throw new Error(LEGACY_SYNTAX_ERROR);
+  }
   if (tokens.length < 2) {
     throw new Error('Syntax: stock <profile> [<length>] [as <name>]');
   }
@@ -221,8 +248,11 @@ function parseSelectLine(tokens: string[], lineNumber: number): SelectStatement 
     throw new Error('Syntax: select <name>');
   }
   const raw = tokens[1];
-  if (raw === '@' || raw === '_') {
-    throw new Error(`Cannot select "${raw}"; provide a named part`);
+  if (raw.includes('@') || raw.includes('->')) {
+    throw new Error(LEGACY_SYNTAX_ERROR);
+  }
+  if (raw === '_') {
+    throw new Error(`Cannot select "_"; provide a named part`);
   }
   const name = validateIdentifier(raw, 'part name');
   return {
@@ -335,13 +365,9 @@ function parseTrimLine(tokens: string[], lineNumber: number): TrimStatement {
 }
 
 function parseCrosscutLine(rawLine: string, lineNumber: number): CrosscutStatement {
-  const arrowParts = rawLine.split('->');
-  if (arrowParts.length !== 2) {
-    throw new Error('Syntax: crosscut <dist> [from left|right] [miter <deg>] [bevel <deg>] -> <outA>, <outB>');
-  }
-
-  const lhsTokens = arrowParts[0].trim().split(/\s+/).filter(Boolean);
-  const [outA, outB] = parseOutputPair(arrowParts[1]);
+  const { lhs, asRhs } = splitAsClause(rawLine);
+  const lhsTokens = lhs.split(/\s+/).filter(Boolean);
+  const [outA, outB] = parseAsOutputs(asRhs);
 
   let idx = 1; // skip "crosscut"
   const distTokens: string[] = [];
@@ -408,13 +434,9 @@ function parseCrosscutLine(rawLine: string, lineNumber: number): CrosscutStateme
 }
 
 function parseRipLine(rawLine: string, lineNumber: number): RipStatement {
-  const arrowParts = rawLine.split('->');
-  if (arrowParts.length !== 2) {
-    throw new Error('Syntax: rip <width> [from front|back] [bevel <deg>] -> <outA>, <outB>');
-  }
-
-  const lhsTokens = arrowParts[0].trim().split(/\s+/).filter(Boolean);
-  const [outA, outB] = parseOutputPair(arrowParts[1]);
+  const { lhs, asRhs } = splitAsClause(rawLine);
+  const lhsTokens = lhs.split(/\s+/).filter(Boolean);
+  const [outA, outB] = parseAsOutputs(asRhs);
 
   let idx = 1; // skip "rip"
   const widthTokens: string[] = [];
@@ -473,10 +495,9 @@ function parseRipLine(rawLine: string, lineNumber: number): RipStatement {
 
 /**
  * Parse a Cut DSL script into AST statements and run static checks:
- * - Double active output (`-> @, @`, `-> @a, @b`, `-> @a, @`, `-> @, @b`)
- * - Calling `trim`/`crosscut`/`rip` with no active piece
+ * - Calling `roll`/`trim`/`crosscut`/`rip` with no active piece
  * - Selecting an unknown or already-consumed piece
- * - Duplicate surviving non-`_` part names (including `@name` bindings)
+ * - Duplicate surviving non-`_` part names
  */
 export function parseCutScript(script: string): ParseScriptResult {
   const lines = script.split(/\r?\n/);
@@ -530,7 +551,6 @@ export function parseCutScript(script: string): ParseScriptResult {
   const validStatements: DslStatement[] = [];
   let hasActive = false;
   let activeName: string | null = null;
-  let clearedBySplit = false;
   const liveParts = new Map<string, number>(); // live non-`_` named pieces -> defining line
   const liveDiscards = new Set<string>(); // live `_prefix` named pieces (selectable if named, no dup error)
   const consumedParts = new Set<string>();
@@ -551,16 +571,18 @@ export function parseCutScript(script: string): ParseScriptResult {
             }
             liveParts.set(stmt.name, stmt.lineNumber);
             consumedParts.delete(stmt.name);
+            activeName = stmt.name;
           } else if (stmt.name !== '_') {
             liveDiscards.add(stmt.name);
+            activeName = stmt.name;
+          } else {
+            activeName = null;
           }
           hasActive = true;
-          activeName = stmt.name;
         } else {
           hasActive = true;
           activeName = null;
         }
-        clearedBySplit = false;
         validStatements.push(stmt);
         break;
       }
@@ -582,7 +604,6 @@ export function parseCutScript(script: string): ParseScriptResult {
         }
         hasActive = true;
         activeName = stmt.name;
-        clearedBySplit = false;
         validStatements.push(stmt);
         break;
       }
@@ -592,9 +613,7 @@ export function parseCutScript(script: string): ParseScriptResult {
           diagnostics.push({
             lineNumber: stmt.lineNumber,
             severity: 'error',
-            message: clearedBySplit
-              ? `roll requires an active piece; previous split did not bind '@' or '@name'`
-              : `roll requires an active piece; declare 'stock' or 'select' a piece first`,
+            message: `roll requires an active piece; declare 'stock' or 'select' a piece first`,
           });
           continue;
         }
@@ -608,9 +627,7 @@ export function parseCutScript(script: string): ParseScriptResult {
           diagnostics.push({
             lineNumber: stmt.lineNumber,
             severity: 'error',
-            message: clearedBySplit
-              ? `trim requires an active piece; previous split did not bind '@' or '@name'`
-              : `trim requires an active piece; declare 'stock' or 'select' a piece first`,
+            message: `trim requires an active piece; declare 'stock' or 'select' a piece first`,
           });
           continue;
         }
@@ -625,19 +642,7 @@ export function parseCutScript(script: string): ParseScriptResult {
           diagnostics.push({
             lineNumber: stmt.lineNumber,
             severity: 'error',
-            message: clearedBySplit
-              ? `${stmt.kind} requires an active piece; previous split did not bind '@' or '@name'`
-              : `${stmt.kind} requires an active piece; declare 'stock' or 'select' a piece first`,
-          });
-          continue;
-        }
-
-        // Reject binding active piece (`@` or `@name`) to both outputs
-        if (stmt.outA.active && stmt.outB.active) {
-          diagnostics.push({
-            lineNumber: stmt.lineNumber,
-            severity: 'error',
-            message: `Cannot bind active piece ('@' / '@name') to both outputs on the same ${stmt.kind}`,
+            message: `${stmt.kind} requires an active piece; declare 'stock' or 'select' a piece first`,
           });
           continue;
         }
@@ -696,21 +701,12 @@ export function parseCutScript(script: string): ParseScriptResult {
           }
         }
 
-        // Update active piece binding
-        const activeOut = stmt.outA.active
-          ? stmt.outA
-          : stmt.outB.active
-            ? stmt.outB
-            : null;
-        if (activeOut) {
-          hasActive = true;
-          activeName = activeOut.kind === 'active' ? null : activeOut.name;
-          clearedBySplit = false;
-        } else {
-          hasActive = false;
-          activeName = null;
-          clearedBySplit = true;
-        }
+        // Remainder (outB) always stays active
+        hasActive = true;
+        activeName =
+          stmt.outB.kind === 'active' || stmt.outB.name === '_'
+            ? null
+            : stmt.outB.name;
 
         validStatements.push(stmt);
         break;

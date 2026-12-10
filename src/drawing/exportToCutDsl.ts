@@ -1303,9 +1303,9 @@ function evaluateOrientationCandidate(
   // Synthesize command sequence while tracking running 2D polygon bbox
   // so multi-cut dog-ears have exact evaluator-matched trim offsets!
   type CutCommand =
-    | { kind: 'rip'; widthStr: string; bindTarget: 'anon' | 'part' | 'activePart' }
+    | { kind: 'rip'; widthStr: string; target: 'strip' | 'part'; selectAfter: boolean }
     | { kind: 'trim'; end: 'left' | 'right'; distStr: string; miterStr: string | null }
-    | { kind: 'crosscut'; distStr: string; miterStr: string | null; keepActive: boolean };
+    | { kind: 'crosscut'; distStr: string; miterStr: string | null; selectAfter: boolean };
 
   const commands: CutCommand[] = [];
 
@@ -1330,12 +1330,12 @@ function evaluateOrientationCandidate(
     leftCuts.length > 0 || !useFullStock || rightTrimsToEmit.length > 0;
 
   if (stockChoice.needsRip) {
-    const bindTarget = useFullStock
-      ? hasPostRipCuts
-        ? 'activePart'
-        : 'part'
-      : 'anon';
-    commands.push({ kind: 'rip', widthStr: ripWidthStr, bindTarget });
+    commands.push({
+      kind: 'rip',
+      widthStr: ripWidthStr,
+      target: useFullStock ? 'part' : 'strip',
+      selectAfter: hasPostRipCuts,
+    });
   }
 
   const applyLeftTrim = (edge: ClassifiedEdge): void => {
@@ -1401,7 +1401,7 @@ function evaluateOrientationCandidate(
   // 2. Apply crosscut (when not using full stock)
   if (!useFullStock) {
     const bbox = computeStockBbox(currentPoly);
-    const keepActive = rightTrimsToEmit.length > 0;
+    const selectAfter = rightTrimsToEmit.length > 0;
 
     if (primaryRightIsCrosscut) {
       const primary = rightCuts[0];
@@ -1421,7 +1421,7 @@ function evaluateOrientationCandidate(
       const dCut = anchorCutPlane2D(bbox, nx, nz, evalTargetX);
       currentPoly = clipStockPolyByHalfSpace(currentPoly, nx, nz, dCut);
 
-      commands.push({ kind: 'crosscut', distStr, miterStr, keepActive });
+      commands.push({ kind: 'crosscut', distStr, miterStr, selectAfter });
     } else {
       // Square crosscut at L first, followed by right trims
       const dist = L - bbox.minX;
@@ -1430,7 +1430,7 @@ function evaluateOrientationCandidate(
       const evalTargetX = bbox.minX + parsedDist;
       currentPoly = clipStockPolyByHalfSpace(currentPoly, 1, 0, evalTargetX);
 
-      commands.push({ kind: 'crosscut', distStr, miterStr: null, keepActive });
+      commands.push({ kind: 'crosscut', distStr, miterStr: null, selectAfter });
     }
     if (currentPoly.length < 3) {
       return { W, L, maxMiterDeg, candidate: null };
@@ -1459,13 +1459,11 @@ function evaluateOrientationCandidate(
     for (const cmd of commands) {
       switch (cmd.kind) {
         case 'rip': {
-          const target =
-            cmd.bindTarget === 'anon'
-              ? '@'
-              : cmd.bindTarget === 'activePart'
-                ? `@${partName}`
-                : partName;
-          lines.push(`rip ${cmd.widthStr} from back -> ${target}, _`);
+          const outName = cmd.target === 'strip' ? '_strip' : partName;
+          lines.push(`rip ${cmd.widthStr} from back as ${outName}`);
+          if (cmd.selectAfter) {
+            lines.push(`select ${outName}`);
+          }
           break;
         }
         case 'trim': {
@@ -1475,8 +1473,10 @@ function evaluateOrientationCandidate(
         }
         case 'crosscut': {
           const miterClause = cmd.miterStr ? ` miter ${cmd.miterStr}` : '';
-          const outA = cmd.keepActive ? `@${partName}` : partName;
-          lines.push(`crosscut ${cmd.distStr}${miterClause} -> ${outA}, _`);
+          lines.push(`crosscut ${cmd.distStr}${miterClause} as ${partName}`);
+          if (cmd.selectAfter) {
+            lines.push(`select ${partName}`);
+          }
           break;
         }
       }
@@ -1812,16 +1812,10 @@ function extractDefinedPartNames(cutScript: string): Set<string> {
     const line = (hashIdx === -1 ? rawLine : rawLine.slice(0, hashIdx)).trim();
     if (!line) continue;
 
-    const stockAsMatch = /^stock\b.+\bas\s+([A-Za-z_][A-Za-z0-9_]*)\s*$/i.exec(line);
-    if (stockAsMatch) {
-      names.add(stockAsMatch[1]);
-    }
-
-    const arrowIdx = line.indexOf('->');
-    if (arrowIdx !== -1) {
-      const rhs = line.slice(arrowIdx + 2);
-      for (const part of rhs.split(',')) {
-        const cleaned = part.trim().replace(/^@/, '');
+    const asMatch = /^(?:stock|crosscut|rip)\b.+\bas\s+(.+)$/i.exec(line);
+    if (asMatch) {
+      for (const part of asMatch[1].split(',')) {
+        const cleaned = part.trim();
         if (cleaned && cleaned !== '_' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(cleaned)) {
           names.add(cleaned);
         }

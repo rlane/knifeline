@@ -131,8 +131,8 @@ describe('generatePlanPdf', () => {
   it('renders valid PDF diagrams with dog-ear pentagons and dashed bevel crease lines', () => {
     const dsl = `
 stock 2x4 8'
-crosscut 24" bevel 45 -> beveled_rail, @
-crosscut 20" -> dog_ear, _
+crosscut 24" bevel 45 as beveled_rail
+crosscut 20" as dog_ear
 select dog_ear
 trim left -2.5" miter 45
 `;
@@ -289,7 +289,7 @@ trim left -2.5" miter 45
   });
 
   it('renders custom-length warnings on Page 2 when present in CutListResult', () => {
-    const dsl = `stock 2x6 20'\ncrosscut 200" -> mega_beam, _\n`;
+    const dsl = `stock 2x6 20'\ncrosscut 200" as mega_beam\n`;
     const evalResult = evaluateCutScript(dsl, 0.125);
     const cutList = optimizeCutList(
       evalResult.parts,
@@ -314,11 +314,12 @@ trim left -2.5" miter 45
 
   it('renders per-cut checkboxed checklist with negative-offset trims and piece arrows only on finishing cuts', () => {
     const dsl = `stock 2x4 8'
-crosscut 12" miter -45 -> @a, rem
+crosscut 12" miter -45 as a, rem
+select a
 trim right -1" miter 45
 select rem
 trim left 0" miter 45
-crosscut 12" -> b, _`;
+crosscut 12" as b`;
 
     const evalResult = evaluateCutScript(dsl, 0.125);
     expect(evalResult.diagnostics).toEqual([]);
@@ -474,7 +475,8 @@ crosscut 12" -> b, _`;
 
   it('renders explicit Roll 90° checklist steps for the 4x4 pyramid post cap and resawn 2x4 boards', () => {
     const pyramidDsl = `stock 4x4 4'
-crosscut 12" -> @post, _
+crosscut 12" as post
+select post
 trim left -1 3/4" miter 45
 roll
 trim left -1 3/4" miter 45
@@ -485,8 +487,9 @@ trim left -1 3/4" miter 45
 
 stock 2x4 8'
 roll
-rip 3/4" -> @thin, _
-crosscut 24" -> slat, _`;
+rip 3/4" as _thin
+select _thin
+crosscut 24" as slat`;
 
     const evalResult = evaluateCutScript(pyramidDsl, 0.125);
     expect(evalResult.diagnostics).toEqual([]);

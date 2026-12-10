@@ -10,6 +10,7 @@ import type { AutoMateResult } from '../geometry/alignment';
 import { measureFaces, type FaceMeasurement } from '../geometry/measurement';
 import { useProjectStore } from '../store/projectStore';
 import type {
+  AssemblyConstraintKind,
   AssemblyTool,
   ConvexPart,
   PartInstance,
@@ -32,6 +33,29 @@ const TOOL_ITEMS: Array<{ id: AssemblyTool; label: string; shortcut: string }> =
   { id: 'flush', label: 'Flush', shortcut: 'F' },
   { id: 'measure', label: 'Measure', shortcut: 'D' },
 ];
+
+const PERMANENT_CONSTRAINT_TOOLS: Array<{
+  id: 'parallel' | 'mate' | 'flush';
+  label: string;
+  shortcut: string;
+}> = [
+  { id: 'parallel', label: 'Parallel', shortcut: 'P' },
+  { id: 'mate', label: 'Mate', shortcut: 'M' },
+  { id: 'flush', label: 'Flush', shortcut: 'F' },
+];
+
+function formatAssemblyConstraintKind(kind: AssemblyConstraintKind): string {
+  switch (kind) {
+    case 'parallel':
+      return 'Parallel';
+    case 'mate':
+      return 'Mate';
+    case 'flush':
+      return 'Flush';
+    case 'mate-edge':
+      return 'Edge Mate';
+  }
+}
 
 const GRID_SNAP_STEPS: Array<{ label: string; value: number }> = [
   { label: '1/16"', value: 0.0625 },
@@ -375,6 +399,19 @@ export function AssemblyView() {
   const evaluation = useProjectStore((s) => s.evaluation);
   const partCache = useProjectStore((s) => s.partCache);
   const instances = useProjectStore((s) => s.instances);
+  const assemblyConstraints = useProjectStore((s) => s.assemblyConstraints);
+  const assemblyConstraintResults = useProjectStore(
+    (s) => s.assemblyConstraintResults,
+  );
+  const assemblyConstraintSubmode = useProjectStore(
+    (s) => s.assemblyConstraintSubmode,
+  );
+  const assemblyToolIsPermanent = useProjectStore(
+    (s) => s.assemblyToolIsPermanent,
+  );
+  const hoveredAssemblyConstraintId = useProjectStore(
+    (s) => s.hoveredAssemblyConstraintId,
+  );
   const selectedInstanceId = useProjectStore((s) => s.selectedInstanceId);
   const activeTool = useProjectStore((s) => s.activeTool);
   const assemblyExploded = useProjectStore((s) => s.assemblyExploded);
@@ -406,6 +443,21 @@ export function AssemblyView() {
   const dropSelectedToFloor = useProjectStore((s) => s.dropSelectedToFloor);
   const autoMateSelectedInstance = useProjectStore(
     (s) => s.autoMateSelectedInstance,
+  );
+  const setAssemblyConstraintSubmode = useProjectStore(
+    (s) => s.setAssemblyConstraintSubmode,
+  );
+  const deleteAssemblyConstraint = useProjectStore(
+    (s) => s.deleteAssemblyConstraint,
+  );
+  const moveAssemblyConstraint = useProjectStore(
+    (s) => s.moveAssemblyConstraint,
+  );
+  const swapAssemblyConstraintDirection = useProjectStore(
+    (s) => s.swapAssemblyConstraintDirection,
+  );
+  const setHoveredAssemblyConstraintId = useProjectStore(
+    (s) => s.setHoveredAssemblyConstraintId,
   );
   const setActiveTool = useProjectStore((s) => s.setActiveTool);
   const toggleTool = useProjectStore((s) => s.toggleTool);
@@ -480,6 +532,67 @@ export function AssemblyView() {
     }
     return counts;
   }, [instances]);
+
+  const instanceLabelById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const inst of instances) {
+      map.set(inst.id, inst.label);
+    }
+    return map;
+  }, [instances]);
+
+  const inConstraintSubmode =
+    assemblyConstraintSubmode || assemblyToolIsPermanent;
+
+  const hoveredAssemblyConstraint = useMemo(
+    () =>
+      hoveredAssemblyConstraintId
+        ? assemblyConstraints.find(
+            (c) => c.id === hoveredAssemblyConstraintId,
+          ) ?? null
+        : null,
+    [hoveredAssemblyConstraintId, assemblyConstraints],
+  );
+
+  const constraintStatusSummary = useMemo(() => {
+    let brokenCount = 0;
+    let conflictCount = 0;
+    for (const c of assemblyConstraints) {
+      const res = assemblyConstraintResults[c.id];
+      if (res?.status === 'conflict') {
+        conflictCount += 1;
+      } else if (res?.status === 'broken') {
+        brokenCount += 1;
+      }
+    }
+    return {
+      brokenCount,
+      conflictCount,
+      overall:
+        conflictCount > 0
+          ? ('conflict' as const)
+          : brokenCount > 0
+            ? ('broken' as const)
+            : ('ok' as const),
+    };
+  }, [assemblyConstraints, assemblyConstraintResults]);
+
+  const handleEnterConstraintSubmode = useCallback(() => {
+    const st = useProjectStore.getState();
+    st.cancelActiveCommand(true);
+    setAssemblyConstraintSubmode(true);
+  }, [setAssemblyConstraintSubmode]);
+
+  const handleExitConstraintSubmode = useCallback(() => {
+    useProjectStore.getState().cancelActiveCommand(false);
+  }, []);
+
+  const handleSelectPermanentTool = useCallback(
+    (tool: 'parallel' | 'mate' | 'flush') => {
+      toggleTool(tool, { permanent: true });
+    },
+    [toggleTool],
+  );
 
   const faceAInstance = useMemo(
     () =>
@@ -612,6 +725,18 @@ export function AssemblyView() {
     sceneRef.current?.setShowOverallDimensions(showAssemblyDimensions);
   }, [showAssemblyDimensions]);
 
+  // Sync hovered permanent constraint 3D face/edge highlights
+  useEffect(() => {
+    sceneRef.current?.setConstraintHighlight(hoveredAssemblyConstraint);
+  }, [hoveredAssemblyConstraint]);
+
+  // Clear hovered constraint when unmounting AssemblyView
+  useEffect(() => {
+    return () => {
+      useProjectStore.getState().setHoveredAssemblyConstraintId(null);
+    };
+  }, []);
+
   // Auto-dismiss non-blocking Parallel flip toast after 4 seconds
   useEffect(() => {
     if (!lastParallelPair) return;
@@ -703,14 +828,97 @@ export function AssemblyView() {
 
       if (event.key === ' ' || event.code === 'Space') {
         const st = useProjectStore.getState();
-        if (st.activeTool !== null || st.facePickA || st.facePickB || st.edgePickA) {
+        if (
+          st.assemblyConstraintSubmode ||
+          st.assemblyToolIsPermanent ||
+          st.activeTool !== null ||
+          st.facePickA ||
+          st.facePickB ||
+          st.edgePickA
+        ) {
           event.preventDefault();
           st.cancelActiveCommand(false);
         }
         return;
       }
 
+      if (key === 'escape') {
+        const st = useProjectStore.getState();
+        if (
+          st.assemblyConstraintSubmode ||
+          st.assemblyToolIsPermanent ||
+          st.activeTool !== null ||
+          st.facePickA ||
+          st.facePickB ||
+          st.edgePickA
+        ) {
+          event.preventDefault();
+          st.cancelActiveCommand(false);
+        } else if (st.selectedInstanceId) {
+          st.selectInstance(null);
+        }
+        return;
+      }
+
+      // Vim-style Permanent Constraint submode shortcuts (`k` + P/M/F)
+      const currentState = useProjectStore.getState();
+      if (
+        currentState.assemblyConstraintSubmode ||
+        currentState.assemblyToolIsPermanent
+      ) {
+        if (key === 'p') {
+          event.preventDefault();
+          setActiveTool('parallel', { permanent: true });
+          return;
+        }
+        if (key === 'm') {
+          event.preventDefault();
+          setActiveTool('mate', { permanent: true });
+          return;
+        }
+        if (key === 'f') {
+          event.preventDefault();
+          setActiveTool('flush', { permanent: true });
+          return;
+        }
+        if (key === 'k') {
+          event.preventDefault();
+          currentState.cancelActiveCommand(false);
+          return;
+        }
+        if (key === 'x') {
+          event.preventDefault();
+          toggleAssemblyExploded();
+          return;
+        }
+        if (key === '0') {
+          event.preventDefault();
+          sceneRef.current?.resetView();
+          return;
+        }
+        if (key === '1') {
+          event.preventDefault();
+          sceneRef.current?.setCameraPreset('top');
+          return;
+        }
+        if (key === '2') {
+          event.preventDefault();
+          sceneRef.current?.setCameraPreset('front');
+          return;
+        }
+        if (key === '3') {
+          event.preventDefault();
+          sceneRef.current?.setCameraPreset('right');
+          return;
+        }
+        return;
+      }
+
       switch (key) {
+        case 'k':
+          event.preventDefault();
+          handleEnterConstraintSubmode();
+          break;
         case 'g':
           event.preventDefault();
           setActiveTool('move');
@@ -763,16 +971,6 @@ export function AssemblyView() {
           event.preventDefault();
           sceneRef.current?.setCameraPreset('right');
           break;
-        case 'escape': {
-          const st = useProjectStore.getState();
-          if (st.activeTool !== null || st.facePickA || st.facePickB || st.edgePickA) {
-            event.preventDefault();
-            st.cancelActiveCommand(false);
-          } else if (st.selectedInstanceId) {
-            st.selectInstance(null);
-          }
-          break;
-        }
         case 'delete':
         case 'backspace': {
           const st = useProjectStore.getState();
@@ -791,6 +989,7 @@ export function AssemblyView() {
     };
   }, [
     duplicateSelectedInstance,
+    handleEnterConstraintSubmode,
     redoAssembly,
     setActiveTool,
     toggleAssemblyDimensions,
@@ -971,73 +1170,275 @@ export function AssemblyView() {
       aria-label="3D Assembly"
       className="flex h-full w-full overflow-hidden bg-[#181B20] text-[#E6E8EC] select-none"
     >
-      {/* Left Sidebar (~240px): Parts Library */}
+      {/* Left Sidebar (~256px): Parts Library + Permanent Constraints */}
       <aside
         aria-label="Parts Library"
-        className="flex w-60 shrink-0 flex-col border-r border-[#2E3440] bg-[#181B20]"
+        className="flex h-full min-h-0 w-64 shrink-0 flex-col border-r border-[#2E3440] bg-[#181B20]"
       >
-        <div className="flex items-center justify-between border-b border-[#2E3440] px-3.5 py-3">
-          <h2 className="text-sm font-semibold tracking-tight text-[#E6E8EC]">
-            Parts Library
-          </h2>
-          <span className="rounded bg-[#20242B] px-1.5 py-0.5 font-mono text-[11px] text-[#9AA2B1] ring-1 ring-[#2E3440]">
-            {keptParts.length}
-          </span>
+        {/* Parts Library (scrollable top section) */}
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div className="flex shrink-0 items-center justify-between border-b border-[#2E3440] px-3.5 py-2.5">
+            <h2 className="text-sm font-semibold tracking-tight text-[#E6E8EC]">
+              Parts Library
+            </h2>
+            <span className="rounded bg-[#20242B] px-1.5 py-0.5 font-mono text-[11px] text-[#9AA2B1] ring-1 ring-[#2E3440]">
+              {keptParts.length}
+            </span>
+          </div>
+
+          <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3">
+            {keptParts.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-[#2E3440] bg-[#20242B]/60 p-4 text-center">
+                <p className="text-xs text-[#9AA2B1]">
+                  No kept parts defined in the Cut Editor yet.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setMode('cut-editor')}
+                  className="mt-2.5 cursor-pointer rounded bg-[#262B34] px-2.5 py-1 text-xs font-medium text-[#E08E45] ring-1 ring-[#2E3440] hover:bg-[#2F3642]"
+                >
+                  Open Cut Editor
+                </button>
+              </div>
+            ) : (
+              keptParts.map((part) => {
+                const count = instanceCountsByPart.get(part.id) ?? 0;
+                const angleNote = summarizePartAngle(part);
+                return (
+                  <div
+                    key={part.id}
+                    draggable
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData('text/knifeline-part-id', part.id);
+                      e.dataTransfer.effectAllowed = 'copy';
+                    }}
+                    data-testid={`library-part-${part.id}`}
+                    className="flex items-start gap-2.5 rounded-lg border border-[#2E3440] bg-[#20242B] p-2.5 transition-colors hover:border-[#454E5E]"
+                  >
+                    <PartIsoThumbnail part={part} />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-xs font-semibold text-[#E6E8EC]">
+                        {part.id}
+                      </div>
+                      <div className="mt-0.5 truncate font-mono text-[11px] text-[#9AA2B1]">
+                        {part.stockProfile.label} ·{' '}
+                        {formatInches(part.dimensions.length, 16)}
+                        {angleNote ? ` · ${angleNote}` : ''} · ×{count}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => spawnInstance(part.id)}
+                        data-testid={`add-part-${part.id}`}
+                        className="mt-2 inline-flex cursor-pointer items-center gap-1 rounded bg-[#262B34] px-2.5 py-1 text-[11px] font-medium text-[#E6E8EC] ring-1 ring-[#2E3440] transition-colors hover:bg-[#2F3642] hover:ring-[#E08E45]"
+                      >
+                        <span>+ Add</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
         </div>
 
-        <div className="flex-1 space-y-2.5 overflow-y-auto p-3">
-          {keptParts.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-[#2E3440] bg-[#20242B]/60 p-4 text-center">
-              <p className="text-xs text-[#9AA2B1]">
-                No kept parts defined in the Cut Editor yet.
-              </p>
-              <button
-                type="button"
-                onClick={() => setMode('cut-editor')}
-                className="mt-2.5 cursor-pointer rounded bg-[#262B34] px-2.5 py-1 text-xs font-medium text-[#E08E45] ring-1 ring-[#2E3440] hover:bg-[#2F3642]"
+        {/* Permanent Constraints Section (scrollable bottom section) */}
+        <section
+          aria-label="Permanent Constraints"
+          data-testid="assembly-constraints-panel"
+          className="flex max-h-[48%] shrink-0 flex-col border-t border-[#2E3440] bg-[#1B1F26]"
+        >
+          <div className="flex shrink-0 items-center justify-between gap-1.5 border-b border-[#2E3440] px-3 py-2">
+            <div className="flex items-center gap-1.5">
+              <h3 className="text-[11px] font-semibold tracking-wider text-[#E6E8EC] uppercase">
+                CONSTRAINTS
+              </h3>
+              <span
+                data-testid="assembly-constraints-count"
+                className="rounded bg-[#20242B] px-1.5 py-0.5 font-mono text-[10px] text-[#9AA2B1] ring-1 ring-[#2E3440]"
               >
-                Open Cut Editor
-              </button>
+                {assemblyConstraints.length}
+              </span>
             </div>
-          ) : (
-            keptParts.map((part) => {
-              const count = instanceCountsByPart.get(part.id) ?? 0;
-              const angleNote = summarizePartAngle(part);
-              return (
-                <div
-                  key={part.id}
-                  draggable
-                  onDragStart={(e) => {
-                    e.dataTransfer.setData('text/knifeline-part-id', part.id);
-                    e.dataTransfer.effectAllowed = 'copy';
-                  }}
-                  data-testid={`library-part-${part.id}`}
-                  className="flex items-start gap-2.5 rounded-lg border border-[#2E3440] bg-[#20242B] p-2.5 transition-colors hover:border-[#454E5E]"
-                >
-                  <PartIsoThumbnail part={part} />
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-xs font-semibold text-[#E6E8EC]">
-                      {part.id}
-                    </div>
-                    <div className="mt-0.5 truncate font-mono text-[11px] text-[#9AA2B1]">
-                      {part.stockProfile.label} ·{' '}
-                      {formatInches(part.dimensions.length, 16)}
-                      {angleNote ? ` · ${angleNote}` : ''} · ×{count}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => spawnInstance(part.id)}
-                      data-testid={`add-part-${part.id}`}
-                      className="mt-2 inline-flex cursor-pointer items-center gap-1 rounded bg-[#262B34] px-2.5 py-1 text-[11px] font-medium text-[#E6E8EC] ring-1 ring-[#2E3440] transition-colors hover:bg-[#2F3642] hover:ring-[#E08E45]"
+
+            {assemblyConstraints.length > 0 && (
+              <span
+                data-testid="assembly-constraints-status"
+                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                  constraintStatusSummary.overall === 'conflict'
+                    ? 'border-[#EF4444]/50 bg-[#EF4444]/15 text-red-300'
+                    : constraintStatusSummary.overall === 'broken'
+                      ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
+                      : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    constraintStatusSummary.overall === 'conflict'
+                      ? 'bg-[#EF4444]'
+                      : constraintStatusSummary.overall === 'broken'
+                        ? 'bg-amber-400'
+                        : 'bg-emerald-400'
+                  }`}
+                />
+                {constraintStatusSummary.overall === 'conflict'
+                  ? 'Conflict'
+                  : constraintStatusSummary.overall === 'broken'
+                    ? 'Broken'
+                    : 'Solved'}
+              </span>
+            )}
+          </div>
+
+          <div className="min-h-0 flex-1 overflow-y-auto p-2.5">
+            {assemblyConstraints.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-[#2E3440] bg-[#20242B]/60 px-3 py-3 text-center text-[11px] leading-relaxed text-[#9AA2B1]">
+                Press{' '}
+                <kbd className="inline-flex translate-y-[1px] items-center justify-center rounded bg-[#262B34] px-1 py-[2px] font-mono text-[10px] leading-none font-semibold text-[#F2C97D]">
+                  K
+                </kbd>{' '}
+                for permanent constraints (Parallel, Mate, Flush)
+              </div>
+            ) : (
+              <ul className="space-y-1.5">
+                {assemblyConstraints.map((c, idx) => {
+                  const res = assemblyConstraintResults[c.id] ?? {
+                    status: 'ok' as const,
+                  };
+                  const isHovered = hoveredAssemblyConstraintId === c.id;
+                  const sourceLabel =
+                    instanceLabelById.get(c.source.instanceId) ??
+                    c.source.instanceId;
+                  const targetLabel =
+                    instanceLabelById.get(c.target.instanceId) ??
+                    c.target.instanceId;
+                  const kindLabel = formatAssemblyConstraintKind(c.kind);
+
+                  const rowClasses = isHovered
+                    ? res.status === 'conflict'
+                      ? 'border-[#EF4444] bg-[#EF4444]/15 ring-1 ring-[#EF4444]/60'
+                      : res.status === 'broken'
+                        ? 'border-amber-400 bg-amber-500/15 ring-1 ring-amber-400/50'
+                        : 'border-[#E08E45] bg-[#E08E45]/12 ring-1 ring-[#E08E45]/50'
+                    : res.status === 'conflict'
+                      ? 'border-[#EF4444]/50 bg-[#20242B] hover:border-[#EF4444]'
+                      : res.status === 'broken'
+                        ? 'border-amber-500/50 bg-[#20242B] hover:border-amber-400'
+                        : 'border-[#2E3440] bg-[#20242B] hover:border-[#454E5E]';
+
+                  const badgeClasses =
+                    res.status === 'conflict'
+                      ? 'border-[#EF4444]/50 bg-[#EF4444]/15 text-red-300'
+                      : res.status === 'broken'
+                        ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
+                        : 'border-[#E08E45]/45 bg-[#E08E45]/12 text-[#F2C97D]';
+
+                  return (
+                    <li
+                      key={c.id}
+                      data-testid="assembly-constraint-row"
+                      data-constraint-id={c.id}
+                      data-constraint-kind={c.kind}
+                      data-constraint-status={res.status}
+                      data-highlighted={isHovered ? 'true' : 'false'}
+                      onMouseEnter={() => setHoveredAssemblyConstraintId(c.id)}
+                      onMouseLeave={() => setHoveredAssemblyConstraintId(null)}
+                      className={`rounded-lg border px-2 py-1.5 transition-colors ${rowClasses}`}
                     >
-                      <span>+ Add</span>
-                    </button>
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
+                      <div className="flex items-center justify-between gap-1">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="shrink-0 font-mono text-[10px] font-semibold text-[#7B8494]">
+                            {idx + 1}
+                          </span>
+                          <span
+                            className={`shrink-0 rounded border px-1.5 py-0.25 text-[10px] font-semibold ${badgeClasses}`}
+                          >
+                            {kindLabel}
+                          </span>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => moveAssemblyConstraint(c.id, 'up')}
+                            aria-label="Move constraint up"
+                            title="Move up"
+                            className="flex h-5 w-5 cursor-pointer items-center justify-center rounded bg-[#181B20] text-[#9AA2B1] ring-1 ring-[#2E3440] transition-colors hover:text-[#E6E8EC] hover:ring-[#E08E45] disabled:cursor-not-allowed disabled:opacity-35"
+                          >
+                            <svg width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                              <path d="M6 9.5V2.5M3 5.5L6 2.5L9 5.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                            </svg>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === assemblyConstraints.length - 1}
+                            onClick={() => moveAssemblyConstraint(c.id, 'down')}
+                            aria-label="Move constraint down"
+                            title="Move down"
+                            className="flex h-5 w-5 cursor-pointer items-center justify-center rounded bg-[#181B20] text-[#9AA2B1] ring-1 ring-[#2E3440] transition-colors hover:text-[#E6E8EC] hover:ring-[#E08E45] disabled:cursor-not-allowed disabled:opacity-35"
+                          >
+                            <svg width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                              <path d="M6 2.5V9.5M3 6.5L6 9.5L9 6.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                            </svg>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              swapAssemblyConstraintDirection(c.id)
+                            }
+                            aria-label="Swap constraint direction"
+                            title="Swap moving ↔ anchor"
+                            className="flex h-5 w-5 cursor-pointer items-center justify-center rounded bg-[#181B20] text-[#9AA2B1] ring-1 ring-[#2E3440] transition-colors hover:text-[#E08E45] hover:ring-[#E08E45]"
+                          >
+                            <svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                              <path d="M2 4H10M8 2L10 4L8 6M10 8H2M4 6L2 8L4 10" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+                            </svg>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => deleteAssemblyConstraint(c.id)}
+                            aria-label="Delete constraint"
+                            title="Delete constraint"
+                            className="flex h-5 w-5 cursor-pointer items-center justify-center rounded bg-[#181B20] text-[#9AA2B1] ring-1 ring-[#2E3440] transition-colors hover:text-rose-400 hover:ring-rose-500/60"
+                          >
+                            <svg width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                              <path d="M3 3L9 9M9 3L3 9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                            </svg>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div
+                        title={`${sourceLabel} → ${targetLabel}`}
+                        className="mt-1 truncate font-mono text-[10.5px]"
+                      >
+                        <span className="text-[#E08E45]">{sourceLabel}</span>
+                        <span className="mx-1 text-[#6A7485]">→</span>
+                        <span className="text-[#38BDF8]">{targetLabel}</span>
+                      </div>
+
+                      {(res.status === 'broken' ||
+                        res.status === 'conflict') && (
+                        <div
+                          className={`mt-1 text-[10px] leading-snug ${
+                            res.status === 'conflict'
+                              ? 'text-red-300'
+                              : 'text-amber-300'
+                          }`}
+                        >
+                          {res.message ??
+                            (res.status === 'conflict'
+                              ? 'Conflicting constraints'
+                              : 'Referenced face/part missing')}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        </section>
       </aside>
 
       {/* Center 3D Viewport */}
@@ -1159,10 +1560,38 @@ export function AssemblyView() {
           </div>
         )}
 
-        {/* Top-Left Contextual Active-Tool Hint + Live Drag Badges (hidden when idle) */}
-        {(activeTool !== null || verticalDrag.active || screenDrag.active) && (
-          <div className="pointer-events-none absolute top-3 left-3 z-10 flex flex-col items-start gap-1.5">
-            {activeTool !== null && (
+        {/* Top HUD Contextual Permanent Constraint Banner (centered cleanly below top controls) */}
+        {inConstraintSubmode && (
+          <div className="pointer-events-none absolute inset-x-3 top-[74px] z-20 flex justify-center">
+            <div
+              data-testid="assembly-tool-hint"
+              className="rounded-lg border border-[#E08E45]/60 bg-[#20242B]/95 px-3 py-1.5 text-xs font-medium text-[#F2C97D] shadow-lg backdrop-blur-sm"
+            >
+              {!assemblyToolIsPermanent || activeTool === null
+                ? 'Permanent Constraint Mode (K): Press Parallel (P), Mate (M), or Flush (F) · Esc / Space to cancel'
+                : activeTool === 'mate'
+                  ? edgePickA
+                    ? 'Permanent Mate: Shift+Click anchor edge (2/2) · Esc / Space to cancel'
+                    : facePickA
+                      ? 'Permanent Mate: Click anchor face (2/2) · Esc / Space to cancel'
+                      : 'Permanent Mate: Click moving face (1/2) · Shift for edge · Esc / Space to cancel'
+                  : activeTool === 'parallel'
+                    ? facePickA
+                      ? 'Permanent Parallel: Click anchor face (2/2) · Esc / Space to cancel'
+                      : 'Permanent Parallel: Click moving face (1/2) · Esc / Space to cancel'
+                    : facePickA
+                      ? 'Permanent Flush: Click anchor face (2/2) · Esc / Space to cancel'
+                      : 'Permanent Flush: Click moving face (1/2) · Esc / Space to cancel'}
+            </div>
+          </div>
+        )}
+
+        {/* Top-Left Contextual Active-Tool Hint + Live Drag Badges (hidden when idle or in Constraint Submode) */}
+        {((!inConstraintSubmode && activeTool !== null) ||
+          verticalDrag.active ||
+          screenDrag.active) && (
+          <div className="pointer-events-none absolute top-13 left-3 z-10 flex flex-col items-start gap-1.5">
+            {!inConstraintSubmode && activeTool !== null && (
               <div
                 data-testid="assembly-tool-hint"
                 className="rounded-md border border-[#2E3440]/70 bg-[#14171C]/80 px-2.5 py-1 text-[11px] text-[#9AA2B1] backdrop-blur-sm"
@@ -1324,13 +1753,22 @@ export function AssemblyView() {
               aria-pressed={assemblyExploded}
               onClick={toggleAssemblyExploded}
               title="Toggle exploded assembly view (X)"
-              className={`cursor-pointer rounded-md border px-2.5 py-1.5 text-xs font-medium shadow-lg backdrop-blur-sm transition-colors ${
+              className={`flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium shadow-lg backdrop-blur-sm transition-colors ${
                 assemblyExploded
                   ? 'border-[#E08E45] bg-[#E08E45] font-semibold text-[#181B20]'
                   : 'border-[#2E3440] bg-[#20242B]/90 text-[#E6E8EC] hover:border-[#E08E45] hover:bg-[#262B34]'
               }`}
             >
-              Explode (X)
+              <span>Explode</span>
+              <kbd
+                className={`inline-flex translate-y-[1px] items-center justify-center rounded px-1 py-[2px] font-mono text-[10px] leading-none font-semibold ${
+                  assemblyExploded
+                    ? 'bg-[#181B20]/15 text-[#181B20]'
+                    : 'bg-[#181B20] text-[#9AA2B1]'
+                }`}
+              >
+                X
+              </kbd>
             </button>
             <button
               type="button"
@@ -1338,13 +1776,22 @@ export function AssemblyView() {
               aria-pressed={showAssemblyDimensions}
               onClick={toggleAssemblyDimensions}
               title="Toggle overall dimensions overlay (B)"
-              className={`cursor-pointer rounded-md border px-2.5 py-1.5 text-xs font-medium shadow-lg backdrop-blur-sm transition-colors ${
+              className={`flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium shadow-lg backdrop-blur-sm transition-colors ${
                 showAssemblyDimensions
                   ? 'border-[#E08E45] bg-[#E08E45] font-semibold text-[#181B20]'
                   : 'border-[#2E3440] bg-[#20242B]/90 text-[#E6E8EC] hover:border-[#E08E45] hover:bg-[#262B34]'
               }`}
             >
-              Dims (B)
+              <span>Dims</span>
+              <kbd
+                className={`inline-flex translate-y-[1px] items-center justify-center rounded px-1 py-[2px] font-mono text-[10px] leading-none font-semibold ${
+                  showAssemblyDimensions
+                    ? 'bg-[#181B20]/15 text-[#181B20]'
+                    : 'bg-[#181B20] text-[#9AA2B1]'
+                }`}
+              >
+                B
+              </kbd>
             </button>
             <button
               type="button"
@@ -1564,31 +2011,116 @@ export function AssemblyView() {
             </div>
           )}
 
-          {/* Floating Dark-Glass Tool Bar */}
+          {/* Floating Dark CAD Tool Dock: Normal Unified Row OR Vim-Style Permanent Constraint Submode */}
           <div
             role="toolbar"
             aria-label="Assembly tools"
-            className="pointer-events-auto flex items-center gap-1 rounded-full border border-[#2E3440] bg-[#20242B]/90 p-1.5 shadow-2xl backdrop-blur-md"
+            data-testid="assembly-toolbar"
+            className="pointer-events-auto flex max-w-full flex-col items-center gap-1.5 rounded-xl border border-[#2E3440] bg-[#20242B]/95 px-2.5 py-2 shadow-2xl backdrop-blur-xs"
           >
-            {TOOL_ITEMS.map((tool) => {
-              const active = activeTool === tool.id;
-              return (
+            {!inConstraintSubmode ? (
+              <div
+                data-testid="assembly-normal-dock"
+                className="flex flex-wrap items-center justify-center gap-1"
+              >
+                {TOOL_ITEMS.map((tool) => {
+                  const active =
+                    activeTool === tool.id && !assemblyToolIsPermanent;
+                  return (
+                    <button
+                      key={tool.id}
+                      type="button"
+                      onClick={() => toggleTool(tool.id)}
+                      aria-pressed={active}
+                      data-testid={`tool-${tool.id}`}
+                      title={`${tool.label} (${tool.shortcut})`}
+                      className={`flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                        active
+                          ? 'bg-[#E08E45] text-[#181B20] shadow-xs'
+                          : 'bg-[#181B20] text-[#E6E8EC] ring-1 ring-[#2E3440] hover:bg-[#262B34]'
+                      }`}
+                    >
+                      <span>{tool.label}</span>
+                      <kbd
+                        className={`inline-flex translate-y-[1px] items-center justify-center rounded px-1 py-[2px] font-mono text-[10px] leading-none font-semibold ${
+                          active
+                            ? 'bg-[#181B20]/15 text-[#181B20]'
+                            : 'bg-[#262B34] text-[#9AA2B1]'
+                        }`}
+                      >
+                        {tool.shortcut}
+                      </kbd>
+                    </button>
+                  );
+                })}
+
                 <button
-                  key={tool.id}
                   type="button"
-                  onClick={() => toggleTool(tool.id)}
-                  aria-pressed={active}
-                  data-testid={`tool-${tool.id}`}
-                  className={`cursor-pointer rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors ${
-                    active
-                      ? 'bg-[#E08E45] font-semibold text-[#181B20] shadow-sm'
-                      : 'text-[#9AA2B1] hover:bg-[#262B34] hover:text-[#E6E8EC]'
-                  }`}
+                  data-testid="tool-constraint"
+                  aria-pressed={inConstraintSubmode}
+                  title="Permanent Constraint Submode (K)"
+                  onClick={handleEnterConstraintSubmode}
+                  className="flex cursor-pointer items-center gap-1.5 rounded-md bg-[#181B20] px-2.5 py-1 text-xs font-medium text-[#E6E8EC] ring-1 ring-[#2E3440] transition-colors hover:bg-[#262B34]"
                 >
-                  {tool.label} ({tool.shortcut})
+                  <span>Constraint</span>
+                  <kbd className="inline-flex translate-y-[1px] items-center justify-center rounded bg-[#262B34] px-1 py-[2px] font-mono text-[10px] leading-none font-semibold text-[#9AA2B1]">
+                    K
+                  </kbd>
                 </button>
-              );
-            })}
+              </div>
+            ) : (
+              <div
+                data-testid="assembly-constraint-dock"
+                className="flex flex-wrap items-center justify-center gap-1"
+              >
+                {PERMANENT_CONSTRAINT_TOOLS.map((tool) => {
+                  const active =
+                    activeTool === tool.id && assemblyToolIsPermanent;
+                  return (
+                    <button
+                      key={tool.id}
+                      type="button"
+                      onClick={() => handleSelectPermanentTool(tool.id)}
+                      aria-pressed={active}
+                      data-testid={`tool-permanent-${tool.id}`}
+                      title={`Permanent ${tool.label} (${tool.shortcut})`}
+                      className={`flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                        active
+                          ? 'bg-[#E08E45] text-[#181B20] shadow-xs'
+                          : 'bg-[#181B20] text-[#E6E8EC] ring-1 ring-[#2E3440] hover:bg-[#262B34]'
+                      }`}
+                    >
+                      <span>{tool.label}</span>
+                      <kbd
+                        className={`inline-flex translate-y-[1px] items-center justify-center rounded px-1 py-[2px] font-mono text-[10px] leading-none font-semibold ${
+                          active
+                            ? 'bg-[#181B20]/15 text-[#181B20]'
+                            : 'bg-[#262B34] text-[#9AA2B1]'
+                        }`}
+                      >
+                        {tool.shortcut}
+                      </kbd>
+                    </button>
+                  );
+                })}
+
+                <button
+                  type="button"
+                  data-testid="assembly-constraint-submode-exit"
+                  title="Exit Permanent Constraint Submode (Esc / Space)"
+                  onClick={handleExitConstraintSubmode}
+                  className="ml-1 flex cursor-pointer items-center gap-1 rounded-md border border-[#2E3440] bg-[#181B20] px-2 py-1 text-[10.5px] font-medium text-[#9AA2B1] transition-colors hover:border-[#E08E45]/60 hover:text-[#E6E8EC]"
+                >
+                  <kbd className="inline-flex translate-y-[1px] items-center justify-center rounded bg-[#262B34] px-1 py-[2px] font-mono text-[9.5px] leading-none text-[#CBD5E1]">
+                    Esc
+                  </kbd>
+                  <span>/</span>
+                  <kbd className="inline-flex translate-y-[1px] items-center justify-center rounded bg-[#262B34] px-1 py-[2px] font-mono text-[9.5px] leading-none text-[#CBD5E1]">
+                    Space
+                  </kbd>
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </div>

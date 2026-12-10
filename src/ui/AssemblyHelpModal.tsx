@@ -32,18 +32,23 @@ const SHORTCUT_SECTIONS: ReadonlyArray<ShortcutSection> = [
       },
       {
         keys: ['P'],
-        label: 'Parallel',
-        detail: 'Pick 2 faces to align parallel (with 180° flip toast)',
+        label: 'Parallel (single-shot)',
+        detail: 'Pick 2 faces to align parallel once (with 180° flip toast; does not add a permanent constraint)',
       },
       {
         keys: ['M'],
-        label: 'Mate',
-        detail: 'Click 2 faces (face-to-face) or Shift+Click 2 edges (zero-rotation coincident)',
+        label: 'Mate (single-shot)',
+        detail: 'Click 2 faces (face-to-face) or Shift+Click 2 edges (zero-rotation coincident) once',
       },
       {
         keys: ['F'],
-        label: 'Flush',
-        detail: 'Pick 2 faces to align coplanar on the same side',
+        label: 'Flush (single-shot)',
+        detail: 'Pick 2 faces to align coplanar on the same side once',
+      },
+      {
+        keys: ['K'],
+        label: 'Permanent Constraint Submode',
+        detail: 'Press K then P (Parallel), M (Mate / Shift+Edge Mate), or F (Flush) to record a live parametric constraint (Esc / Space to cancel). Hover rows in the Constraints sidebar to highlight faces/edges in 3D, or reorder, swap direction, and delete.',
       },
       {
         keys: ['D'],

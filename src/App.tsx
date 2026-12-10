@@ -111,6 +111,12 @@ export function App() {
       ) {
         return;
       }
+      if (
+        st.mode === 'assembly' &&
+        (st.assemblyConstraintSubmode || st.assemblyToolIsPermanent)
+      ) {
+        return;
+      }
 
       if (key === 'w') {
         event.preventDefault();

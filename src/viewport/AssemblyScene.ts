@@ -5,6 +5,10 @@ import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import {
+  resolveEdgeSignature,
+  resolveFaceSignature,
+} from '../assembly/constraints';
+import {
   computeAssemblyExplodeOffsets,
   extractPartEdges,
   getWorldEdgeFrame,
@@ -16,6 +20,7 @@ import { buildFaceOverlayGeometry, buildPartGeometry } from '../geometry/meshBui
 import type { EdgePick, FacePick } from '../store/projectStore';
 import type {
   AngleSnapSettings,
+  AssemblyConstraint,
   AssemblyTool,
   CameraViewPreset,
   ConvexPart,
@@ -155,6 +160,7 @@ export interface AssemblyTestHelper {
   getDisplayedPosition: (instanceId: string) => Vec3 | null;
   isOverallDimensionsVisible: () => boolean;
   getOverallDimensionsHelperCount: () => number;
+  getConstraintHighlightCount: () => number;
 }
 
 declare global {
@@ -403,6 +409,7 @@ export class AssemblyScene {
 
   private partsGroup: THREE.Group;
   private overlaysGroup: THREE.Group;
+  private constraintHighlightGroup: THREE.Group;
   private interferenceGroup: THREE.Group;
   private measurementGroup: THREE.Group;
   private overallDimensionsGroup: THREE.Group;
@@ -430,6 +437,7 @@ export class AssemblyScene {
   private dragState: DragState | null = null;
   private hoverFace: HoverFaceState | null = null;
   private hoverEdge: HoverEdgeState | null = null;
+  private hoveredConstraint: AssemblyConstraint | null = null;
   private shiftHeld = false;
   private lastPointerPos: { x: number; y: number } | null = null;
   private emptyPointerDown: { x: number; y: number } | null = null;
@@ -570,6 +578,11 @@ export class AssemblyScene {
     this.overlaysGroup.name = 'FaceOverlays';
     this.scene.add(this.overlaysGroup);
 
+    this.constraintHighlightGroup = new THREE.Group();
+    this.constraintHighlightGroup.name = 'ConstraintHighlights';
+    this.constraintHighlightGroup.renderOrder = 6;
+    this.scene.add(this.constraintHighlightGroup);
+
     this.interferenceGroup = new THREE.Group();
     this.interferenceGroup.name = 'InterferenceOverlays';
     this.scene.add(this.interferenceGroup);
@@ -707,6 +720,8 @@ export class AssemblyScene {
         this.overallDimensionsGroup.visible
           ? this.overallDimensionsGroup.children.length
           : 0,
+      getConstraintHighlightCount: () =>
+        this.constraintHighlightGroup.children.length,
     };
     window.__knifelineAssemblyTest = this.testHelper;
 
@@ -814,8 +829,9 @@ export class AssemblyScene {
       this.hoverFace = null;
     }
 
-    // Sync Face A / Face B / hover overlays, always-on interference overlay, 3D measurement line, and overall dimensions
+    // Sync Face A / Face B / hover overlays, constraint hover highlight, always-on interference overlay, 3D measurement line, and overall dimensions
     this.rebuildFaceOverlays();
+    this.rebuildConstraintHighlight();
     this.rebuildInterferenceOverlays();
     this.rebuildMeasurementVisuals();
     this.rebuildOverallDimensions();
@@ -841,6 +857,12 @@ export class AssemblyScene {
     this.showOverallDimensions = show;
     this.rebuildOverallDimensions();
     this.emitOverallDimensions(true);
+  }
+
+  public setConstraintHighlight(constraint: AssemblyConstraint | null): void {
+    if (this.disposed) return;
+    this.hoveredConstraint = constraint;
+    this.rebuildConstraintHighlight();
   }
 
   public getProjectionMode(): ProjectionMode {
@@ -1215,6 +1237,11 @@ export class AssemblyScene {
         node.material.resolution.set(width, height);
       }
     });
+    this.constraintHighlightGroup.traverse((node) => {
+      if (node instanceof LineSegments2 && node.material instanceof LineMaterial) {
+        node.material.resolution.set(width, height);
+      }
+    });
     this.emitFaceBadges(true);
     this.emitOverallDimensions(true);
   }
@@ -1270,6 +1297,7 @@ export class AssemblyScene {
     this.entries.clear();
 
     this.clearOverlayGroup();
+    this.clearConstraintHighlightGroup();
     this.clearInterferenceGroup();
     this.clearMeasurementGroup();
     this.clearOverallDimensionsGroup();
@@ -1463,6 +1491,14 @@ export class AssemblyScene {
     }
   }
 
+  private clearConstraintHighlightGroup(): void {
+    while (this.constraintHighlightGroup.children.length > 0) {
+      const child = this.constraintHighlightGroup.children[0];
+      this.constraintHighlightGroup.remove(child);
+      this.disposeObject3D(child);
+    }
+  }
+
   private clearMeasurementGroup(): void {
     while (this.measurementGroup.children.length > 0) {
       const child = this.measurementGroup.children[0];
@@ -1541,6 +1577,7 @@ export class AssemblyScene {
       entry.mesh.updateMatrixWorld(true);
     }
     this.rebuildFaceOverlays();
+    this.rebuildConstraintHighlight();
     this.rebuildMeasurementVisuals();
     this.rebuildOverallDimensions();
     this.isSyncingFromStore = false;
@@ -1862,6 +1899,202 @@ export class AssemblyScene {
         n.renderOrder = 12;
       });
       this.overlaysGroup.add(arrow);
+    }
+  }
+
+  private rebuildConstraintHighlight(): void {
+    this.clearConstraintHighlightGroup();
+    if (!this.hoveredConstraint || !this.state) return;
+
+    const constraint = this.hoveredConstraint;
+    const sourceInst = this.state.instances.find(
+      (i) => i.id === constraint.source.instanceId,
+    );
+    const targetInst = this.state.instances.find(
+      (i) => i.id === constraint.target.instanceId,
+    );
+
+    if (constraint.kind === 'mate-edge') {
+      if (sourceInst) {
+        const sourcePart = this.state.resolvePart(sourceInst.partId);
+        if (sourcePart) {
+          const edge = resolveEdgeSignature(sourcePart, constraint.source);
+          if (edge) {
+            this.addConstraintEdgeOverlay(sourceInst, edge, AMBER_HEX);
+          }
+        }
+      }
+      if (targetInst) {
+        const targetPart = this.state.resolvePart(targetInst.partId);
+        if (targetPart) {
+          const edge = resolveEdgeSignature(targetPart, constraint.target);
+          if (edge) {
+            this.addConstraintEdgeOverlay(targetInst, edge, CYAN_HEX);
+          }
+        }
+      }
+      return;
+    }
+
+    if (sourceInst) {
+      const sourcePart = this.state.resolvePart(sourceInst.partId);
+      if (sourcePart) {
+        const face = resolveFaceSignature(sourcePart, constraint.source);
+        if (face) {
+          this.addConstraintFaceOverlay(sourceInst, face, AMBER_HEX);
+        }
+      }
+    }
+    if (targetInst) {
+      const targetPart = this.state.resolvePart(targetInst.partId);
+      if (targetPart) {
+        const face = resolveFaceSignature(targetPart, constraint.target);
+        if (face) {
+          this.addConstraintFaceOverlay(targetInst, face, CYAN_HEX);
+        }
+      }
+    }
+  }
+
+  private addConstraintFaceOverlay(
+    inst: PartInstance,
+    face: Face,
+    colorHex: number,
+  ): void {
+    const displayInst = this.getDisplayedInstance(inst);
+    const geom = buildFaceOverlayGeometry(face, 0.02);
+    const mat = new THREE.MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: 0.36,
+      side: THREE.DoubleSide,
+      depthTest: false,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const overlayMesh = new THREE.Mesh(geom, mat);
+    overlayMesh.position.set(
+      displayInst.position[0],
+      displayInst.position[1],
+      displayInst.position[2],
+    );
+    overlayMesh.quaternion.set(
+      displayInst.quaternion[0],
+      displayInst.quaternion[1],
+      displayInst.quaternion[2],
+      displayInst.quaternion[3],
+    );
+    overlayMesh.raycast = NOOP_RAYCAST;
+    overlayMesh.renderOrder = 6;
+    this.constraintHighlightGroup.add(overlayMesh);
+
+    if (face.vertices.length >= 3) {
+      const loopPts = face.vertices.map(
+        (v) =>
+          new THREE.Vector3(
+            v.x + face.normal.x * 0.026,
+            v.y + face.normal.y * 0.026,
+            v.z + face.normal.z * 0.026,
+          ),
+      );
+      loopPts.push(loopPts[0].clone());
+      const loopGeom = new THREE.BufferGeometry().setFromPoints(loopPts);
+      const loopMat = new THREE.LineBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0.96,
+        depthTest: false,
+        depthWrite: false,
+      });
+      const loop = new THREE.Line(loopGeom, loopMat);
+      loop.position.copy(overlayMesh.position);
+      loop.quaternion.copy(overlayMesh.quaternion);
+      loop.raycast = NOOP_RAYCAST;
+      loop.renderOrder = 6;
+      this.constraintHighlightGroup.add(loop);
+    }
+
+    const frame = getWorldFaceFrame(face, displayInst);
+    const dir = new THREE.Vector3(
+      frame.normal.x,
+      frame.normal.y,
+      frame.normal.z,
+    ).normalize();
+    const origin = new THREE.Vector3(
+      frame.centroid.x,
+      frame.centroid.y,
+      frame.centroid.z,
+    );
+    const arrow = new THREE.ArrowHelper(dir, origin, 4.4, colorHex, 1.15, 0.65);
+    arrow.traverse((n) => {
+      n.raycast = NOOP_RAYCAST;
+      n.renderOrder = 6;
+      if (n instanceof THREE.Mesh || n instanceof THREE.Line) {
+        const m = n.material;
+        if (Array.isArray(m)) {
+          for (const item of m) {
+            item.depthTest = false;
+            item.depthWrite = false;
+          }
+        } else if (m) {
+          m.depthTest = false;
+          m.depthWrite = false;
+        }
+      }
+    });
+    this.constraintHighlightGroup.add(arrow);
+  }
+
+  private addConstraintEdgeOverlay(
+    inst: PartInstance,
+    edge: PartEdge,
+    colorHex: number,
+  ): void {
+    const frame = getWorldEdgeFrame(edge, this.getDisplayedInstance(inst));
+    const width = Math.max(this.container.clientWidth, 1);
+    const height = Math.max(this.container.clientHeight, 1);
+
+    const lineGeom = new LineSegmentsGeometry();
+    lineGeom.setPositions([
+      frame.start.x,
+      frame.start.y,
+      frame.start.z,
+      frame.end.x,
+      frame.end.y,
+      frame.end.z,
+    ]);
+    const lineMat = new LineMaterial({
+      color: colorHex,
+      linewidth: EDGE_OVERLAY_LINEWIDTH_PX,
+      worldUnits: false,
+      resolution: new THREE.Vector2(width, height),
+      transparent: true,
+      opacity: 0.98,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const line = new LineSegments2(lineGeom, lineMat);
+    line.raycast = NOOP_RAYCAST;
+    line.renderOrder = 6;
+    this.constraintHighlightGroup.add(line);
+
+    const dotRadius = clamp(frame.length * 0.04, 0.18, 0.3);
+    for (const pt of [frame.start, frame.end]) {
+      const dotGeom = new THREE.SphereGeometry(dotRadius, 14, 14);
+      const dotMat = new THREE.MeshBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0.98,
+        depthTest: false,
+        depthWrite: false,
+      });
+      const dot = new THREE.Mesh(dotGeom, dotMat);
+      dot.position.set(pt.x, pt.y, pt.z);
+      dot.raycast = NOOP_RAYCAST;
+      dot.renderOrder = 6;
+      this.constraintHighlightGroup.add(dot);
     }
   }
 

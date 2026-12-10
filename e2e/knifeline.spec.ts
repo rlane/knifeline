@@ -5595,4 +5595,482 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
 
     await tracker.assertClean(page);
   });
+
+  test('Journey 21: Assembly Vim k-submode & opt-in permanent constraints with live Drawing parametric replay', async ({
+    page,
+  }) => {
+    const tracker = await attachErrorTrackers(page);
+    await page.goto('/');
+
+    // 1. Switch to Assembly (`A`) on the default Sawhorse and verify Normal Mode CAD dock & empty Constraints panel
+    await page.getByRole('button', { name: 'Assembly', exact: true }).click();
+    await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineAssemblyTest));
+    const assemblyCanvas = page.locator(
+      '[data-testid="assembly-viewport"] canvas',
+    );
+    await assertCanvasHasRenderedPixels(page, assemblyCanvas);
+
+    // Normal Mode dock has uniform dark CAD buttons with lowered <kbd> badges including Constraint [K]
+    const normalDock = page.getByTestId('assembly-normal-dock');
+    await expect(normalDock).toBeVisible();
+    for (const tid of [
+      'tool-move',
+      'tool-rotate',
+      'tool-parallel',
+      'tool-mate',
+      'tool-flush',
+      'tool-measure',
+      'tool-constraint',
+    ]) {
+      const btn = page.getByTestId(tid);
+      await expect(btn).toBeVisible();
+      await expect(btn.locator('kbd')).toHaveCount(1);
+    }
+    await expect(page.getByTestId('tool-constraint')).toContainText('Constraint');
+    await expect(page.getByTestId('tool-constraint').locator('kbd')).toHaveText('K');
+
+    // Top HUD Explode & Dims buttons also use lowered <kbd> badges
+    await expect(
+      page.getByTestId('assembly-explode-toggle').locator('kbd'),
+    ).toHaveText('X');
+    await expect(
+      page.getByTestId('assembly-dims-toggle').locator('kbd'),
+    ).toHaveText('B');
+
+    // Constraints sidebar starts empty
+    const constraintsPanel = page.getByTestId('assembly-constraints-panel');
+    await expect(constraintsPanel).toBeVisible();
+    await expect(constraintsPanel).toContainText('CONSTRAINTS');
+    await expect(constraintsPanel).toContainText(
+      /Press\s*K\s*for permanent constraints/i,
+    );
+    await expect(page.getByTestId('assembly-constraint-row')).toHaveCount(0);
+
+    // 2. Press `k` -> enter Vim-style Permanent Constraint Submode
+    await page.keyboard.press('k');
+    await expect(page.getByTestId('assembly-constraint-dock')).toBeVisible();
+    await expect(page.getByTestId('assembly-normal-dock')).toHaveCount(0);
+    for (const hiddenId of [
+      'tool-move',
+      'tool-rotate',
+      'tool-measure',
+      'tool-constraint',
+    ]) {
+      await expect(page.getByTestId(hiddenId)).toHaveCount(0);
+    }
+    await expect(page.getByTestId('tool-permanent-parallel')).toBeVisible();
+    await expect(page.getByTestId('tool-permanent-mate')).toBeVisible();
+    await expect(page.getByTestId('tool-permanent-flush')).toBeVisible();
+    await expect(
+      page.getByTestId('assembly-constraint-submode-exit'),
+    ).toBeVisible();
+    await expect(page.getByTestId('assembly-tool-hint')).toContainText(
+      'Permanent Constraint Mode (K)',
+    );
+
+    // Global mode shortcuts (W/E/A/L) are suppressed while in Constraint Submode
+    await page.keyboard.press('w');
+    await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+    await expect(page.getByTestId('assembly-constraint-dock')).toBeVisible();
+
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    await maybeCaptureScreenshot(page, 'assembly-constraint-submode.png');
+
+    // Space exits back to Normal Mode; k then Escape also exits back to Normal Mode
+    await page.keyboard.press('Space');
+    await expect(page.getByTestId('assembly-normal-dock')).toBeVisible();
+    await expect(page.getByTestId('assembly-constraint-dock')).toHaveCount(0);
+    await expect(page.getByTestId('assembly-tool-hint')).toHaveCount(0);
+
+    await page.keyboard.press('k');
+    await expect(page.getByTestId('assembly-constraint-dock')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('assembly-normal-dock')).toBeVisible();
+    await expect(page.getByTestId('assembly-constraint-dock')).toHaveCount(0);
+
+    // 3. Create a clean 2-part parametric Drawing (`span = 20"`) -> Cut Script -> Assembly (`beam #1`, `post #1`)
+    await page.getByRole('button', { name: 'New', exact: true }).click();
+    await expect(page.getByTestId('cut-dsl-editor')).toBeVisible();
+
+    // Switch to Drawing (`W`), draw a horizontal line, dimension it `20"`, and name variable `span`
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('w');
+    await expect(page.getByTestId('drawing-workspace')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineDrawingTest));
+
+    const toScreen = async (wx: number, wy: number) =>
+      page.evaluate(
+        ({ x, y }) => window.__knifelineDrawingTest!.worldToScreen(x, y),
+        { x: wx, y: wy },
+      );
+
+    await page.keyboard.press('s'); // Line tool
+    const pStart = await toScreen(-10, 0);
+    const pEnd = await toScreen(10, 0);
+    await page.mouse.click(pStart.x, pStart.y);
+    await page.mouse.click(pEnd.x, pEnd.y);
+    await page.keyboard.press('Escape');
+
+    // Dimension the line to 20"
+    await page.keyboard.press('d');
+    const pMid = await toScreen(0, 0);
+    const pDimOffset = await toScreen(0, 4);
+    await page.mouse.click(pMid.x, pMid.y);
+    await page.mouse.move(pDimOffset.x, pDimOffset.y);
+    await page.mouse.click(pDimOffset.x, pDimOffset.y);
+
+    const inlineDimInput = page.getByTestId('drawing-canvas-value-input');
+    await expect(inlineDimInput).toBeVisible();
+    await page.keyboard.type('20"');
+    await page.keyboard.press('Enter');
+    await expect(inlineDimInput).toHaveCount(0);
+
+    const spanConstraintId = await page.evaluate(() => {
+      const st = window.__knifelineDrawingTest!.getState();
+      const cn = st.constraints.find((c) => c.kind === 'length' && !c.driven);
+      return cn?.id ?? null;
+    });
+    expect(spanConstraintId).toBeTruthy();
+
+    // Name the constraint variable `span`
+    const spanRow = page.getByTestId(
+      `drawing-constraint-row-${spanConstraintId}`,
+    );
+    await spanRow.click();
+    const varNameInput = page.getByTestId('drawing-constraint-name-input');
+    await expect(varNameInput).toBeVisible();
+    await varNameInput.fill('span');
+    await varNameInput.press('Enter');
+    await expect(
+      page.getByTestId(`drawing-constraint-var-badge-${spanConstraintId}`),
+    ).toHaveText('span');
+
+    // Switch to Cut Editor (`E`) and write a clean 2-part parametric script using `span`
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('e');
+    await expect(page.getByTestId('cut-dsl-editor')).toBeVisible();
+    const cmContent = page.locator(
+      '[data-testid="cut-dsl-editor"] .cm-content',
+    );
+    await cmContent.click();
+    await page.keyboard.press('Control+a');
+    await page.keyboard.type(
+      `stock 2x4 8'\ncrosscut span as beam\ncrosscut 6" as post`,
+    );
+    await expect(page.getByTestId('drawing-var-pill-span')).toBeVisible();
+    await expect(page.getByTestId('part-chip-beam')).toBeVisible();
+    await expect(page.getByTestId('part-chip-post')).toBeVisible();
+
+    // Switch to Assembly (`A`) and spawn `beam #1` + `post #1`
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('a');
+    await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineAssemblyTest));
+
+    await page.getByTestId('add-part-beam').click();
+    const beamId = await page.evaluate(
+      () => window.__knifelineAssemblyTest!.getSelectedInstanceId()!,
+    );
+    expect(beamId).toBeTruthy();
+
+    await page.getByTestId('add-part-post').click();
+    const postId = await page.evaluate(
+      () => window.__knifelineAssemblyTest!.getSelectedInstanceId()!,
+    );
+    expect(postId).toBeTruthy();
+
+    // Frame Home view cleanly
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('0');
+    await waitForAssemblyCameraSettled(page);
+
+    const pickFaceScreen = async (
+      instanceId: string,
+      axis: '+x' | '+y' | '+z',
+    ) => {
+      const pt = await page.evaluate(
+        ({ id, ax }) => {
+          const helper = window.__knifelineAssemblyTest!;
+          const faces = helper.listFaces(id);
+          let best = faces[0];
+          let bestScore = -Infinity;
+          for (const f of faces) {
+            const score =
+              ax === '+x'
+                ? f.normal.x
+                : ax === '+y'
+                  ? f.normal.y
+                  : f.normal.z;
+            if (score > bestScore) {
+              bestScore = score;
+              best = f;
+            }
+          }
+          return best ? helper.projectFaceToScreen(id, best.id) : null;
+        },
+        { id: instanceId, ax: axis },
+      );
+      expect(pt, `Expected projected ${axis} face for ${instanceId}`).not.toBeNull();
+      return pt!;
+    };
+
+    // 4. Perform a single-shot Mate (`m`) in Normal Mode -> moves `post #1`, constraint count MUST stay 0!
+    const initialPostPos = await page.evaluate(
+      (id) => window.__knifelineAssemblyTest!.getDisplayedPosition(id)!,
+      postId,
+    );
+    await page.keyboard.press('m');
+    await expect(page.getByTestId('tool-mate')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    const singleShotPostFace = await pickFaceScreen(postId, '+x');
+    await page.mouse.click(singleShotPostFace.x, singleShotPostFace.y);
+    const singleShotBeamFace = await pickFaceScreen(beamId, '+x');
+    await page.mouse.click(singleShotBeamFace.x, singleShotBeamFace.y);
+
+    await expect(page.getByTestId('tool-mate')).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+    await expect(page.getByTestId('assembly-constraint-row')).toHaveCount(0);
+    const afterSingleShotPos = await page.evaluate(
+      (id) => window.__knifelineAssemblyTest!.getDisplayedPosition(id)!,
+      postId,
+    );
+    expect(afterSingleShotPos.x).not.toBeCloseTo(initialPostPos.x, 1);
+
+    // Undo single-shot Mate so `post #1` returns to its separated spawn position
+    await page.keyboard.press('Control+z');
+    await expect
+      .poll(async () =>
+        page.evaluate(
+          (id) => window.__knifelineAssemblyTest!.getDisplayedPosition(id)!.x,
+          postId,
+        ),
+      )
+      .toBeCloseTo(initialPostPos.x, 2);
+
+    // 5. Create Permanent Mate (`k` then `m`) mating `post #1` to `beam #1`'s right end face
+    await page.keyboard.press('k');
+    await expect(page.getByTestId('assembly-constraint-dock')).toBeVisible();
+    await page.keyboard.press('m');
+    await expect(page.getByTestId('tool-permanent-mate')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect(page.getByTestId('assembly-tool-hint')).toContainText(
+      'Permanent Mate: Click moving face (1/2)',
+    );
+
+    const mateFaceA = await pickFaceScreen(postId, '+x');
+    await page.mouse.click(mateFaceA.x, mateFaceA.y);
+    await expect(page.getByTestId('assembly-tool-hint')).toContainText(
+      'Permanent Mate: Click anchor face (2/2)',
+    );
+
+    const mateFaceB = await pickFaceScreen(beamId, '+x');
+    await page.mouse.click(mateFaceB.x, mateFaceB.y);
+
+    // Exits Constraint Submode automatically and appends 1st permanent constraint!
+    await expect(page.getByTestId('assembly-normal-dock')).toBeVisible();
+    await expect(page.getByTestId('assembly-constraint-row')).toHaveCount(1);
+    await expect(page.getByTestId('assembly-constraint-row').first()).toContainText(
+      'Mate',
+    );
+    await expect(page.getByTestId('assembly-constraints-status')).toContainText(
+      'Solved',
+    );
+
+    // 6. Create Permanent Flush (`k` then `f`) flushing `post #1` and `beam #1` front (`+Z`) faces
+    await page.keyboard.press('k');
+    await page.keyboard.press('f');
+    await expect(page.getByTestId('tool-permanent-flush')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect(page.getByTestId('assembly-tool-hint')).toContainText(
+      'Permanent Flush: Click moving face (1/2)',
+    );
+
+    const flushFaceA = await pickFaceScreen(postId, '+z');
+    await page.mouse.click(flushFaceA.x, flushFaceA.y);
+    const flushFaceB = await pickFaceScreen(beamId, '+z');
+    await page.mouse.click(flushFaceB.x, flushFaceB.y);
+
+    await expect(page.getByTestId('assembly-normal-dock')).toBeVisible();
+    const rows = page.getByTestId('assembly-constraint-row');
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(0)).toContainText('Mate');
+    await expect(rows.nth(0)).toContainText('post #1');
+    await expect(rows.nth(0)).toContainText('beam #1');
+    await expect(rows.nth(1)).toContainText('Flush');
+    await expect(page.getByTestId('assembly-constraints-status')).toContainText(
+      'Solved',
+    );
+
+    // Re-frame Home so both parts are centered nicely
+    await page.keyboard.press('0');
+    await waitForAssemblyCameraSettled(page);
+
+    // 7. Test Hover 3D Highlight, Reorder (↑/↓), Swap (⇄) + Undo, Delete + Undo
+    expect(
+      await page.evaluate(() =>
+        window.__knifelineAssemblyTest!.getConstraintHighlightCount(),
+      ),
+    ).toBe(0);
+
+    await rows.nth(0).hover();
+    await expect(rows.nth(0)).toHaveAttribute('data-highlighted', 'true');
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          window.__knifelineAssemblyTest!.getConstraintHighlightCount(),
+        ),
+      )
+      .toBeGreaterThan(0);
+
+    // Capture `assembly-permanent-constraints.png` with sidebar constraint hovered & 3D amber/cyan highlight visible!
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    await maybeCaptureScreenshot(page, 'assembly-permanent-constraints.png');
+
+    // Move mouse away -> 3D highlight clears immediately
+    await page.mouse.move(10, 10);
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          window.__knifelineAssemblyTest!.getConstraintHighlightCount(),
+        ),
+      )
+      .toBe(0);
+
+    // Reorder: Move row 2 (`Flush`) Up -> becomes row 1; Move it Down -> back to row 2
+    await rows.nth(1).getByRole('button', { name: 'Move constraint up' }).click();
+    await expect(rows.nth(0)).toContainText('Flush');
+    await expect(rows.nth(1)).toContainText('Mate');
+
+    await rows.nth(0).getByRole('button', { name: 'Move constraint down' }).click();
+    await expect(rows.nth(0)).toContainText('Mate');
+    await expect(rows.nth(1)).toContainText('Flush');
+
+    // Swap direction on row 1 (`post #1 -> beam #1` becomes `beam #1 -> post #1`), then Undo (`Ctrl+Z`)
+    await rows
+      .nth(0)
+      .getByRole('button', { name: 'Swap constraint direction' })
+      .click();
+    await expect(rows.nth(0)).toContainText('beam #1→post #1');
+
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('Control+z');
+    await expect(rows.nth(0)).toContainText('post #1→beam #1');
+
+    // Delete row 2 (`Flush`), verify count 1, then Undo (`Ctrl+Z`) restores count 2
+    await rows.nth(1).getByRole('button', { name: 'Delete constraint' }).click();
+    await expect(rows).toHaveCount(1);
+
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('Control+z');
+    await expect(rows).toHaveCount(2);
+
+    // Record `beam #1` and `post #1` world positions at `span = 20"`
+    const beforeReplay = await page.evaluate(
+      ({ bId, pId }) => ({
+        beam: window.__knifelineAssemblyTest!.getDisplayedPosition(bId)!,
+        post: window.__knifelineAssemblyTest!.getDisplayedPosition(pId)!,
+        interferences: window.__knifelineAssemblyTest!.getInterferenceCount(),
+      }),
+      { bId: beamId, pId: postId },
+    );
+    expect(beforeReplay.interferences).toBe(0);
+    // At span = 20" (half-length 10") and post = 6" (half-length 3"), center-to-center X delta is 13"
+    expect(beforeReplay.post.x - beforeReplay.beam.x).toBeCloseTo(13, 2);
+    expect(beforeReplay.post.z).toBeCloseTo(beforeReplay.beam.z, 2);
+
+    // 8. Live Parametric Replay Test: Switch to Drawing (`W`), edit `span` from 20" to 32" (+12")
+    await page.keyboard.press('w');
+    await expect(page.getByTestId('drawing-workspace')).toBeVisible();
+    await page
+      .getByTestId(`drawing-constraint-value-${spanConstraintId}`)
+      .click();
+    const sidebarValInput = page.getByTestId('drawing-constraint-value-input');
+    await expect(sidebarValInput).toBeVisible();
+    await sidebarValInput.fill('32"');
+    await sidebarValInput.press('Enter');
+    await expect(
+      page.getByTestId(`drawing-constraint-value-${spanConstraintId}`),
+    ).toContainText('32"');
+
+    // Switch back to Assembly (`A`) -> assert `post #1` automatically slid to stay mated at `beam #1`'s new right end (16" + 3" = 19") with 0 interferences!
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('a');
+    await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineAssemblyTest));
+
+    const afterReplay = await page.evaluate(
+      ({ bId, pId }) => ({
+        beam: window.__knifelineAssemblyTest!.getDisplayedPosition(bId)!,
+        post: window.__knifelineAssemblyTest!.getDisplayedPosition(pId)!,
+        interferences: window.__knifelineAssemblyTest!.getInterferenceCount(),
+      }),
+      { bId: beamId, pId: postId },
+    );
+    expect(afterReplay.interferences).toBe(0);
+    // Beam grew +12" (centered, so right end shifted +6" from +10" to +16"):
+    // post #1 automatically slid +6" to stay mated at beam.x + 19", and overall assembly length grew +12" (26" -> 38")!
+    expect(afterReplay.post.x - beforeReplay.post.x).toBeCloseTo(6, 2);
+    expect(afterReplay.post.x - afterReplay.beam.x).toBeCloseTo(19, 2);
+    expect(afterReplay.post.z).toBeCloseTo(afterReplay.beam.z, 2);
+    await expect(page.getByTestId('assembly-overall-dims')).toContainText('38"');
+    await expect(page.getByTestId('assembly-constraints-status')).toContainText(
+      'Solved',
+    );
+
+    // 9. Reload page and verify permanent constraints persisted cleanly via hybrid autosave
+    await page.waitForTimeout(550); // Allow debounced browser autosave to flush
+    await page.reload();
+    await page.getByRole('button', { name: 'Assembly', exact: true }).click();
+    await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineAssemblyTest));
+
+    await expect(page.getByTestId('assembly-constraint-row')).toHaveCount(2);
+    await expect(
+      page.getByTestId('assembly-constraint-row').nth(0),
+    ).toContainText('Mate');
+    await expect(
+      page.getByTestId('assembly-constraint-row').nth(1),
+    ).toContainText('Flush');
+    await expect(page.getByTestId('assembly-constraints-status')).toContainText(
+      'Solved',
+    );
+    await expect(page.getByTestId('assembly-overall-dims')).toContainText('38"');
+
+    await tracker.assertClean(page);
+  });
 });

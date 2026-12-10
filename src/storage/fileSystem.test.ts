@@ -280,6 +280,12 @@ describe('serializeProject and parseProjectFile', () => {
             entityIds: ['ln-1', 'ln-2'],
             labelOffset: { dx: -8, dy: 12 },
           },
+          {
+            id: 'cn-5',
+            kind: 'midpoint',
+            entityIds: ['pt-3', 'ln-1'],
+            labelOffset: { dx: 4, dy: -6 },
+          },
         ],
         gridSnap: { enabled: true, step: 0.25 },
       },

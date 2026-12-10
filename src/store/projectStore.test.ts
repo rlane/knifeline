@@ -1468,7 +1468,6 @@ describe('projectStore 2D parametric drawing mode', () => {
     expect(initial.drawing.constraints).toEqual([]);
     expect(initial.drawing.gridSnap).toEqual({ enabled: true, step: 0.125 });
     expect(initial.drawingTool).toBe('select');
-    expect(initial.drawingMeasureMode).toBe(false);
     expect(initial.drawingSolve.status).toBe('solved');
 
     // Add geometry then reset via newProject()
@@ -1485,17 +1484,15 @@ describe('projectStore 2D parametric drawing mode', () => {
     expect(fresh.drawingFuture).toEqual([]);
   });
 
-  it('supports drawing primitives, constraints, measure mode, live drag, construction toggle, deletion, undo/redo, and dirty/editRevision tracking', () => {
+  it('supports drawing primitives, constraints, driven measurements, live drag, construction toggle, deletion, undo/redo, and dirty/editRevision tracking', () => {
     const store = useProjectStore.getState();
     const rev0 = store.editRevision;
 
     // UI selection/tool actions do not dirty the project
     store.setDrawingTool('line');
-    store.setDrawingMeasureMode(true);
     store.setDrawingSelectedIds([]);
     store.setDrawingHoveredConstraintId(null);
     expect(useProjectStore.getState().drawingTool).toBe('line');
-    expect(useProjectStore.getState().drawingMeasureMode).toBe(true);
     expect(useProjectStore.getState().editRevision).toBe(rev0);
     expect(useProjectStore.getState().isDirty).toBe(false);
 
@@ -1506,7 +1503,6 @@ describe('projectStore 2D parametric drawing mode', () => {
     expect(useProjectStore.getState().editRevision).toBe(rev0 + 1);
 
     // Add parametric rectangle & fix corner + set driving width & height
-    useProjectStore.getState().setDrawingMeasureMode(false);
     const rect = useProjectStore.getState().addDrawingRectangle(0, 0, 10, 6);
     const [pBL, pBR, , pTL] = rect.pointIds;
     const [bottomLine, , , leftLine] = rect.lineIds;
@@ -1530,11 +1526,11 @@ describe('projectStore 2D parametric drawing mode', () => {
     expect(state.drawingSolve.status).toBe('solved');
     expect(state.drawing.points.find((p) => p.id === pBR)!.x).toBeCloseTo(20, 5);
 
-    // Measure mode creates driven measurement automatically without altering geometry
-    state.setDrawingMeasureMode(true);
+    // Driven measurement records live readout without altering geometry
     const heightMeas = useProjectStore.getState().addDrawingConstraint({
       kind: 'length',
       entityIds: [leftLine],
+      driven: true,
     });
     expect(heightMeas).not.toBeNull();
     expect(heightMeas!.driven).toBe(true);
@@ -2115,6 +2111,64 @@ crosscut L1 as collided_part
     expect(useProjectStore.getState().drawingConstraintSubmode).toBe(false);
     expect(
       useProjectStore.getState().drawing.constraints.some((c) => c.kind === 'collinear'),
+    ).toBe(true);
+  });
+
+  it('clears drawingSelectedIds and selectedDrawingConstraintId when entering Constraint submode, and solves midpoint constraints', () => {
+    const line = useProjectStore
+      .getState()
+      .addDrawingLine({ x: 0, y: 0 }, { x: 16, y: 8 })!;
+    const pt = useProjectStore.getState().addDrawingPoint(2, 14);
+    const fix1 = useProjectStore.getState().addDrawingConstraint({
+      kind: 'fix',
+      entityIds: [line.p1Id],
+      x: 0,
+      y: 0,
+    })!;
+    useProjectStore.getState().addDrawingConstraint({
+      kind: 'fix',
+      entityIds: [line.p2Id],
+      x: 16,
+      y: 8,
+    });
+
+    // Pre-select entities and a constraint before entering Constraint submode
+    useProjectStore.getState().setDrawingSelectedIds([line.id, pt.id]);
+    useProjectStore.getState().setSelectedDrawingConstraintId(fix1.id);
+    expect(useProjectStore.getState().drawingSelectedIds).toEqual([line.id, pt.id]);
+    expect(useProjectStore.getState().selectedDrawingConstraintId).toBe(fix1.id);
+
+    // Entering Constraint submode clears both entity and constraint selections
+    useProjectStore.getState().setDrawingConstraintSubmode(true);
+    expect(useProjectStore.getState().drawingConstraintSubmode).toBe(true);
+    expect(useProjectStore.getState().drawingSelectedIds).toEqual([]);
+    expect(useProjectStore.getState().selectedDrawingConstraintId).toBeNull();
+
+    // Selecting 'midpoint' tool stays inside Constraint submode
+    useProjectStore.getState().setDrawingTool('midpoint');
+    expect(useProjectStore.getState().drawingTool).toBe('midpoint');
+    expect(useProjectStore.getState().drawingConstraintSubmode).toBe(true);
+
+    // Applying 'midpoint' constraint snaps point to exact midpoint (8, 4)
+    const midC = useProjectStore.getState().addDrawingConstraint({
+      kind: 'midpoint',
+      entityIds: [pt.id, line.id],
+    });
+    expect(midC).not.toBeNull();
+    expect(midC!.kind).toBe('midpoint');
+    const solved = useProjectStore.getState();
+    expect(solved.drawingSolve.status).toBe('solved');
+    expect(solved.drawingSolve.maxResidual).toBeLessThan(1e-7);
+    const solvedPt = solved.drawing.points.find((p) => p.id === pt.id)!;
+    expect(solvedPt.x).toBeCloseTo(8, 6);
+    expect(solvedPt.y).toBeCloseTo(4, 6);
+
+    // Round-trips cleanly via getProjectFile / loadProjectFile
+    const file = useProjectStore.getState().getProjectFile();
+    useProjectStore.getState().newProject();
+    useProjectStore.getState().loadProjectFile(file, 'midpoint.knifeline.json', null);
+    expect(
+      useProjectStore.getState().drawing.constraints.some((c) => c.kind === 'midpoint'),
     ).toBe(true);
   });
 });

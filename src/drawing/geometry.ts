@@ -25,6 +25,7 @@ export const DRAWING_CONSTRAINT_KINDS: readonly DrawingConstraintKind[] = [
   'equal',
   'point-on-line',
   'point-on-circle',
+  'midpoint',
 ] as const;
 
 export const DRAWING_CONSTRAINT_KIND_SET: ReadonlySet<string> = new Set(
@@ -687,7 +688,8 @@ export function getConstraintAnchor(
       return { x: center.x + offset, y: center.y + offset };
     }
 
-    case 'point-on-line': {
+    case 'point-on-line':
+    case 'midpoint': {
       const ptLine = resolvePointAndLine(maps, ids);
       return ptLine ? { x: ptLine.point.x, y: ptLine.point.y } : null;
     }

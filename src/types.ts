@@ -163,7 +163,8 @@ export type DrawingConstraintKind =
   | 'diameter'
   | 'equal'
   | 'point-on-line'
-  | 'point-on-circle';
+  | 'point-on-circle'
+  | 'midpoint';
 
 export interface DrawingConstraint {
   id: string;

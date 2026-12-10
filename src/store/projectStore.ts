@@ -160,7 +160,6 @@ export interface ProjectStoreState {
   drawingVariables: DrawingVariable[];
   drawingTool: DrawingTool;
   drawingConstraintSubmode: boolean;
-  drawingMeasureMode: boolean;
   drawingSelectedIds: string[];
   drawingHoveredConstraintId: string | null;
   selectedDrawingConstraintId: string | null;
@@ -226,7 +225,6 @@ export interface ProjectStoreState {
   // 2D Parametric Drawing actions
   setDrawingTool: (tool: DrawingTool) => void;
   setDrawingConstraintSubmode: (open: boolean) => void;
-  setDrawingMeasureMode: (measureMode: boolean) => void;
   setDrawingSelectedIds: (ids: string[]) => void;
   setDrawingHoveredConstraintId: (id: string | null) => void;
   setSelectedDrawingConstraintId: (id: string | null) => void;
@@ -497,7 +495,6 @@ function buildInitialState() {
     drawingVariables,
     drawingTool: 'select' as DrawingTool,
     drawingConstraintSubmode: false,
-    drawingMeasureMode: false,
     drawingSelectedIds: [] as string[],
     drawingHoveredConstraintId: null as string | null,
     selectedDrawingConstraintId: null as string | null,
@@ -620,7 +617,6 @@ function buildLoadedProjectPatch(
     drawingVariables,
     drawingTool: 'select' as DrawingTool,
     drawingConstraintSubmode: false,
-    drawingMeasureMode: false,
     drawingSelectedIds: [] as string[],
     drawingHoveredConstraintId: null as string | null,
     selectedDrawingConstraintId: null as string | null,
@@ -1610,11 +1606,15 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
   },
 
   setDrawingConstraintSubmode: (open: boolean) => {
-    set({ drawingConstraintSubmode: open });
-  },
-
-  setDrawingMeasureMode: (measureMode: boolean) => {
-    set({ drawingMeasureMode: measureMode });
+    if (open) {
+      set({
+        drawingConstraintSubmode: true,
+        drawingSelectedIds: [],
+        selectedDrawingConstraintId: null,
+      });
+    } else {
+      set({ drawingConstraintSubmode: false });
+    }
   },
 
   setDrawingSelectedIds: (ids: string[]) => {
@@ -2199,12 +2199,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       entityIds: [...input.entityIds],
     };
 
-    if (input.driven !== undefined) {
-      if (input.driven) constraint.driven = true;
-    } else if (
-      state.drawingMeasureMode &&
-      isMeasurableConstraintKind(input.kind)
-    ) {
+    if (input.driven) {
       constraint.driven = true;
     }
 
@@ -2576,7 +2571,6 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       drawingVariables: [],
       drawingTool: 'select',
       drawingConstraintSubmode: false,
-      drawingMeasureMode: false,
       drawingSelectedIds: [],
       drawingHoveredConstraintId: null,
       selectedDrawingConstraintId: null,

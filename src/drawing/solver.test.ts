@@ -1096,4 +1096,165 @@ describe('2D parametric constraint solver — realistic CAD scenarios', () => {
     expect(parRays.flip2).toBe(-1);
     expect(parRays.vertex).toEqual({ x: 5, y: 2 });
   });
+
+  it('16. solves midpoint constraint: snaps point to exact midpoint, tracks endpoint & midpoint drags, combines with length/horizontal/vertical, and detects conflicts', () => {
+    // 1. Point snaps to exact midpoint of a diagonal line (and verify anchor + referenced entities)
+    const doc = createEmptyDrawing();
+    doc.points.push(
+      { id: 'a', x: 2, y: 4 },
+      { id: 'b', x: 14, y: 10 },
+      { id: 'm', x: 20, y: -3 }, // far from exact midpoint (8, 7)
+    );
+    doc.lines.push({ id: 'l1', p1Id: 'a', p2Id: 'b' });
+    const midConstraint = {
+      id: 'mid-1',
+      kind: 'midpoint' as const,
+      entityIds: ['m', 'l1'],
+    };
+    doc.constraints.push(
+      { id: 'fa', kind: 'fix', entityIds: ['a'], x: 2, y: 4 },
+      { id: 'fb', kind: 'fix', entityIds: ['b'], x: 14, y: 10 },
+      midConstraint,
+    );
+
+    // Highlight references must include the point, the line, and both line endpoints
+    expect(getConstraintReferencedEntityIds(doc, midConstraint)).toEqual(
+      new Set(['m', 'l1', 'a', 'b']),
+    );
+    expect(getConstraintAnchor(doc, midConstraint)).toEqual({ x: 20, y: -3 });
+    expect(
+      applyConstraintLabelOffset(getConstraintAnchor(doc, midConstraint)!, {
+        dx: 3,
+        dy: -5,
+      }),
+    ).toEqual({ x: 23, y: -8 });
+
+    const solved = solveDrawing(doc);
+    expect(solved.status).toBe('solved');
+    expect(solved.maxResidual).toBeLessThan(1e-7);
+    expect(solved.conflictedIds).toEqual([]);
+    const mSolved = getPoint(solved.doc, 'm');
+    expect(mSolved.x).toBeCloseTo(8, 6);
+    expect(mSolved.y).toBeCloseTo(7, 6);
+    expect(getConstraintAnchor(solved.doc, midConstraint)).toEqual({
+      x: mSolved.x,
+      y: mSolved.y,
+    });
+
+    // Reversed entityIds order [lineId, pointId] also resolves cleanly
+    const revDoc = createEmptyDrawing();
+    revDoc.points.push(
+      { id: 'a', x: 0, y: 0 },
+      { id: 'b', x: 10, y: 6 },
+      { id: 'm', x: -4, y: 12 },
+    );
+    revDoc.lines.push({ id: 'l1', p1Id: 'a', p2Id: 'b' });
+    revDoc.constraints.push(
+      { id: 'fa', kind: 'fix', entityIds: ['a'], x: 0, y: 0 },
+      { id: 'fb', kind: 'fix', entityIds: ['b'], x: 10, y: 6 },
+      { id: 'mid-rev', kind: 'midpoint', entityIds: ['l1', 'm'] },
+    );
+    const revSolved = solveDrawing(revDoc);
+    expect(revSolved.status).toBe('solved');
+    expect(revSolved.maxResidual).toBeLessThan(1e-7);
+    expect(getPoint(revSolved.doc, 'm').x).toBeCloseTo(5, 6);
+    expect(getPoint(revSolved.doc, 'm').y).toBeCloseTo(3, 6);
+
+    // 2. Dragging either endpoint drags the midpoint along cleanly
+    const freeDoc = createEmptyDrawing();
+    freeDoc.points.push(
+      { id: 'a', x: 0, y: 0 },
+      { id: 'b', x: 10, y: 0 },
+      { id: 'm', x: 5, y: 0 },
+    );
+    freeDoc.lines.push({ id: 'l1', p1Id: 'a', p2Id: 'b' });
+    freeDoc.constraints.push({
+      id: 'mid-free',
+      kind: 'midpoint',
+      entityIds: ['m', 'l1'],
+    });
+
+    const dragB = solveDrawing(freeDoc, [{ pointId: 'b', x: 20, y: 8 }]);
+    expect(dragB.status).toBe('solved');
+    expect(dragB.maxResidual).toBeLessThan(1e-7);
+    const aAfterB = getPoint(dragB.doc, 'a');
+    const bAfterB = getPoint(dragB.doc, 'b');
+    const mAfterB = getPoint(dragB.doc, 'm');
+    expect(mAfterB.x).toBeCloseTo(0.5 * (aAfterB.x + bAfterB.x), 6);
+    expect(mAfterB.y).toBeCloseTo(0.5 * (aAfterB.y + bAfterB.y), 6);
+    expect(bAfterB.x).toBeGreaterThan(10);
+
+    const dragA = solveDrawing(dragB.doc, [{ pointId: 'a', x: -6, y: -4 }]);
+    expect(dragA.status).toBe('solved');
+    expect(dragA.maxResidual).toBeLessThan(1e-7);
+    const aAfterA = getPoint(dragA.doc, 'a');
+    const bAfterA = getPoint(dragA.doc, 'b');
+    const mAfterA = getPoint(dragA.doc, 'm');
+    expect(mAfterA.x).toBeCloseTo(0.5 * (aAfterA.x + bAfterA.x), 6);
+    expect(mAfterA.y).toBeCloseTo(0.5 * (aAfterA.y + bAfterA.y), 6);
+
+    // 3. Dragging the midpoint shifts the line cleanly while preserving exact midpoint
+    const dragM = solveDrawing(freeDoc, [{ pointId: 'm', x: 15, y: 12 }]);
+    expect(dragM.status).toBe('solved');
+    expect(dragM.maxResidual).toBeLessThan(1e-7);
+    const aAfterM = getPoint(dragM.doc, 'a');
+    const bAfterM = getPoint(dragM.doc, 'b');
+    const mAfterM = getPoint(dragM.doc, 'm');
+    expect(mAfterM.x).toBeCloseTo(0.5 * (aAfterM.x + bAfterM.x), 6);
+    expect(mAfterM.y).toBeCloseTo(0.5 * (aAfterM.y + bAfterM.y), 6);
+    expect(mAfterM.x).toBeGreaterThan(5);
+    expect(mAfterM.y).toBeGreaterThan(0);
+
+    // 4. Combined with length, horizontal, and vertical constraints (T-divider frame)
+    const comboDoc = createEmptyDrawing();
+    comboDoc.points.push(
+      { id: 'left', x: 0, y: 0 },
+      { id: 'right', x: 18, y: 3 },
+      { id: 'mid', x: 12, y: 5 },
+      { id: 'bottom', x: 15, y: -10 },
+    );
+    comboDoc.lines.push(
+      { id: 'rail', p1Id: 'left', p2Id: 'right' },
+      { id: 'divider', p1Id: 'mid', p2Id: 'bottom' },
+    );
+    comboDoc.constraints.push(
+      { id: 'fix-left', kind: 'fix', entityIds: ['left'], x: 0, y: 0 },
+      { id: 'h-rail', kind: 'horizontal', entityIds: ['rail'] },
+      { id: 'len-rail', kind: 'length', entityIds: ['rail'], value: 24 },
+      { id: 'mid-div', kind: 'midpoint', entityIds: ['mid', 'rail'] },
+      { id: 'v-div', kind: 'vertical', entityIds: ['divider'] },
+      { id: 'len-div', kind: 'length', entityIds: ['divider'], value: 16 },
+    );
+    const comboSolved = solveDrawing(comboDoc);
+    expect(comboSolved.status).toBe('solved');
+    expect(comboSolved.maxResidual).toBeLessThan(1e-7);
+    expect(comboSolved.conflictedIds).toEqual([]);
+    expect(getPoint(comboSolved.doc, 'left').x).toBeCloseTo(0, 6);
+    expect(getPoint(comboSolved.doc, 'left').y).toBeCloseTo(0, 6);
+    expect(getPoint(comboSolved.doc, 'right').x).toBeCloseTo(24, 6);
+    expect(getPoint(comboSolved.doc, 'right').y).toBeCloseTo(0, 6);
+    expect(getPoint(comboSolved.doc, 'mid').x).toBeCloseTo(12, 6);
+    expect(getPoint(comboSolved.doc, 'mid').y).toBeCloseTo(0, 6);
+    expect(getPoint(comboSolved.doc, 'bottom').x).toBeCloseTo(12, 6);
+    expect(Math.abs(getPoint(comboSolved.doc, 'bottom').y)).toBeCloseTo(16, 6);
+
+    // 5. Conflicting midpoint reports status 'conflicted' with positive residual
+    const conflictDoc = createEmptyDrawing();
+    conflictDoc.points.push(
+      { id: 'a', x: 0, y: 0 },
+      { id: 'b', x: 10, y: 0 },
+      { id: 'm', x: 8, y: 4 },
+    );
+    conflictDoc.lines.push({ id: 'l1', p1Id: 'a', p2Id: 'b' });
+    conflictDoc.constraints.push(
+      { id: 'fa', kind: 'fix', entityIds: ['a'], x: 0, y: 0 },
+      { id: 'fb', kind: 'fix', entityIds: ['b'], x: 10, y: 0 },
+      { id: 'fm', kind: 'fix', entityIds: ['m'], x: 8, y: 4 },
+      { id: 'mid-conf', kind: 'midpoint', entityIds: ['m', 'l1'] },
+    );
+    const confRes = solveDrawing(conflictDoc);
+    expect(confRes.status).toBe('conflicted');
+    expect(confRes.conflictedIds).toContain('mid-conf');
+    expect(confRes.constraintResiduals['mid-conf']).toBeGreaterThan(1);
+  });
 });

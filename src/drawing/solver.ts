@@ -116,6 +116,14 @@ type CompiledConstraint =
       pt: number;
       center: number;
       rVar: number;
+    }
+  | {
+      id: string;
+      rows: 2;
+      kind: 'midpoint';
+      pt: number;
+      p1: number;
+      p2: number;
     };
 
 interface CompiledDrag {
@@ -566,6 +574,24 @@ function compileDrivingConstraints(
         });
         break;
       }
+
+      case 'midpoint': {
+        const ptLine = resolvePointAndLine(maps, ids);
+        if (!ptLine) break;
+        const pt = pointVar.get(ptLine.point.id);
+        const p1 = pointVar.get(ptLine.p1.id);
+        const p2 = pointVar.get(ptLine.p2.id);
+        if (pt === undefined || p1 === undefined || p2 === undefined) break;
+        compiled.push({
+          id: c.id,
+          rows: 2,
+          kind: 'midpoint',
+          pt,
+          p1,
+          p2,
+        });
+        break;
+      }
     }
   }
 
@@ -843,6 +869,21 @@ function evaluateSystem(
           addJ(row, c.rVar, -1);
         }
         row += 1;
+        break;
+      }
+
+      case 'midpoint': {
+        r[row] = x[c.pt] - 0.5 * (x[c.p1] + x[c.p2]);
+        r[row + 1] = x[c.pt + 1] - 0.5 * (x[c.p1 + 1] + x[c.p2 + 1]);
+        if (J) {
+          addJ(row, c.pt, 1);
+          addJ(row, c.p1, -0.5);
+          addJ(row, c.p2, -0.5);
+          addJ(row + 1, c.pt + 1, 1);
+          addJ(row + 1, c.p1 + 1, -0.5);
+          addJ(row + 1, c.p2 + 1, -0.5);
+        }
+        row += 2;
         break;
       }
     }

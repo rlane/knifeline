@@ -64,7 +64,6 @@ export interface DrawingTestHelper {
     hoveredConstraintId: string | null;
     tool: DrawingTool;
     constraintSubmode: boolean;
-    measureMode: boolean;
     view: ViewTransform;
   };
 }
@@ -193,6 +192,13 @@ function ConstraintGlyphSvg({
       return (
         <svg width={size} height={size} viewBox="0 0 12 12" fill="none" aria-hidden="true">
           <path d="M2 9.5L10 2.5" stroke={color} strokeWidth="1.3" strokeLinecap="round" />
+          <circle cx="6" cy="6" r="1.8" fill={color} />
+        </svg>
+      );
+    case 'midpoint':
+      return (
+        <svg width={size} height={size} viewBox="0 0 12 12" fill="none" aria-hidden="true">
+          <path d="M1.5 6H10.5M2 4.5V7.5M10 4.5V7.5" stroke={color} strokeWidth="1.2" strokeLinecap="round" />
           <circle cx="6" cy="6" r="1.8" fill={color} />
         </svg>
       );
@@ -678,6 +684,12 @@ function tryMatchConstraintSpec(
       }
       return null;
 
+    case 'midpoint':
+      if (points.length === 1 && lines.length === 1) {
+        return { kind: 'midpoint', entityIds: [points[0], lines[0]] };
+      }
+      return null;
+
     case 'point-on-circle':
       if (points.length === 1 && circles.length === 1) {
         return { kind: 'point-on-circle', entityIds: [points[0], circles[0]] };
@@ -727,6 +739,7 @@ function getEligibleTypesForTool(
       if (firstType === 'circle') return new Set<EntityType>(['circle']);
       return new Set<EntityType>(['line', 'circle']);
     case 'point-on-line':
+    case 'midpoint':
       if (firstType === 'point') return new Set<EntityType>(['line']);
       if (firstType === 'line') return new Set<EntityType>(['point']);
       return new Set<EntityType>(['point', 'line']);
@@ -826,7 +839,6 @@ export function DrawingView() {
   const drawingConstraintSubmode = useProjectStore(
     (s) => s.drawingConstraintSubmode,
   );
-  const drawingMeasureMode = useProjectStore((s) => s.drawingMeasureMode);
   const drawingSelectedIds = useProjectStore((s) => s.drawingSelectedIds);
   const drawingHoveredConstraintId = useProjectStore(
     (s) => s.drawingHoveredConstraintId,
@@ -841,7 +853,6 @@ export function DrawingView() {
   const setDrawingConstraintSubmode = useProjectStore(
     (s) => s.setDrawingConstraintSubmode,
   );
-  const setDrawingMeasureMode = useProjectStore((s) => s.setDrawingMeasureMode);
   const setDrawingSelectedIds = useProjectStore((s) => s.setDrawingSelectedIds);
   const setDrawingHoveredConstraintId = useProjectStore(
     (s) => s.setDrawingHoveredConstraintId,
@@ -1156,7 +1167,6 @@ export function DrawingView() {
           hoveredConstraintId: st.drawingHoveredConstraintId,
           tool: st.drawingTool,
           constraintSubmode: st.drawingConstraintSubmode,
-          measureMode: st.drawingMeasureMode,
           view: viewRef.current,
         };
       },
@@ -3331,14 +3341,10 @@ export function DrawingView() {
     }
     if (isConstraintTool(drawingTool)) {
       const meta = CONSTRAINT_META_MAP.get(drawingTool);
-      const modeTag =
-        drawingMeasureMode && isMeasurableConstraintKind(drawingTool)
-          ? ' [Measure Mode]'
-          : '';
       if (pendingPicks.length > 0) {
-        return `${meta?.label ?? drawingTool}${modeTag}: Pick next entity (Esc / Space to cancel)`;
+        return `${meta?.label ?? drawingTool}: Pick next entity (Esc / Space to cancel)`;
       }
-      return `${meta?.label ?? drawingTool}${modeTag}: ${meta?.hint ?? 'Pick entities'} (Esc / Space to cancel)`;
+      return `${meta?.label ?? drawingTool}: ${meta?.hint ?? 'Pick entities'} (Esc / Space to cancel)`;
     }
     if (drawingConstraintSubmode) {
       return 'Constraint Mode (K): Press a constraint shortcut key or click below · Esc / Space to cancel';
@@ -3347,7 +3353,6 @@ export function DrawingView() {
   }, [
     circleDraft,
     drawingConstraintSubmode,
-    drawingMeasureMode,
     drawingTool,
     lineChain,
     maps,
@@ -5337,27 +5342,6 @@ export function DrawingView() {
             </select>
           </div>
 
-          {/* Measure Mode Toggle */}
-          <button
-            type="button"
-            data-testid="drawing-measure-mode-toggle"
-            aria-pressed={drawingMeasureMode}
-            onClick={() => setDrawingMeasureMode(!drawingMeasureMode)}
-            title="When ON, dimensional constraints are added as non-driving cyan Measurements"
-            className={`flex cursor-pointer items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium shadow-sm transition-colors ${
-              drawingMeasureMode
-                ? 'border-[#38BDF8] bg-[#38BDF8]/20 text-[#BAE6FD]'
-                : 'border-[#2E3440] bg-[#20242B]/95 text-[#9AA2B1] hover:border-[#38BDF8]/60 hover:text-[#E6E8EC]'
-            }`}
-          >
-            <span>Measure Mode</span>
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                drawingMeasureMode ? 'bg-[#38BDF8]' : 'bg-[#4B5563]'
-              }`}
-            />
-          </button>
-
           {/* Construction (Q) Toggle */}
           <button
             type="button"
@@ -5516,8 +5500,6 @@ export function DrawingView() {
               >
                 {CONSTRAINT_META_LIST.map((meta) => {
                   const active = drawingTool === meta.kind;
-                  const isMeasureStyled =
-                    drawingMeasureMode && isMeasurableConstraintKind(meta.kind);
                   return (
                     <button
                       key={meta.kind}
@@ -5530,12 +5512,8 @@ export function DrawingView() {
                       }
                       className={`flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
                         active
-                          ? isMeasureStyled
-                            ? 'bg-[#38BDF8] text-[#14171C] shadow-xs'
-                            : 'bg-[#E08E45] text-[#181B20] shadow-xs'
-                          : isMeasureStyled
-                            ? 'bg-[#112533]/80 text-[#7DD3FC] ring-1 ring-[#38BDF8]/30 hover:bg-[#163447]'
-                            : 'bg-[#181B20] text-[#E6E8EC] ring-1 ring-[#2E3440] hover:bg-[#262B34]'
+                          ? 'bg-[#E08E45] text-[#181B20] shadow-xs'
+                          : 'bg-[#181B20] text-[#E6E8EC] ring-1 ring-[#2E3440] hover:bg-[#262B34]'
                       }`}
                     >
                       <span className="flex items-center opacity-85">

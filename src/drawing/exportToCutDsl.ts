@@ -1735,19 +1735,6 @@ function pointToInfiniteLineDistance(p: Point2D, a: Point2D, b: Point2D): number
   return Math.abs(dx * (p.y - a.y) - dy * (p.x - a.x)) / len;
 }
 
-function getLineUnitDir(doc: DrawingDocument, lineId: string): Point2D | null {
-  const line = doc.lines.find((l) => l.id === lineId);
-  if (!line) return null;
-  const p1 = doc.points.find((p) => p.id === line.p1Id);
-  const p2 = doc.points.find((p) => p.id === line.p2Id);
-  if (!p1 || !p2) return null;
-  const dx = p2.x - p1.x;
-  const dy = p2.y - p1.y;
-  const len = Math.hypot(dx, dy);
-  if (len <= 1e-12) return null;
-  return { x: dx / len, y: dy / len };
-}
-
 function sameEntityPair(a: readonly string[], b: readonly string[]): boolean {
   if (a.length !== b.length) return false;
   if (a.length === 1) return a[0] === b[0];
@@ -2260,8 +2247,8 @@ function buildParametricExportPlanInternal(
   }
 
   for (const group of angleGroups) {
-    // Ensure at least one perpendicular reference construction line exists
-    if (availablePerpLines.length === 0) {
+    // Helper to create/reuse a perpendicular reference construction line from this group's best vertex
+    const createGroupPerpLine = (): string | null => {
       const grainLine = updatedDoc.lines.find((l) => l.id === primaryGrainLineId)!;
       const ga = updatedDoc.points.find((p) => p.id === grainLine.p1Id)!;
       const gb = updatedDoc.points.find((p) => p.id === grainLine.p2Id)!;
@@ -2297,71 +2284,78 @@ function buildParametricExportPlanInternal(
         primaryGrainLineId,
       );
       if (!proj.perpLineId) {
+        return null;
+      }
+      if (!availablePerpLines.some((p) => p.lineId === proj.perpLineId)) {
+        availablePerpLines.push({
+          lineId: proj.perpLineId,
+          mutable: proj.isNewPerpLine,
+        });
+      }
+      return proj.perpLineId;
+    };
+
+    // Ensure at least one perpendicular reference construction line exists
+    if (availablePerpLines.length === 0) {
+      if (!createGroupPerpLine()) {
         return fallback();
       }
-      availablePerpLines.push({
-        lineId: proj.perpLineId,
-        mutable: proj.isNewPerpLine,
-      });
     }
 
-    // Choose (perpLineId, edgeLineId) with positive dot product so angle is strictly ACUTE (< 90°)
-    let chosenPerpIdx = -1;
+    // Choose (perpLineId, edgeLineId) whose segment-oriented angle is strictly acute (< 90°)
+    // and matches `group.absDeg` (preferring pairs that share an endpoint).
+    let chosenPerpLineId: string | null = null;
     let chosenEdgeLineId: string | null = null;
+    let bestSharesEndpoint = false;
 
-    outer: for (let pi = 0; pi < availablePerpLines.length; pi++) {
-      const uPerp = getLineUnitDir(updatedDoc, availablePerpLines[pi].lineId);
-      if (!uPerp) continue;
-      for (const edgeLineId of group.edgeLineIds) {
-        const uEdge = getLineUnitDir(updatedDoc, edgeLineId);
-        if (!uEdge) continue;
-        if (uPerp.x * uEdge.x + uPerp.y * uEdge.y > 0) {
-          chosenPerpIdx = pi;
-          chosenEdgeLineId = edgeLineId;
-          break outer;
+    const tryPickFromAvailable = (): void => {
+      for (const perp of availablePerpLines) {
+        const perpLine = updatedDoc.lines.find((l) => l.id === perp.lineId);
+        if (!perpLine) continue;
+        for (const edgeLineId of group.edgeLineIds) {
+          const edgeLine = updatedDoc.lines.find((l) => l.id === edgeLineId);
+          if (!edgeLine) continue;
+          const val = evaluateConstraintValue(updatedDoc, {
+            id: '',
+            kind: 'angle',
+            entityIds: [perp.lineId, edgeLineId],
+          });
+          if (val === null || val >= 90 || Math.abs(val - group.absDeg) > 0.2) {
+            continue;
+          }
+          const sharesEndpoint =
+            perpLine.p1Id === edgeLine.p1Id ||
+            perpLine.p1Id === edgeLine.p2Id ||
+            perpLine.p2Id === edgeLine.p1Id ||
+            perpLine.p2Id === edgeLine.p2Id;
+          if (!chosenPerpLineId || (sharesEndpoint && !bestSharesEndpoint)) {
+            chosenPerpLineId = perp.lineId;
+            chosenEdgeLineId = edgeLineId;
+            bestSharesEndpoint = sharesEndpoint;
+          }
         }
       }
-    }
+    };
 
-    if (chosenPerpIdx === -1) {
-      // Try flipping an unused newly-created perpendicular construction line
-      const mutableIdx = availablePerpLines.findIndex((p) => p.mutable);
-      if (mutableIdx !== -1) {
-        const lineObj = updatedDoc.lines.find(
-          (l) => l.id === availablePerpLines[mutableIdx].lineId,
-        )!;
-        const tmp = lineObj.p1Id;
-        lineObj.p1Id = lineObj.p2Id;
-        lineObj.p2Id = tmp;
-        chosenPerpIdx = mutableIdx;
-        chosenEdgeLineId = group.edgeLineIds[0];
-      } else {
-        // All existing perp lines are immutable (user's own or already committed to another angle).
-        // Create a reversed construction line sharing the exact same endpoints (0 new points/constraints).
-        const base = updatedDoc.lines.find(
-          (l) => l.id === availablePerpLines[0].lineId,
-        )!;
-        const reversedLine: DrawingLine = {
-          id: generateDrawingId('ln'),
-          p1Id: base.p2Id,
-          p2Id: base.p1Id,
-          construction: true,
-        };
-        updatedDoc.lines.push(reversedLine);
-        availablePerpLines.push({ lineId: reversedLine.id, mutable: false });
-        chosenPerpIdx = availablePerpLines.length - 1;
-        chosenEdgeLineId = group.edgeLineIds[0];
+    tryPickFromAvailable();
+
+    if (!chosenPerpLineId || !chosenEdgeLineId) {
+      // No existing perp line yielded an acute miter angle (e.g. partial chamfer);
+      // anchor a fresh perpendicular projection directly at this miter edge's vertex.
+      if (!createGroupPerpLine()) {
+        return fallback();
       }
+      tryPickFromAvailable();
     }
 
-    // Lock this perp line orientation so later angle groups won't flip it
-    availablePerpLines[chosenPerpIdx].mutable = false;
-    const chosenPerpLineId = availablePerpLines[chosenPerpIdx].lineId;
+    if (!chosenPerpLineId || !chosenEdgeLineId) {
+      return fallback();
+    }
 
     const measuredAngle = addOrReuseDrivenMeasurement(
       updatedDoc,
       'angle',
-      [chosenPerpLineId, chosenEdgeLineId!],
+      [chosenPerpLineId, chosenEdgeLineId],
       group.varName,
     );
     if (

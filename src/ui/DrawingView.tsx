@@ -154,6 +154,13 @@ function ConstraintGlyphSvg({
           <path d="M2 9.5H10M6 9.5V2.5" stroke={color} strokeWidth="1.4" strokeLinecap="round" />
         </svg>
       );
+    case 'collinear':
+      return (
+        <svg width={size} height={size} viewBox="0 0 12 12" fill="none" aria-hidden="true">
+          <path d="M1.5 9.5L4.8 6.2M7.2 3.8L10.5 0.5" stroke={color} strokeWidth="1.4" strokeLinecap="round" />
+          <path d="M5.4 5.6L6.6 4.4" stroke={color} strokeWidth="1.1" strokeLinecap="round" strokeDasharray="1 1.5" />
+        </svg>
+      );
     case 'horizontal':
       return (
         <svg width={size} height={size} viewBox="0 0 12 12" fill="none" aria-hidden="true">
@@ -597,6 +604,12 @@ function tryMatchConstraintSpec(
       }
       return null;
 
+    case 'collinear':
+      if (lines.length === 2) {
+        return { kind: 'collinear', entityIds: [lines[0], lines[1]] };
+      }
+      return null;
+
     case 'horizontal':
       if (lines.length === 1 && points.length === 0) {
         return { kind: 'horizontal', entityIds: [lines[0]] };
@@ -672,6 +685,7 @@ function getEligibleTypesForTool(
     case 'angle':
     case 'parallel':
     case 'perpendicular':
+    case 'collinear':
       return new Set<EntityType>(['line']);
     case 'radius':
     case 'diameter':

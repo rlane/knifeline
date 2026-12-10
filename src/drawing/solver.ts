@@ -10,6 +10,7 @@ import {
   evaluateConstraintValue,
   resolvePointAndCircle,
   resolvePointAndLine,
+  resolveSegmentAngleRays,
 } from './geometry';
 
 export type { DrawingDragTarget, DrawingSolveResult };
@@ -305,8 +306,18 @@ function compileDrivingConstraints(
         const l1 = getLineVars(ids[0]);
         const l2 = getLineVars(ids[1]);
         if (!l1 || !l2) break;
-        const [a1, b1] = l1;
-        const [a2, b2] = l2;
+        let [a1, b1] = l1;
+        let [a2, b2] = l2;
+        const rays = resolveSegmentAngleRays(
+          { x: x[a1], y: x[a1 + 1] },
+          { x: x[b1], y: x[b1 + 1] },
+          { x: x[a2], y: x[a2 + 1] },
+          { x: x[b2], y: x[b2 + 1] },
+        );
+        if (rays) {
+          if (rays.flip1 === -1) [a1, b1] = [b1, a1];
+          if (rays.flip2 === -1) [a2, b2] = [b2, a2];
+        }
         const d1x = x[b1] - x[a1];
         const d1y = x[b1 + 1] - x[a1 + 1];
         const d2x = x[b2] - x[a2];
@@ -392,6 +403,36 @@ function compileDrivingConstraints(
           cosT: 0,
           sinT: sign,
         });
+        break;
+      }
+
+      case 'collinear': {
+        if (ids.length < 2 || ids[0] === ids[1]) break;
+        const l1 = getLineVars(ids[0]);
+        const l2 = getLineVars(ids[1]);
+        if (!l1 || !l2) break;
+        const [a1, b1] = l1;
+        const [a2, b2] = l2;
+        compiled.push(
+          {
+            id: c.id,
+            rows: 1,
+            kind: 'point-line-distance',
+            pt: a2,
+            p1: a1,
+            p2: b1,
+            signedTarget: 0,
+          },
+          {
+            id: c.id,
+            rows: 1,
+            kind: 'point-line-distance',
+            pt: b2,
+            p1: a1,
+            p2: b1,
+            signedTarget: 0,
+          },
+        );
         break;
       }
 

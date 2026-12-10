@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { DrawingDocument } from '../types';
 import {
+  applyConstraintLabelOffset,
   computeDrawingBounds,
   createEmptyDrawing,
   createParametricRectangle,
@@ -8,6 +9,7 @@ import {
   evaluateConstraintValue,
   getConstraintAnchor,
   getConstraintReferencedEntityIds,
+  resolveSegmentAngleRays,
 } from './geometry';
 import { evaluateDrawingSolveStatus, solveDrawing } from './solver';
 
@@ -874,5 +876,224 @@ describe('2D parametric constraint solver — realistic CAD scenarios', () => {
     const evalStatus = evaluateDrawingSolveStatus(res2.doc);
     expect(evalStatus.status).toBe('conflicted');
     expect(evalStatus.doc.points).toEqual(res2.doc.points);
+  });
+
+  it('15. solves collinear constraint: snaps unaligned segments onto the same infinite line, preserves collinearity on drag, and detects conflicts', () => {
+    const doc = createEmptyDrawing();
+    doc.points.push(
+      { id: 'a1', x: 0, y: 0 },
+      { id: 'b1', x: 10, y: 5 }, // line y = 0.5 x
+      { id: 'a2', x: 14, y: 12 }, // off-line
+      { id: 'b2', x: 24, y: 10 }, // off-line and skewed
+    );
+    doc.lines.push(
+      { id: 'l1', p1Id: 'a1', p2Id: 'b1' },
+      { id: 'l2', p1Id: 'a2', p2Id: 'b2' },
+    );
+    const colConstraint = {
+      id: 'col-1',
+      kind: 'collinear' as const,
+      entityIds: ['l1', 'l2'],
+    };
+    doc.constraints.push(
+      { id: 'f1', kind: 'fix', entityIds: ['a1'], x: 0, y: 0 },
+      { id: 'f2', kind: 'fix', entityIds: ['b1'], x: 10, y: 5 },
+      colConstraint,
+    );
+
+    // Referenced entity IDs include both lines and all 4 endpoints
+    expect(getConstraintReferencedEntityIds(doc, colConstraint)).toEqual(
+      new Set(['l1', 'l2', 'a1', 'b1', 'a2', 'b2']),
+    );
+
+    // Anchor is midpoint between midpoints of l1 and l2; applyConstraintLabelOffset shifts cleanly
+    const rawAnchor = getConstraintAnchor(doc, colConstraint)!;
+    // mid(l1) = (5, 2.5), mid(l2) = (19, 11) -> avg = (12, 6.75)
+    expect(rawAnchor.x).toBeCloseTo(12, 6);
+    expect(rawAnchor.y).toBeCloseTo(6.75, 6);
+    expect(applyConstraintLabelOffset(rawAnchor, { dx: 4, dy: -6 })).toEqual({
+      x: 16,
+      y: 0.75,
+    });
+
+    const solved = solveDrawing(doc);
+    expect(solved.status).toBe('solved');
+    expect(solved.maxResidual).toBeLessThan(1e-7);
+    expect(solved.conflictedIds).toEqual([]);
+
+    const a2 = getPoint(solved.doc, 'a2');
+    const b2 = getPoint(solved.doc, 'b2');
+    // Both endpoints of l2 must lie strictly on y = 0.5 x
+    expect(a2.y).toBeCloseTo(0.5 * a2.x, 6);
+    expect(b2.y).toBeCloseTo(0.5 * b2.x, 6);
+
+    // Dragging an endpoint of l2 keeps both endpoints strictly collinear with l1
+    const dragged = solveDrawing(solved.doc, [{ pointId: 'b2', x: 30, y: 25 }]);
+    expect(dragged.status).toBe('solved');
+    expect(dragged.maxResidual).toBeLessThan(1e-7);
+    const da2 = getPoint(dragged.doc, 'a2');
+    const db2 = getPoint(dragged.doc, 'b2');
+    expect(da2.y).toBeCloseTo(0.5 * da2.x, 6);
+    expect(db2.y).toBeCloseTo(0.5 * db2.x, 6);
+    expect(db2.x).toBeGreaterThan(b2.x);
+
+    // Pinning an endpoint off the line detects a single conflict without duplicate IDs
+    const conflictedDoc = createEmptyDrawing();
+    conflictedDoc.points.push(
+      { id: 'a1', x: 0, y: 0 },
+      { id: 'b1', x: 10, y: 0 },
+      { id: 'a2', x: 12, y: 0 },
+      { id: 'b2', x: 20, y: 4 },
+    );
+    conflictedDoc.lines.push(
+      { id: 'l1', p1Id: 'a1', p2Id: 'b1' },
+      { id: 'l2', p1Id: 'a2', p2Id: 'b2' },
+    );
+    conflictedDoc.constraints.push(
+      { id: 'f1', kind: 'fix', entityIds: ['a1'], x: 0, y: 0 },
+      { id: 'f2', kind: 'fix', entityIds: ['b1'], x: 10, y: 0 },
+      { id: 'f3', kind: 'fix', entityIds: ['a2'], x: 12, y: 0 },
+      { id: 'f4', kind: 'fix', entityIds: ['b2'], x: 20, y: 4 },
+      { id: 'col-c', kind: 'collinear', entityIds: ['l1', 'l2'] },
+    );
+    const confRes = solveDrawing(conflictedDoc);
+    expect(confRes.status).toBe('conflicted');
+    expect(confRes.conflictedIds.filter((id) => id === 'col-c')).toHaveLength(1);
+    expect(confRes.constraintResiduals['col-c']).toBeGreaterThan(0.5);
+  });
+
+  it('segment-oriented angle measurement & solver (resolveSegmentAngleRays): V-corners (acute & obtuse), reversed draw order, X-crossing, T-junction, and parallel', () => {
+    // 1. Reversed draw direction V-corner: (0,0)->(10,0) and (10,10)->(0,0) measures 45° (NOT 135°!)
+    const revRays = resolveSegmentAngleRays(
+      { x: 0, y: 0 },
+      { x: 10, y: 0 },
+      { x: 10, y: 10 },
+      { x: 0, y: 0 },
+    )!;
+    expect(revRays).not.toBeNull();
+    expect(revRays.isParallel).toBe(false);
+    expect(revRays.vertex.x).toBeCloseTo(0, 6);
+    expect(revRays.vertex.y).toBeCloseTo(0, 6);
+    expect(revRays.flip1).toBe(1);
+    expect(revRays.flip2).toBe(-1);
+    expect(revRays.angleDeg).toBeCloseTo(45, 6);
+
+    const revDoc = createEmptyDrawing();
+    revDoc.points.push(
+      { id: 'o', x: 0, y: 0 },
+      { id: 'x', x: 10, y: 0 },
+      { id: 'p', x: 10, y: 10 },
+    );
+    revDoc.lines.push(
+      { id: 'l1', p1Id: 'o', p2Id: 'x' },
+      { id: 'l2', p1Id: 'p', p2Id: 'o' }, // reversed draw order!
+    );
+    const revAngConstraint = {
+      id: 'ang',
+      kind: 'angle' as const,
+      entityIds: ['l1', 'l2'],
+      value: 30,
+    };
+    expect(evaluateConstraintValue(revDoc, revAngConstraint)).toBeCloseTo(45, 6);
+
+    // Driving the reversed-order angle constraint to 30° moves the actual segments to 30° (not 150°!)
+    revDoc.constraints.push(
+      { id: 'f1', kind: 'fix', entityIds: ['o'], x: 0, y: 0 },
+      { id: 'f2', kind: 'fix', entityIds: ['x'], x: 10, y: 0 },
+      { id: 'len2', kind: 'length', entityIds: ['l2'], value: 10 },
+      revAngConstraint,
+    );
+    const revSolved = solveDrawing(revDoc);
+    expect(revSolved.status).toBe('solved');
+    expect(revSolved.maxResidual).toBeLessThan(1e-7);
+    expect(evaluateConstraintValue(revSolved.doc, revAngConstraint)).toBeCloseTo(30, 5);
+    const pSolved = getPoint(revSolved.doc, 'p');
+    expect(pSolved.x).toBeCloseTo(10 * Math.cos(Math.PI / 6), 5);
+    expect(pSolved.y).toBeCloseTo(10 * Math.sin(Math.PI / 6), 5);
+
+    // 2. Obtuse 120° V-corner: (0,0)->(-10,0) and (0,0)->(5, 8.66025) measures 120° across ALL 4 draw-order combinations!
+    const a1 = { x: 0, y: 0 };
+    const b1 = { x: -10, y: 0 };
+    const a2 = { x: 0, y: 0 };
+    const b2 = { x: 5, y: 10 * Math.sin((60 * Math.PI) / 180) }; // (5, 8.660254...)
+    for (const [s1a, s1b] of [[a1, b1], [b1, a1]]) {
+      for (const [s2a, s2b] of [[a2, b2], [b2, a2]]) {
+        const rays = resolveSegmentAngleRays(s1a, s1b, s2a, s2b)!;
+        expect(rays.angleDeg).toBeCloseTo(120, 5);
+        expect(rays.u1.x).toBeCloseTo(-1, 6);
+        expect(rays.u1.y).toBeCloseTo(0, 6);
+        expect(rays.u2.x).toBeCloseTo(0.5, 6);
+        expect(rays.u2.y).toBeCloseTo(Math.sqrt(3) / 2, 6);
+      }
+    }
+
+    // Driving an obtuse reversed-order V-corner from 120° -> 135° stays obtuse and accurate
+    const obtDoc = createEmptyDrawing();
+    obtDoc.points.push(
+      { id: 'o', x: 0, y: 0 },
+      { id: 'l', x: -10, y: 0 },
+      { id: 'p', x: 5, y: 8.660254 },
+    );
+    obtDoc.lines.push(
+      { id: 'l1', p1Id: 'l', p2Id: 'o' }, // reversed!
+      { id: 'l2', p1Id: 'o', p2Id: 'p' },
+    );
+    obtDoc.constraints.push(
+      { id: 'f1', kind: 'fix', entityIds: ['o'], x: 0, y: 0 },
+      { id: 'f2', kind: 'fix', entityIds: ['l'], x: -10, y: 0 },
+      { id: 'len2', kind: 'length', entityIds: ['l2'], value: 10 },
+      { id: 'ang', kind: 'angle', entityIds: ['l1', 'l2'], value: 135 },
+    );
+    const obtSolved = solveDrawing(obtDoc);
+    expect(obtSolved.status).toBe('solved');
+    expect(obtSolved.maxResidual).toBeLessThan(1e-7);
+    expect(evaluateConstraintValue(obtSolved.doc, obtDoc.constraints[3])).toBeCloseTo(135, 5);
+    const pObt = getPoint(obtSolved.doc, 'p');
+    expect(pObt.x).toBeCloseTo(10 * Math.cos((45 * Math.PI) / 180), 5);
+    expect(pObt.y).toBeCloseTo(10 * Math.sin((45 * Math.PI) / 180), 5);
+
+    // 3. X-crossing: two segments crossing at their midpoints at 35° / 145° measure 35° (acute) regardless of draw order
+    const rad35 = (35 * Math.PI) / 180;
+    const x1a = { x: -10, y: 0 };
+    const x1b = { x: 10, y: 0 };
+    const x2a = { x: -10 * Math.cos(rad35), y: -10 * Math.sin(rad35) };
+    const x2b = { x: 10 * Math.cos(rad35), y: 10 * Math.sin(rad35) };
+    for (const [s1a, s1b] of [[x1a, x1b], [x1b, x1a]]) {
+      for (const [s2a, s2b] of [[x2a, x2b], [x2b, x2a]]) {
+        const rays = resolveSegmentAngleRays(s1a, s1b, s2a, s2b)!;
+        expect(rays.isParallel).toBe(false);
+        expect(rays.vertex.x).toBeCloseTo(0, 6);
+        expect(rays.vertex.y).toBeCloseTo(0, 6);
+        expect(rays.angleDeg).toBeCloseTo(35, 6);
+      }
+    }
+
+    // 4. T-junction: stem meeting bar midpoint at 55° / 125° measures 55° (acute) regardless of draw order
+    const rad55 = (55 * Math.PI) / 180;
+    const barA = { x: -10, y: 0 };
+    const barB = { x: 10, y: 0 };
+    const stemFoot = { x: 0, y: 0 };
+    const stemTip = { x: -8 * Math.cos(rad55), y: 8 * Math.sin(rad55) }; // leans left (125° from +X, 55° from -X)
+    for (const [bA, bB] of [[barA, barB], [barB, barA]]) {
+      for (const [tA, tB] of [[stemFoot, stemTip], [stemTip, stemFoot]]) {
+        const rays1 = resolveSegmentAngleRays(bA, bB, tA, tB)!;
+        expect(rays1.angleDeg).toBeCloseTo(55, 6);
+        const rays2 = resolveSegmentAngleRays(tA, tB, bA, bB)!;
+        expect(rays2.angleDeg).toBeCloseTo(55, 6);
+      }
+    }
+
+    // 5. Nearly parallel segments return isParallel: true, angleDeg: 0, midpoint of midpoints as vertex
+    const parRays = resolveSegmentAngleRays(
+      { x: 0, y: 0 },
+      { x: 10, y: 0 },
+      { x: 10, y: 4 },
+      { x: 0, y: 4 },
+    )!;
+    expect(parRays.isParallel).toBe(true);
+    expect(parRays.angleDeg).toBe(0);
+    expect(parRays.flip1).toBe(1);
+    expect(parRays.flip2).toBe(-1);
+    expect(parRays.vertex).toEqual({ x: 5, y: 2 });
   });
 });

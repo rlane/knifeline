@@ -1002,4 +1002,49 @@ rip 2 1/2" from back as rail
     ).length;
     expect(polCount).toBeGreaterThanOrEqual(8);
   });
+
+  it('reuses a pre-existing perpendicular construction line in either draw order without duplicating it for acute A1', () => {
+    for (const reversed of [false, true]) {
+      const w = 3.5;
+      const inset = w * Math.tan((30 * Math.PI) / 180);
+      const doc = docFromPolygon([
+        { x: 0, y: 0 },
+        { x: 24, y: 0 },
+        { x: 24 - inset, y: w },
+        { x: inset, y: w },
+      ]);
+      // Add an explicit perpendicular construction line at vertex (inset, w) -> (inset, 0) in either draw order
+      const topLeftPt = doc.points.find(
+        (p) => Math.abs(p.x - inset) < 1e-4 && Math.abs(p.y - w) < 1e-4,
+      )!;
+      const bottomLine = doc.lines[0];
+      doc.points.push({ id: 'pFoot', x: inset, y: 0 });
+      doc.lines.push({
+        id: 'user-perp',
+        p1Id: reversed ? 'pFoot' : topLeftPt.id,
+        p2Id: reversed ? topLeftPt.id : 'pFoot',
+        construction: true,
+      });
+      doc.constraints.push(
+        { id: 'c-perp', kind: 'perpendicular', entityIds: ['user-perp', bottomLine.id] },
+        { id: 'c-pol', kind: 'point-on-line', entityIds: ['pFoot', bottomLine.id] },
+      );
+
+      const lineCountBefore = doc.lines.length;
+      const hit = hitTestDrawingExportTarget(doc, 12, 1.75);
+      expect(hit?.kind).toBe('polygon');
+      const analysis = analyzeExportTarget(hit!, doc, '');
+      expect(analysis.ok).toBe(true);
+      if (!analysis.ok) return;
+
+      const vA1 = analysis.createdVariables.find((v) => v.name === 'A1')!;
+      expect(vA1).toBeDefined();
+      expect(vA1.value).toBeLessThan(90);
+      expect(vA1.value).toBeCloseTo(30, 2);
+      // Should NOT have added a redundant reversed duplicate line
+      expect(analysis.updatedDrawing!.lines.length).toBeLessThanOrEqual(
+        lineCountBefore + 1,
+      );
+    }
+  });
 });

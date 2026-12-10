@@ -11,6 +11,7 @@ import {
   createEmptyDrawing,
   createParametricRectangle,
   deleteDrawingEntities,
+  DRAWING_CONSTRAINT_KIND_SET,
   evaluateConstraintValue,
   extractDrawingVariables,
   generateDrawingId,
@@ -158,6 +159,7 @@ export interface ProjectStoreState {
   drawingSolve: DrawingSolveResult;
   drawingVariables: DrawingVariable[];
   drawingTool: DrawingTool;
+  drawingConstraintSubmode: boolean;
   drawingMeasureMode: boolean;
   drawingSelectedIds: string[];
   drawingHoveredConstraintId: string | null;
@@ -223,6 +225,7 @@ export interface ProjectStoreState {
 
   // 2D Parametric Drawing actions
   setDrawingTool: (tool: DrawingTool) => void;
+  setDrawingConstraintSubmode: (open: boolean) => void;
   setDrawingMeasureMode: (measureMode: boolean) => void;
   setDrawingSelectedIds: (ids: string[]) => void;
   setDrawingHoveredConstraintId: (id: string | null) => void;
@@ -231,6 +234,11 @@ export interface ProjectStoreState {
     constraintId: string,
     name: string | undefined,
   ) => { ok: boolean; error?: string };
+  setDrawingConstraintLabelOffset: (
+    constraintId: string,
+    labelOffset: { dx: number; dy: number } | undefined,
+    pushUndo?: boolean,
+  ) => void;
   setDrawingGridSnap: (patch: Partial<GridSnapSettings>) => void;
   addDrawingPoint: (
     x: number,
@@ -488,6 +496,7 @@ function buildInitialState() {
     drawingSolve,
     drawingVariables,
     drawingTool: 'select' as DrawingTool,
+    drawingConstraintSubmode: false,
     drawingMeasureMode: false,
     drawingSelectedIds: [] as string[],
     drawingHoveredConstraintId: null as string | null,
@@ -610,6 +619,7 @@ function buildLoadedProjectPatch(
     drawingSolve,
     drawingVariables,
     drawingTool: 'select' as DrawingTool,
+    drawingConstraintSubmode: false,
     drawingMeasureMode: false,
     drawingSelectedIds: [] as string[],
     drawingHoveredConstraintId: null as string | null,
@@ -711,6 +721,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           evaluation,
           partCache,
           drawingTool: 'select' as DrawingTool,
+          drawingConstraintSubmode: false,
           mode: 'cut-editor' as AppMode,
           ...markDirty(state),
         };
@@ -730,6 +741,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         evaluation,
         partCache,
         drawingTool: 'select' as DrawingTool,
+        drawingConstraintSubmode: false,
         mode: 'cut-editor' as AppMode,
         ...markDirty(state),
       };
@@ -816,7 +828,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
   },
 
   setMode: (mode: AppMode) => {
-    set({ mode });
+    set({ mode, drawingConstraintSubmode: false });
   },
 
   setActiveCursorLine: (line: number) => {
@@ -1590,7 +1602,15 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
   },
 
   setDrawingTool: (tool: DrawingTool) => {
-    set({ drawingTool: tool });
+    if (DRAWING_CONSTRAINT_KIND_SET.has(tool)) {
+      set({ drawingTool: tool });
+    } else {
+      set({ drawingTool: tool, drawingConstraintSubmode: false });
+    }
+  },
+
+  setDrawingConstraintSubmode: (open: boolean) => {
+    set({ drawingConstraintSubmode: open });
   },
 
   setDrawingMeasureMode: (measureMode: boolean) => {
@@ -1680,6 +1700,45 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     });
 
     return { ok: true };
+  },
+
+  setDrawingConstraintLabelOffset: (
+    constraintId: string,
+    labelOffset: { dx: number; dy: number } | undefined,
+    pushUndo = false,
+  ) => {
+    if (
+      labelOffset !== undefined &&
+      (!Number.isFinite(labelOffset.dx) || !Number.isFinite(labelOffset.dy))
+    ) {
+      return;
+    }
+    set((state) => {
+      const idx = state.drawing.constraints.findIndex(
+        (c) => c.id === constraintId,
+      );
+      if (idx === -1) return state;
+
+      const nextDoc = cloneDrawingDocument(state.drawing);
+      const target = nextDoc.constraints[idx];
+      if (labelOffset === undefined) {
+        delete target.labelOffset;
+      } else {
+        target.labelOffset = { dx: labelOffset.dx, dy: labelOffset.dy };
+      }
+
+      return {
+        ...(pushUndo
+          ? {
+              drawingPast: pushDrawingPast(state.drawingPast, state.drawing),
+              drawingFuture: [],
+            }
+          : {}),
+        drawing: nextDoc,
+        drawingSolve: { ...state.drawingSolve, doc: nextDoc },
+        ...markDirty(state),
+      };
+    });
   },
 
   setDrawingGridSnap: (patch: Partial<GridSnapSettings>) => {
@@ -2516,6 +2575,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       drawingSolve: emptyDrawingSolve,
       drawingVariables: [],
       drawingTool: 'select',
+      drawingConstraintSubmode: false,
       drawingMeasureMode: false,
       drawingSelectedIds: [],
       drawingHoveredConstraintId: null,

@@ -274,6 +274,12 @@ describe('serializeProject and parseProjectFile', () => {
             value: 2.5,
             driven: true,
           },
+          {
+            id: 'cn-4',
+            kind: 'collinear',
+            entityIds: ['ln-1', 'ln-2'],
+            labelOffset: { dx: -8, dy: 12 },
+          },
         ],
         gridSnap: { enabled: true, step: 0.25 },
       },

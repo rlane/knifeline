@@ -154,6 +154,7 @@ export type DrawingConstraintKind =
   | 'angle'
   | 'parallel'
   | 'perpendicular'
+  | 'collinear'
   | 'horizontal'
   | 'vertical'
   | 'coincident'

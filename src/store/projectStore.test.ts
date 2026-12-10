@@ -1984,4 +1984,137 @@ crosscut L1 as collided_part
       reloaded.evaluation.parts.get('diag_brace')!.dimensions.length,
     ).toBeCloseTo(expectedL40, 2);
   });
+
+  it('supports collinear constraints, setDrawingConstraintLabelOffset (live & undoable), and drawingConstraintSubmode lifecycle', () => {
+    const store = useProjectStore.getState();
+    expect(store.drawingConstraintSubmode).toBe(false);
+
+    // Toggling drawingConstraintSubmode does not dirty the project
+    const rev0 = store.editRevision;
+    store.setDrawingConstraintSubmode(true);
+    expect(useProjectStore.getState().drawingConstraintSubmode).toBe(true);
+    expect(useProjectStore.getState().isDirty).toBe(false);
+    expect(useProjectStore.getState().editRevision).toBe(rev0);
+
+    // Selecting a constraint tool preserves drawingConstraintSubmode
+    useProjectStore.getState().setDrawingTool('collinear');
+    expect(useProjectStore.getState().drawingTool).toBe('collinear');
+    expect(useProjectStore.getState().drawingConstraintSubmode).toBe(true);
+
+    // Selecting any non-constraint tool resets drawingConstraintSubmode to false
+    useProjectStore.getState().setDrawingTool('line');
+    expect(useProjectStore.getState().drawingConstraintSubmode).toBe(false);
+
+    useProjectStore.getState().setDrawingConstraintSubmode(true);
+    useProjectStore.getState().setDrawingTool('select');
+    expect(useProjectStore.getState().drawingConstraintSubmode).toBe(false);
+
+    useProjectStore.getState().setDrawingConstraintSubmode(true);
+    useProjectStore.getState().setDrawingTool('measure');
+    expect(useProjectStore.getState().drawingConstraintSubmode).toBe(false);
+
+    // setMode resets drawingConstraintSubmode to false
+    useProjectStore.getState().setDrawingConstraintSubmode(true);
+    useProjectStore.getState().setMode('drawing');
+    expect(useProjectStore.getState().drawingConstraintSubmode).toBe(false);
+
+    // Add two lines, fix line 1 on y = 0, and apply a 'collinear' constraint
+    const l1 = useProjectStore.getState().addDrawingLine({ x: 0, y: 0 }, { x: 10, y: 0 })!;
+    const l2 = useProjectStore.getState().addDrawingLine({ x: 14, y: 3 }, { x: 24, y: 6 })!;
+    useProjectStore.getState().addDrawingConstraint({
+      kind: 'fix',
+      entityIds: [l1.p1Id],
+      x: 0,
+      y: 0,
+    });
+    useProjectStore.getState().addDrawingConstraint({
+      kind: 'fix',
+      entityIds: [l1.p2Id],
+      x: 10,
+      y: 0,
+    });
+    const colC = useProjectStore.getState().addDrawingConstraint({
+      kind: 'collinear',
+      entityIds: [l1.id, l2.id],
+    });
+    expect(colC).not.toBeNull();
+    expect(colC!.kind).toBe('collinear');
+
+    const solvedState = useProjectStore.getState();
+    expect(solvedState.drawingSolve.status).toBe('solved');
+    expect(solvedState.drawingSolve.maxResidual).toBeLessThan(1e-7);
+    expect(solvedState.drawing.points.find((p) => p.id === l2.p1Id)!.y).toBeCloseTo(0, 6);
+    expect(solvedState.drawing.points.find((p) => p.id === l2.p2Id)!.y).toBeCloseTo(0, 6);
+
+    // setDrawingConstraintLabelOffset: smooth live dragging (pushUndo = false default) after pushDrawingSnapshot
+    const pastLenBefore = useProjectStore.getState().drawingPast.length;
+    const revBeforeOffset = useProjectStore.getState().editRevision;
+    useProjectStore.getState().pushDrawingSnapshot();
+    expect(useProjectStore.getState().drawingPast.length).toBe(pastLenBefore + 1);
+
+    useProjectStore
+      .getState()
+      .setDrawingConstraintLabelOffset(colC!.id, { dx: 18, dy: -12 });
+    useProjectStore
+      .getState()
+      .setDrawingConstraintLabelOffset(colC!.id, { dx: 24, dy: -16 });
+
+    const afterLiveOffset = useProjectStore.getState();
+    expect(afterLiveOffset.drawingPast.length).toBe(pastLenBefore + 1); // no extra snapshots during live drag
+    expect(afterLiveOffset.editRevision).toBe(revBeforeOffset + 2);
+    expect(afterLiveOffset.isDirty).toBe(true);
+    expect(
+      afterLiveOffset.drawing.constraints.find((c) => c.id === colC!.id)?.labelOffset,
+    ).toEqual({ dx: 24, dy: -16 });
+
+    // Undo restores undefined labelOffset
+    useProjectStore.getState().undoDrawing();
+    expect(
+      useProjectStore
+        .getState()
+        .drawing.constraints.find((c) => c.id === colC!.id)?.labelOffset,
+    ).toBeUndefined();
+
+    // Redo brings back { dx: 24, dy: -16 }
+    useProjectStore.getState().redoDrawing();
+    expect(
+      useProjectStore
+        .getState()
+        .drawing.constraints.find((c) => c.id === colC!.id)?.labelOffset,
+    ).toEqual({ dx: 24, dy: -16 });
+
+    // Explicit pushUndo = true records undo entry and undefined clears labelOffset
+    const pastBeforeClear = useProjectStore.getState().drawingPast.length;
+    useProjectStore
+      .getState()
+      .setDrawingConstraintLabelOffset(colC!.id, undefined, true);
+    expect(useProjectStore.getState().drawingPast.length).toBe(pastBeforeClear + 1);
+    expect(
+      useProjectStore
+        .getState()
+        .drawing.constraints.find((c) => c.id === colC!.id)?.labelOffset,
+    ).toBeUndefined();
+
+    // Non-finite offset is safely ignored
+    const revBeforeNaN = useProjectStore.getState().editRevision;
+    useProjectStore
+      .getState()
+      .setDrawingConstraintLabelOffset(colC!.id, { dx: Number.NaN, dy: 5 });
+    expect(useProjectStore.getState().editRevision).toBe(revBeforeNaN);
+
+    // newProject() and loadProjectFile() both reset drawingConstraintSubmode to false
+    const snapshotFile = useProjectStore.getState().getProjectFile();
+    useProjectStore.getState().setDrawingConstraintSubmode(true);
+    useProjectStore.getState().newProject();
+    expect(useProjectStore.getState().drawingConstraintSubmode).toBe(false);
+
+    useProjectStore.getState().setDrawingConstraintSubmode(true);
+    useProjectStore
+      .getState()
+      .loadProjectFile(snapshotFile, 'collinear.knifeline.json', null);
+    expect(useProjectStore.getState().drawingConstraintSubmode).toBe(false);
+    expect(
+      useProjectStore.getState().drawing.constraints.some((c) => c.kind === 'collinear'),
+    ).toBe(true);
+  });
 });

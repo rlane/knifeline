@@ -15,6 +15,7 @@ export const DRAWING_CONSTRAINT_KINDS: readonly DrawingConstraintKind[] = [
   'angle',
   'parallel',
   'perpendicular',
+  'collinear',
   'horizontal',
   'vertical',
   'coincident',
@@ -336,6 +337,118 @@ export function resolvePointAndCircle(
   return null;
 }
 
+export interface SegmentAngleRays {
+  vertex: { x: number; y: number };
+  u1: { x: number; y: number }; // unit ray along segment 1 from vertex
+  u2: { x: number; y: number }; // unit ray along segment 2 from vertex
+  flip1: 1 | -1; // u1 = flip1 * normalize(b1 - a1)
+  flip2: 1 | -1; // u2 = flip2 * normalize(b2 - a2)
+  angleDeg: number; // angle in [0, 180] between u1 and u2
+  isParallel: boolean;
+}
+
+/**
+ * Resolves canonical segment-oriented unit rays (`u1`, `u2`) and vertex for the angle
+ * between two line segments `[a1, b1]` and `[a2, b2]`, independent of draw order (`p1 -> p2`):
+ * - Non-crossing segments (V-corner, endpoint touch, disjoint): each ray points from the
+ *   infinite-line intersection `vertex` toward the actual segment's midpoint (never backward).
+ * - T-junction (one segment crosses `vertex` strictly in its interior): the non-crossing stem
+ *   points toward its midpoint and the crossing bar is oriented so `dot(u1, u2) >= 0` (acute).
+ * - X-crossing (both segments cross `vertex` strictly in their interior): oriented so
+ *   `dot(u1, u2) >= 0` (acute).
+ * - Nearly parallel (`|cross(d1, d2)| < 1e-8`): `vertex` is the midpoint of segment midpoints,
+ *   `flip1 = 1`, `flip2 = dot(d1, d2) >= 0 ? 1 : -1`, `angleDeg = 0`, `isParallel = true`.
+ */
+export function resolveSegmentAngleRays(
+  a1: { x: number; y: number },
+  b1: { x: number; y: number },
+  a2: { x: number; y: number },
+  b2: { x: number; y: number },
+): SegmentAngleRays | null {
+  const v1x = b1.x - a1.x;
+  const v1y = b1.y - a1.y;
+  const v2x = b2.x - a2.x;
+  const v2y = b2.y - a2.y;
+  const len1 = Math.hypot(v1x, v1y);
+  const len2 = Math.hypot(v2x, v2y);
+  if (len1 <= EPS || len2 <= EPS) return null;
+
+  const d1x = v1x / len1;
+  const d1y = v1y / len1;
+  const d2x = v2x / len2;
+  const d2y = v2y / len2;
+
+  const mid1x = (a1.x + b1.x) * 0.5;
+  const mid1y = (a1.y + b1.y) * 0.5;
+  const mid2x = (a2.x + b2.x) * 0.5;
+  const mid2y = (a2.y + b2.y) * 0.5;
+
+  const crossD = d1x * d2y - d1y * d2x;
+  if (Math.abs(crossD) < 1e-8) {
+    const dotD = d1x * d2x + d1y * d2y;
+    const flip1: 1 | -1 = 1;
+    const flip2: 1 | -1 = dotD >= 0 ? 1 : -1;
+    return {
+      vertex: { x: (mid1x + mid2x) * 0.5, y: (mid1y + mid2y) * 0.5 },
+      u1: { x: d1x, y: d1y },
+      u2: { x: flip2 * d2x, y: flip2 * d2y },
+      flip1,
+      flip2,
+      angleDeg: 0,
+      isParallel: true,
+    };
+  }
+
+  const denom = v1x * v2y - v1y * v2x;
+  const dx = a2.x - a1.x;
+  const dy = a2.y - a1.y;
+  const t1 = (dx * v2y - dy * v2x) / denom;
+  const t2 = (dx * v1y - dy * v1x) / denom;
+  const vx = a1.x + t1 * v1x;
+  const vy = a1.y + t1 * v1y;
+
+  const CROSS_TOL = 1e-3;
+  const crosses1 = t1 > CROSS_TOL && t1 < 1 - CROSS_TOL;
+  const crosses2 = t2 > CROSS_TOL && t2 < 1 - CROSS_TOL;
+
+  let flip1: 1 | -1;
+  let flip2: 1 | -1;
+
+  if (!crosses1 && !crosses2) {
+    flip1 = d1x * (mid1x - vx) + d1y * (mid1y - vy) >= 0 ? 1 : -1;
+    flip2 = d2x * (mid2x - vx) + d2y * (mid2y - vy) >= 0 ? 1 : -1;
+  } else if (crosses1 && !crosses2) {
+    flip2 = d2x * (mid2x - vx) + d2y * (mid2y - vy) >= 0 ? 1 : -1;
+    const u2x = flip2 * d2x;
+    const u2y = flip2 * d2y;
+    flip1 = d1x * u2x + d1y * u2y >= 0 ? 1 : -1;
+  } else if (!crosses1 && crosses2) {
+    flip1 = d1x * (mid1x - vx) + d1y * (mid1y - vy) >= 0 ? 1 : -1;
+    const u1x = flip1 * d1x;
+    const u1y = flip1 * d1y;
+    flip2 = u1x * d2x + u1y * d2y >= 0 ? 1 : -1;
+  } else {
+    flip1 = 1;
+    flip2 = d1x * d2x + d1y * d2y >= 0 ? 1 : -1;
+  }
+
+  const u1 = { x: flip1 * d1x, y: flip1 * d1y };
+  const u2 = { x: flip2 * d2x, y: flip2 * d2y };
+  const dot = u1.x * u2.x + u1.y * u2.y;
+  const cross = u1.x * u2.y - u1.y * u2.x;
+  const angleDeg = (Math.atan2(Math.abs(cross), dot) * 180) / Math.PI;
+
+  return {
+    vertex: { x: vx, y: vy },
+    u1,
+    u2,
+    flip1,
+    flip2,
+    angleDeg,
+    isParallel: false,
+  };
+}
+
 /**
  * Evaluates the exact live scalar measurement for a constraint (inches for lengths,
  * distances, radii, diameters; degrees in [0, 180] for angles).
@@ -395,20 +508,8 @@ export function evaluateConstraintValue(
       const l1 = getLinePoints(maps, ids[0]);
       const l2 = getLinePoints(maps, ids[1]);
       if (!l1 || !l2) return null;
-      const d1x = l1[1].x - l1[0].x;
-      const d1y = l1[1].y - l1[0].y;
-      const d2x = l2[1].x - l2[0].x;
-      const d2y = l2[1].y - l2[0].y;
-      const len1 = Math.hypot(d1x, d1y);
-      const len2 = Math.hypot(d2x, d2y);
-      if (len1 <= EPS || len2 <= EPS) return null;
-      const u1x = d1x / len1;
-      const u1y = d1y / len1;
-      const u2x = d2x / len2;
-      const u2y = d2y / len2;
-      const dot = u1x * u2x + u1y * u2y;
-      const cross = u1x * u2y - u1y * u2x;
-      return (Math.atan2(Math.abs(cross), dot) * 180) / Math.PI;
+      const rays = resolveSegmentAngleRays(l1[0], l1[1], l2[0], l2[1]);
+      return rays ? rays.angleDeg : null;
     }
 
     case 'radius': {
@@ -614,6 +715,7 @@ export function getConstraintAnchor(
     case 'coincident':
     case 'parallel':
     case 'perpendicular':
+    case 'collinear':
     case 'equal': {
       const centers: Array<{ x: number; y: number }> = [];
       for (const id of ids) {
@@ -630,6 +732,23 @@ export function getConstraintAnchor(
       return { x: sx / centers.length, y: sy / centers.length };
     }
   }
+}
+
+/**
+ * Applies an optional `{ dx, dy }` constraint label offset to a base 2D position.
+ */
+export function applyConstraintLabelOffset(
+  base: { x: number; y: number },
+  labelOffset?: { dx: number; dy: number },
+): { x: number; y: number } {
+  if (
+    !labelOffset ||
+    !Number.isFinite(labelOffset.dx) ||
+    !Number.isFinite(labelOffset.dy)
+  ) {
+    return { x: base.x, y: base.y };
+  }
+  return { x: base.x + labelOffset.dx, y: base.y + labelOffset.dy };
 }
 
 /**

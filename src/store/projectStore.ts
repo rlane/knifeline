@@ -138,6 +138,7 @@ export interface ProjectStoreState {
   selectedInstanceId: string | null;
   activeTool: AssemblyTool | null;
   assemblyExploded: boolean;
+  showAssemblyDimensions: boolean;
   facePickA: FacePick | null;
   facePickB: FacePick | null;
   edgePickA: EdgePick | null;
@@ -195,6 +196,8 @@ export interface ProjectStoreState {
   toggleTool: (tool: AssemblyTool) => void;
   setAssemblyExploded: (exploded: boolean) => void;
   toggleAssemblyExploded: () => void;
+  setShowAssemblyDimensions: (show: boolean) => void;
+  toggleAssemblyDimensions: () => void;
   cancelActiveCommand: (deselectInstance?: boolean) => void;
   pickFace: (instanceId: string, faceId: string) => void;
   pickEdge: (instanceId: string, edgeId: string) => void;
@@ -391,6 +394,7 @@ function buildInitialState() {
     selectedInstanceId: null as string | null,
     activeTool: null as AssemblyTool | null,
     assemblyExploded: false,
+    showAssemblyDimensions: true,
     facePickA: null as FacePick | null,
     facePickB: null as FacePick | null,
     edgePickA: null as EdgePick | null,
@@ -508,6 +512,7 @@ function buildLoadedProjectPatch(
     selectedInstanceId: null as string | null,
     activeTool: null as AssemblyTool | null,
     assemblyExploded: false,
+    showAssemblyDimensions: true,
     facePickA: null as FacePick | null,
     facePickB: null as FacePick | null,
     edgePickA: null as EdgePick | null,
@@ -693,6 +698,14 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
 
   toggleAssemblyExploded: () => {
     set((state) => ({ assemblyExploded: !state.assemblyExploded }));
+  },
+
+  setShowAssemblyDimensions: (show: boolean) => {
+    set({ showAssemblyDimensions: show });
+  },
+
+  toggleAssemblyDimensions: () => {
+    set((state) => ({ showAssemblyDimensions: !state.showAssemblyDimensions }));
   },
 
   clearStorageError: () => {
@@ -2261,6 +2274,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       selectedInstanceId: null,
       activeTool: null,
       assemblyExploded: false,
+      showAssemblyDimensions: true,
       facePickA: null,
       facePickB: null,
       edgePickA: null,

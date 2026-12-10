@@ -1,14 +1,73 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import * as THREE from 'three';
 import { optimizeCutList } from '../cutlist/optimizer.ts';
-import { formatFeetInches, formatInches } from '../dsl/units.ts';
+import {
+  formatFeetInches,
+  formatInches,
+  formatLengthWithDecimal,
+} from '../dsl/units.ts';
 import { downloadPlanPdf, generatePlanPdfBlobUrl } from '../pdf/exportPdf.ts';
 import { useProjectStore } from '../store/projectStore.ts';
-import type { BoardCutPlan, BoardCutSegment, ConvexPart, EndCutSpec } from '../types.ts';
+import type {
+  BoardCutPlan,
+  BoardCutSegment,
+  ConvexPart,
+  EndCutSpec,
+  PartInstance,
+} from '../types.ts';
 import {
   captureAssemblyViews,
   type CapturedAssemblyViews,
   type PdfViewName,
 } from '../viewport/PdfRenderer.ts';
+
+function computeAssemblyOverallSize(
+  parts: Map<string, ConvexPart>,
+  instances: PartInstance[],
+): { length: number; width: number; height: number } {
+  const worldBox = new THREE.Box3();
+  const matrix = new THREE.Matrix4();
+  const pos = new THREE.Vector3();
+  const quat = new THREE.Quaternion();
+  const scale = new THREE.Vector3(1, 1, 1);
+  const wp = new THREE.Vector3();
+  let hasVerts = false;
+
+  for (const instance of instances) {
+    const part = parts.get(instance.partId);
+    if (!part || part.faces.length === 0) continue;
+
+    pos.set(instance.position[0], instance.position[1], instance.position[2]);
+    quat
+      .set(
+        instance.quaternion[0],
+        instance.quaternion[1],
+        instance.quaternion[2],
+        instance.quaternion[3],
+      )
+      .normalize();
+    matrix.compose(pos, quat, scale);
+
+    for (const face of part.faces) {
+      for (const v of face.vertices) {
+        wp.set(v.x, v.y, v.z).applyMatrix4(matrix);
+        worldBox.expandByPoint(wp);
+        hasVerts = true;
+      }
+    }
+  }
+
+  if (!hasVerts || worldBox.isEmpty()) {
+    return { length: 0, width: 0, height: 0 };
+  }
+
+  const size = worldBox.getSize(new THREE.Vector3());
+  return {
+    length: Math.abs(size.x) < 1e-6 ? 0 : size.x,
+    width: Math.abs(size.z) < 1e-6 ? 0 : size.z,
+    height: Math.abs(size.y) < 1e-6 ? 0 : size.y,
+  };
+}
 
 const FALLBACK_WHITE_PNG =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==';
@@ -522,6 +581,15 @@ export function CutListView() {
     [cutList.schedule],
   );
 
+  const overallSize = useMemo(
+    () => computeAssemblyOverallSize(resolvedPartsMap, instances),
+    [resolvedPartsMap, instances],
+  );
+  const hasOverallGeometry =
+    overallSize.length > 1e-4 ||
+    overallSize.width > 1e-4 ||
+    overallSize.height > 1e-4;
+
   const [pdfBlobUrl, setPdfBlobUrl] = useState<string | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
@@ -636,25 +704,45 @@ export function CutListView() {
               1D kerf-aware board packing computed from placed Assembly instances
             </p>
           </div>
-          <button
-            type="button"
-            onClick={handleExportPdf}
-            className="inline-flex cursor-pointer items-center gap-2 rounded-md bg-[#E08E45] px-4 py-2 text-xs font-semibold text-[#181B20] shadow-sm transition-colors hover:bg-[#EA9E59]"
-          >
-            <svg
-              aria-hidden="true"
-              viewBox="0 0 20 20"
-              fill="currentColor"
-              className="h-4 w-4"
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div
+              data-testid="cutlist-overall-dims"
+              title={
+                hasOverallGeometry
+                  ? `Assembled overall dimensions (L × W × H): ${formatLengthWithDecimal(overallSize.length).combined} × ${formatLengthWithDecimal(overallSize.width).combined} × ${formatLengthWithDecimal(overallSize.height).combined}`
+                  : 'No parts placed in assembly'
+              }
+              className="flex items-center gap-2 rounded-md border border-[#2E3440] bg-[#20242B] px-3 py-1.5 text-xs"
             >
-              <path
-                fillRule="evenodd"
-                d="M4.5 2A1.5 1.5 0 0 0 3 3.5v13A1.5 1.5 0 0 0 4.5 18h11a1.5 1.5 0 0 0 1.5-1.5V7.621a1.5 1.5 0 0 0-.44-1.06l-4.12-4.122A1.5 1.5 0 0 0 11.378 2H4.5Zm5.5 5a.75.75 0 0 1 .75.75v3.69l1.22-1.22a.75.75 0 1 1 1.06 1.06l-2.5 2.5a.75.75 0 0 1-1.06 0l-2.5-2.5a.75.75 0 1 1 1.06-1.06l1.22 1.22V7.75A.75.75 0 0 1 10 7Z"
-                clipRule="evenodd"
-              />
-            </svg>
-            Export PDF Plan
-          </button>
+              <span className="text-[10px] font-semibold tracking-wide text-[#9AA2B1] uppercase">
+                Overall (L × W × H)
+              </span>
+              <span className="font-mono font-semibold text-[#E6E8EC]">
+                {hasOverallGeometry
+                  ? `${formatInches(overallSize.length)} × ${formatInches(overallSize.width)} × ${formatInches(overallSize.height)}`
+                  : '0" × 0" × 0"'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleExportPdf}
+              className="inline-flex cursor-pointer items-center gap-2 rounded-md bg-[#E08E45] px-4 py-2 text-xs font-semibold text-[#181B20] shadow-sm transition-colors hover:bg-[#EA9E59]"
+            >
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 20 20"
+                fill="currentColor"
+                className="h-4 w-4"
+              >
+                <path
+                  fillRule="evenodd"
+                  d="M4.5 2A1.5 1.5 0 0 0 3 3.5v13A1.5 1.5 0 0 0 4.5 18h11a1.5 1.5 0 0 0 1.5-1.5V7.621a1.5 1.5 0 0 0-.44-1.06l-4.12-4.122A1.5 1.5 0 0 0 11.378 2H4.5Zm5.5 5a.75.75 0 0 1 .75.75v3.69l1.22-1.22a.75.75 0 1 1 1.06 1.06l-2.5 2.5a.75.75 0 0 1-1.06 0l-2.5-2.5a.75.75 0 1 1 1.06-1.06l1.22 1.22V7.75A.75.75 0 0 1 10 7Z"
+                  clipRule="evenodd"
+                />
+              </svg>
+              Export PDF Plan
+            </button>
+          </div>
         </div>
 
         {/* 3 Summary KPI Cards */}

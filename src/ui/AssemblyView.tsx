@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { formatAngle, formatInches, tryParseLength } from '../dsl/units';
+import {
+  formatAngle,
+  formatInches,
+  formatLengthWithDecimal,
+  tryParseLength,
+} from '../dsl/units';
 import type { AutoMateResult } from '../geometry/alignment';
 import { measureFaces, type FaceMeasurement } from '../geometry/measurement';
 import { useProjectStore } from '../store/projectStore';
@@ -13,6 +18,7 @@ import type {
 import {
   AssemblyScene,
   type FaceBadgePositions,
+  type OverallDimensionsOverlay,
   type ScreenDragReadout,
   type VerticalDragReadout,
 } from '../viewport/AssemblyScene';
@@ -372,6 +378,9 @@ export function AssemblyView() {
   const selectedInstanceId = useProjectStore((s) => s.selectedInstanceId);
   const activeTool = useProjectStore((s) => s.activeTool);
   const assemblyExploded = useProjectStore((s) => s.assemblyExploded);
+  const showAssemblyDimensions = useProjectStore(
+    (s) => s.showAssemblyDimensions,
+  );
   const facePickA = useProjectStore((s) => s.facePickA);
   const facePickB = useProjectStore((s) => s.facePickB);
   const edgePickA = useProjectStore((s) => s.edgePickA);
@@ -402,6 +411,9 @@ export function AssemblyView() {
   const toggleTool = useProjectStore((s) => s.toggleTool);
   const toggleAssemblyExploded = useProjectStore(
     (s) => s.toggleAssemblyExploded,
+  );
+  const toggleAssemblyDimensions = useProjectStore(
+    (s) => s.toggleAssemblyDimensions,
   );
   const clearFacePicks = useProjectStore((s) => s.clearFacePicks);
   const flipLastParallel = useProjectStore((s) => s.flipLastParallel);
@@ -439,6 +451,8 @@ export function AssemblyView() {
     edgeA: null,
     edgeB: null,
   });
+  const [overallDimensions, setOverallDimensions] =
+    useState<OverallDimensionsOverlay | null>(null);
 
   const selectedInstance: PartInstance | null = useMemo(
     () => instances.find((inst) => inst.id === selectedInstanceId) ?? null,
@@ -530,6 +544,9 @@ export function AssemblyView() {
       onFaceBadgesChange: (badges) => {
         setFaceBadges(badges);
       },
+      onOverallDimensionsChange: (info) => {
+        setOverallDimensions(info);
+      },
     });
 
     sceneRef.current = scene;
@@ -541,6 +558,7 @@ export function AssemblyView() {
       selectedInstanceId: st.selectedInstanceId,
       activeTool: st.activeTool,
       exploded: st.assemblyExploded,
+      showOverallDimensions: st.showAssemblyDimensions,
       facePickA: st.facePickA,
       facePickB: st.facePickB,
       edgePickA: st.edgePickA,
@@ -588,6 +606,11 @@ export function AssemblyView() {
     getResolvedPart,
     isPartOrphaned,
   ]);
+
+  // Toggle live 3D overall dimensions overlay without full mesh re-sync
+  useEffect(() => {
+    sceneRef.current?.setShowOverallDimensions(showAssemblyDimensions);
+  }, [showAssemblyDimensions]);
 
   // Auto-dismiss non-blocking Parallel flip toast after 4 seconds
   useEffect(() => {
@@ -720,6 +743,10 @@ export function AssemblyView() {
           event.preventDefault();
           toggleAssemblyExploded();
           break;
+        case 'b':
+          event.preventDefault();
+          toggleAssemblyDimensions();
+          break;
         case '0':
           event.preventDefault();
           sceneRef.current?.resetView();
@@ -766,6 +793,7 @@ export function AssemblyView() {
     duplicateSelectedInstance,
     redoAssembly,
     setActiveTool,
+    toggleAssemblyDimensions,
     toggleAssemblyExploded,
     toggleTool,
     undoAssembly,
@@ -862,6 +890,54 @@ export function AssemblyView() {
     activeTool === 'flush';
 
   const isMeasureMode = activeTool === 'measure';
+
+  const assembledOverallSize = useMemo<{
+    length: number;
+    width: number;
+    height: number;
+  } | null>(() => {
+    if (instances.length === 0) return null;
+    const box = new THREE.Box3();
+    const matrix = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scale = new THREE.Vector3(1, 1, 1);
+    const v = new THREE.Vector3();
+    let hasVerts = false;
+
+    for (const inst of instances) {
+      const part =
+        evaluation.parts.get(inst.partId) ?? partCache.get(inst.partId);
+      if (!part || part.faces.length === 0) continue;
+      pos.set(inst.position[0], inst.position[1], inst.position[2]);
+      quat
+        .set(
+          inst.quaternion[0],
+          inst.quaternion[1],
+          inst.quaternion[2],
+          inst.quaternion[3],
+        )
+        .normalize();
+      matrix.compose(pos, quat, scale);
+      for (const face of part.faces) {
+        for (const vert of face.vertices) {
+          v.set(vert.x, vert.y, vert.z).applyMatrix4(matrix);
+          box.expandByPoint(v);
+          hasVerts = true;
+        }
+      }
+    }
+
+    if (!hasVerts || box.isEmpty()) return null;
+    const size = box.getSize(new THREE.Vector3());
+    return {
+      length: cleanZero(size.x),
+      width: cleanZero(size.z),
+      height: cleanZero(size.y),
+    };
+  }, [instances, evaluation.parts, partCache]);
+
+  const hudOverallSize = overallDimensions?.size ?? assembledOverallSize;
 
   const measurement = useMemo<FaceMeasurement | null>(() => {
     if (!isMeasureMode || !facePickA || !facePickB) return null;
@@ -990,6 +1066,47 @@ export function AssemblyView() {
           className="h-full w-full"
         />
 
+        {/* Projected Overall Dimensions Screen-Space CAD Pills */}
+        {showAssemblyDimensions &&
+          overallDimensions?.labels.map((lbl) => {
+            if (!lbl.visible) return null;
+            const formatted = formatLengthWithDecimal(lbl.value, 16, 3);
+            const prefix =
+              lbl.axis === 'length' ? 'L' : lbl.axis === 'width' ? 'W' : 'H';
+            const axisColor =
+              lbl.axis === 'length'
+                ? 'text-[#F2C97D]'
+                : lbl.axis === 'width'
+                  ? 'text-[#7DD3FC]'
+                  : 'text-[#86EFAC]';
+            const axisTitle =
+              lbl.axis === 'length'
+                ? 'Length'
+                : lbl.axis === 'width'
+                  ? 'Width'
+                  : 'Height';
+            return (
+              <div
+                key={lbl.axis}
+                data-testid={`assembly-dim-${lbl.axis}`}
+                style={{
+                  left: `${lbl.screenX}px`,
+                  top: `${lbl.screenY}px`,
+                }}
+                title={`${axisTitle}: ${formatted.fraction} (${formatted.decimal})`}
+                className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-1/2 rounded-md border border-[#3B4454] bg-[#14171C]/90 px-2 py-0.5 font-mono text-[11px] font-medium whitespace-nowrap text-[#E6E8EC] shadow-lg backdrop-blur-sm"
+              >
+                <span className={`mr-1 font-bold ${axisColor}`}>{prefix}</span>
+                <span>{formatted.fraction}</span>
+                {formatted.showDecimal && (
+                  <span className="ml-1 text-[10px] font-normal text-[#9AA2B1]">
+                    ({formatted.decimal})
+                  </span>
+                )}
+              </div>
+            );
+          })}
+
         {/* Projected Face A & Face B Screen-Space Callout Pills */}
         {faceBadges.faceA && (
           <div
@@ -1090,142 +1207,180 @@ export function AssemblyView() {
           </div>
         )}
 
-        {/* Top-Right Viewport Controls */}
-        <div className="absolute top-3 right-3 z-20 flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={undoAssembly}
-            disabled={pastCount === 0}
-            title="Undo assembly change (Ctrl+Z)"
-            className="cursor-pointer rounded-md border border-[#2E3440] bg-[#20242B]/90 px-2.5 py-1.5 text-xs font-medium text-[#E6E8EC] shadow-lg backdrop-blur-sm transition-colors hover:bg-[#262B34] disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            Undo
-          </button>
-          <button
-            type="button"
-            onClick={redoAssembly}
-            disabled={futureCount === 0}
-            title="Redo assembly change (Ctrl+Shift+Z)"
-            className="cursor-pointer rounded-md border border-[#2E3440] bg-[#20242B]/90 px-2.5 py-1.5 text-xs font-medium text-[#E6E8EC] shadow-lg backdrop-blur-sm transition-colors hover:bg-[#262B34] disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            Redo
-          </button>
-          <div
-            role="group"
-            aria-label="Camera projection"
-            className="flex items-center rounded-md border border-[#2E3440] bg-[#20242B]/90 p-0.5 shadow-lg backdrop-blur-sm"
-          >
+        {/* Top-Right Viewport Controls + Compact Overall Size HUD */}
+        <div className="pointer-events-none absolute top-3 right-3 z-20 flex flex-col items-end gap-1.5">
+          <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1.5">
             <button
               type="button"
-              data-testid="projection-persp"
-              aria-pressed={projectionMode === 'perspective'}
-              onClick={() => handleSetProjectionMode('perspective')}
-              title="Perspective camera projection"
-              className={`cursor-pointer rounded px-2 py-1 text-xs font-medium transition-colors ${
-                projectionMode === 'perspective'
-                  ? 'bg-[#E08E45] font-semibold text-[#181B20] shadow-sm'
-                  : 'text-[#9AA2B1] hover:bg-[#262B34] hover:text-[#E6E8EC]'
-              }`}
+              onClick={undoAssembly}
+              disabled={pastCount === 0}
+              title="Undo assembly change (Ctrl+Z)"
+              className="cursor-pointer rounded-md border border-[#2E3440] bg-[#20242B]/90 px-2.5 py-1.5 text-xs font-medium text-[#E6E8EC] shadow-lg backdrop-blur-sm transition-colors hover:bg-[#262B34] disabled:cursor-not-allowed disabled:opacity-40"
             >
-              Persp
+              Undo
             </button>
             <button
               type="button"
-              data-testid="projection-ortho"
-              aria-pressed={projectionMode === 'orthographic'}
-              onClick={() => handleSetProjectionMode('orthographic')}
-              title="Orthographic camera projection"
-              className={`cursor-pointer rounded px-2 py-1 text-xs font-medium transition-colors ${
-                projectionMode === 'orthographic'
-                  ? 'bg-[#E08E45] font-semibold text-[#181B20] shadow-sm'
-                  : 'text-[#9AA2B1] hover:bg-[#262B34] hover:text-[#E6E8EC]'
+              onClick={redoAssembly}
+              disabled={futureCount === 0}
+              title="Redo assembly change (Ctrl+Shift+Z)"
+              className="cursor-pointer rounded-md border border-[#2E3440] bg-[#20242B]/90 px-2.5 py-1.5 text-xs font-medium text-[#E6E8EC] shadow-lg backdrop-blur-sm transition-colors hover:bg-[#262B34] disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              Redo
+            </button>
+            <div
+              role="group"
+              aria-label="Camera projection"
+              className="flex items-center rounded-md border border-[#2E3440] bg-[#20242B]/90 p-0.5 shadow-lg backdrop-blur-sm"
+            >
+              <button
+                type="button"
+                data-testid="projection-persp"
+                aria-pressed={projectionMode === 'perspective'}
+                onClick={() => handleSetProjectionMode('perspective')}
+                title="Perspective camera projection"
+                className={`cursor-pointer rounded px-2 py-1 text-xs font-medium transition-colors ${
+                  projectionMode === 'perspective'
+                    ? 'bg-[#E08E45] font-semibold text-[#181B20] shadow-sm'
+                    : 'text-[#9AA2B1] hover:bg-[#262B34] hover:text-[#E6E8EC]'
+                }`}
+              >
+                Persp
+              </button>
+              <button
+                type="button"
+                data-testid="projection-ortho"
+                aria-pressed={projectionMode === 'orthographic'}
+                onClick={() => handleSetProjectionMode('orthographic')}
+                title="Orthographic camera projection"
+                className={`cursor-pointer rounded px-2 py-1 text-xs font-medium transition-colors ${
+                  projectionMode === 'orthographic'
+                    ? 'bg-[#E08E45] font-semibold text-[#181B20] shadow-sm'
+                    : 'text-[#9AA2B1] hover:bg-[#262B34] hover:text-[#E6E8EC]'
+                }`}
+              >
+                Ortho
+              </button>
+            </div>
+            <div
+              role="group"
+              aria-label="Camera views"
+              className="flex items-center rounded-md border border-[#2E3440] bg-[#20242B]/90 p-0.5 shadow-lg backdrop-blur-sm"
+            >
+              <button
+                type="button"
+                data-testid="camera-view-home"
+                onClick={() => sceneRef.current?.resetView()}
+                title="Home view (0)"
+                className="cursor-pointer rounded px-2 py-1 text-xs font-medium text-[#E6E8EC] transition-colors hover:bg-[#262B34] hover:text-[#F8DFC2] active:bg-[#E08E45] active:text-[#181B20]"
+              >
+                Home
+              </button>
+              <button
+                type="button"
+                data-testid="camera-view-top"
+                onClick={() => sceneRef.current?.setCameraPreset('top')}
+                title="Top view (1)"
+                className="cursor-pointer rounded px-2 py-1 text-xs font-medium text-[#E6E8EC] transition-colors hover:bg-[#262B34] hover:text-[#F8DFC2] active:bg-[#E08E45] active:text-[#181B20]"
+              >
+                Top
+              </button>
+              <button
+                type="button"
+                data-testid="camera-view-front"
+                onClick={() => sceneRef.current?.setCameraPreset('front')}
+                title="Front view (2)"
+                className="cursor-pointer rounded px-2 py-1 text-xs font-medium text-[#E6E8EC] transition-colors hover:bg-[#262B34] hover:text-[#F8DFC2] active:bg-[#E08E45] active:text-[#181B20]"
+              >
+                Front
+              </button>
+              <button
+                type="button"
+                data-testid="camera-view-right"
+                onClick={() => sceneRef.current?.setCameraPreset('right')}
+                title="Right view (3)"
+                className="cursor-pointer rounded px-2 py-1 text-xs font-medium text-[#E6E8EC] transition-colors hover:bg-[#262B34] hover:text-[#F8DFC2] active:bg-[#E08E45] active:text-[#181B20]"
+              >
+                Right
+              </button>
+              <button
+                type="button"
+                data-testid="camera-view-normal"
+                aria-pressed={activeTool === 'look-normal'}
+                onClick={() => toggleTool('look-normal')}
+                title="Look normal to face (N)"
+                className={`cursor-pointer rounded px-2 py-1 text-xs font-medium transition-colors ${
+                  activeTool === 'look-normal'
+                    ? 'bg-[#E08E45] font-semibold text-[#181B20] shadow-sm'
+                    : 'text-[#E6E8EC] hover:bg-[#262B34] hover:text-[#F8DFC2] active:bg-[#E08E45] active:text-[#181B20]'
+                }`}
+              >
+                Normal
+              </button>
+            </div>
+            <button
+              type="button"
+              data-testid="assembly-explode-toggle"
+              aria-pressed={assemblyExploded}
+              onClick={toggleAssemblyExploded}
+              title="Toggle exploded assembly view (X)"
+              className={`cursor-pointer rounded-md border px-2.5 py-1.5 text-xs font-medium shadow-lg backdrop-blur-sm transition-colors ${
+                assemblyExploded
+                  ? 'border-[#E08E45] bg-[#E08E45] font-semibold text-[#181B20]'
+                  : 'border-[#2E3440] bg-[#20242B]/90 text-[#E6E8EC] hover:border-[#E08E45] hover:bg-[#262B34]'
               }`}
             >
-              Ortho
+              Explode (X)
+            </button>
+            <button
+              type="button"
+              data-testid="assembly-dims-toggle"
+              aria-pressed={showAssemblyDimensions}
+              onClick={toggleAssemblyDimensions}
+              title="Toggle overall dimensions overlay (B)"
+              className={`cursor-pointer rounded-md border px-2.5 py-1.5 text-xs font-medium shadow-lg backdrop-blur-sm transition-colors ${
+                showAssemblyDimensions
+                  ? 'border-[#E08E45] bg-[#E08E45] font-semibold text-[#181B20]'
+                  : 'border-[#2E3440] bg-[#20242B]/90 text-[#E6E8EC] hover:border-[#E08E45] hover:bg-[#262B34]'
+              }`}
+            >
+              Dims (B)
+            </button>
+            <button
+              type="button"
+              data-testid="assembly-help-button"
+              onClick={() => setHelpOpen(true)}
+              aria-haspopup="dialog"
+              aria-expanded={helpOpen}
+              aria-label="Keyboard shortcuts"
+              title="Keyboard shortcuts (?)"
+              className="flex h-7.5 w-7.5 cursor-pointer items-center justify-center rounded-md border border-[#2E3440] bg-[#20242B]/90 font-mono text-xs font-bold text-[#E08E45] shadow-lg backdrop-blur-sm transition-colors hover:border-[#E08E45] hover:bg-[#262B34] hover:text-[#F8DFC2]"
+            >
+              ?
             </button>
           </div>
-          <div
-            role="group"
-            aria-label="Camera views"
-            className="flex items-center rounded-md border border-[#2E3440] bg-[#20242B]/90 p-0.5 shadow-lg backdrop-blur-sm"
-          >
-            <button
-              type="button"
-              data-testid="camera-view-home"
-              onClick={() => sceneRef.current?.resetView()}
-              title="Home view (0)"
-              className="cursor-pointer rounded px-2 py-1 text-xs font-medium text-[#E6E8EC] transition-colors hover:bg-[#262B34] hover:text-[#F8DFC2] active:bg-[#E08E45] active:text-[#181B20]"
+
+          {hudOverallSize && (
+            <div
+              data-testid="assembly-overall-dims"
+              title={`Overall L × W × H: ${formatLengthWithDecimal(hudOverallSize.length).combined} × ${formatLengthWithDecimal(hudOverallSize.width).combined} × ${formatLengthWithDecimal(hudOverallSize.height).combined}`}
+              className="pointer-events-none flex items-center gap-1.5 rounded-md border border-[#2E3440]/85 bg-[#14171C]/85 px-2.5 py-1 font-mono text-[11px] text-[#E6E8EC] shadow-md backdrop-blur-sm"
             >
-              Home
-            </button>
-            <button
-              type="button"
-              data-testid="camera-view-top"
-              onClick={() => sceneRef.current?.setCameraPreset('top')}
-              title="Top view (1)"
-              className="cursor-pointer rounded px-2 py-1 text-xs font-medium text-[#E6E8EC] transition-colors hover:bg-[#262B34] hover:text-[#F8DFC2] active:bg-[#E08E45] active:text-[#181B20]"
-            >
-              Top
-            </button>
-            <button
-              type="button"
-              data-testid="camera-view-front"
-              onClick={() => sceneRef.current?.setCameraPreset('front')}
-              title="Front view (2)"
-              className="cursor-pointer rounded px-2 py-1 text-xs font-medium text-[#E6E8EC] transition-colors hover:bg-[#262B34] hover:text-[#F8DFC2] active:bg-[#E08E45] active:text-[#181B20]"
-            >
-              Front
-            </button>
-            <button
-              type="button"
-              data-testid="camera-view-right"
-              onClick={() => sceneRef.current?.setCameraPreset('right')}
-              title="Right view (3)"
-              className="cursor-pointer rounded px-2 py-1 text-xs font-medium text-[#E6E8EC] transition-colors hover:bg-[#262B34] hover:text-[#F8DFC2] active:bg-[#E08E45] active:text-[#181B20]"
-            >
-              Right
-            </button>
-            <button
-              type="button"
-              data-testid="camera-view-normal"
-              aria-pressed={activeTool === 'look-normal'}
-              onClick={() => toggleTool('look-normal')}
-              title="Look normal to face (N)"
-              className={`cursor-pointer rounded px-2 py-1 text-xs font-medium transition-colors ${
-                activeTool === 'look-normal'
-                  ? 'bg-[#E08E45] font-semibold text-[#181B20] shadow-sm'
-                  : 'text-[#E6E8EC] hover:bg-[#262B34] hover:text-[#F8DFC2] active:bg-[#E08E45] active:text-[#181B20]'
-              }`}
-            >
-              Normal
-            </button>
-          </div>
-          <button
-            type="button"
-            data-testid="assembly-explode-toggle"
-            aria-pressed={assemblyExploded}
-            onClick={toggleAssemblyExploded}
-            title="Toggle exploded assembly view (X)"
-            className={`cursor-pointer rounded-md border px-2.5 py-1.5 text-xs font-medium shadow-lg backdrop-blur-sm transition-colors ${
-              assemblyExploded
-                ? 'border-[#E08E45] bg-[#E08E45] font-semibold text-[#181B20]'
-                : 'border-[#2E3440] bg-[#20242B]/90 text-[#E6E8EC] hover:border-[#E08E45] hover:bg-[#262B34]'
-            }`}
-          >
-            Explode (X)
-          </button>
-          <button
-            type="button"
-            data-testid="assembly-help-button"
-            onClick={() => setHelpOpen(true)}
-            aria-haspopup="dialog"
-            aria-expanded={helpOpen}
-            aria-label="Keyboard shortcuts"
-            title="Keyboard shortcuts (?)"
-            className="flex h-7.5 w-7.5 cursor-pointer items-center justify-center rounded-md border border-[#2E3440] bg-[#20242B]/90 font-mono text-xs font-bold text-[#E08E45] shadow-lg backdrop-blur-sm transition-colors hover:border-[#E08E45] hover:bg-[#262B34] hover:text-[#F8DFC2]"
-          >
-            ?
-          </button>
+              <span className="text-[10px] font-semibold tracking-wide text-[#9AA2B1] uppercase">
+                L × W × H
+              </span>
+              <span className="font-semibold">
+                {formatInches(hudOverallSize.length, 16)} ×{' '}
+                {formatInches(hudOverallSize.width, 16)} ×{' '}
+                {formatInches(hudOverallSize.height, 16)}
+              </span>
+              {assemblyExploded && showAssemblyDimensions && (
+                <span className="rounded bg-[#E08E45]/15 px-1 py-0.5 text-[9px] font-semibold text-[#E08E45]">
+                  exploded
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Bottom-Center Contextual Alignment Popover + Floating Tool Bar */}

@@ -23,7 +23,11 @@ import type {
   EndCutSpec,
 } from '../types.ts';
 import type { CapturedAssemblyViews, CapturedView } from '../viewport/PdfRenderer.ts';
-import { formatFeetInches, formatInches } from '../dsl/units.ts';
+import {
+  formatFeetInches,
+  formatInches,
+  formatLengthWithDecimal,
+} from '../dsl/units.ts';
 
 export interface PlanPdfParams {
   projectName: string;
@@ -162,7 +166,8 @@ function drawPageHeader(
 }
 
 /**
- * Draw a horizontal vector dimension arrow with extension lines and centered label.
+ * Draw a horizontal vector dimension arrow with extension lines and centered label,
+ * clamped strictly within the given viewport cell bounds.
  */
 function drawHorizontalDimension(
   doc: jsPDF,
@@ -171,67 +176,111 @@ function drawHorizontalDimension(
   refY: number,
   dimY: number,
   label: string,
+  bounds: { minX: number; maxX: number; maxY: number },
 ): void {
   const left = Math.min(x1, x2);
   const right = Math.max(x1, x2);
   const span = right - left;
   if (span < 0.04) return;
 
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.2);
+  const padX = 0.045;
+  const maxLabelW = Math.max(0.2, bounds.maxX - bounds.minX - padX * 2);
+  const fittedLabel = fitTextToWidth(doc, label, maxLabelW);
+  const textW = doc.getTextWidth(fittedLabel);
+  const pillW = Math.min(bounds.maxX - bounds.minX, textW + padX * 2);
+  const pillH = 0.145;
+
+  const safeDimY = Math.min(dimY, bounds.maxY - pillH * 0.5);
+  const extEndY = Math.min(bounds.maxY, safeDimY + 0.045);
+
   // Extension lines
   setDraw(doc, COLORS.inkSubtle);
   doc.setLineWidth(0.006);
-  doc.line(left, refY + 0.03, left, dimY + 0.05);
-  doc.line(right, refY + 0.03, right, dimY + 0.05);
+  doc.line(left, refY + 0.03, left, extEndY);
+  doc.line(right, refY + 0.03, right, extEndY);
 
   // Dimension line
   setDraw(doc, COLORS.ink);
   doc.setLineWidth(0.008);
-  doc.line(left, dimY, right, dimY);
+  doc.line(left, safeDimY, right, safeDimY);
 
   // Arrowheads
   const arrowLen = Math.min(0.07, span * 0.25);
   const arrowHalfH = 0.025;
   setFill(doc, COLORS.ink);
-  doc.triangle(left, dimY, left + arrowLen, dimY - arrowHalfH, left + arrowLen, dimY + arrowHalfH, 'F');
-  doc.triangle(right, dimY, right - arrowLen, dimY - arrowHalfH, right - arrowLen, dimY + arrowHalfH, 'F');
+  doc.triangle(left, safeDimY, left + arrowLen, safeDimY - arrowHalfH, left + arrowLen, safeDimY + arrowHalfH, 'F');
+  doc.triangle(right, safeDimY, right - arrowLen, safeDimY - arrowHalfH, right - arrowLen, safeDimY + arrowHalfH, 'F');
 
-  // Label with white pill backdrop
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.5);
-  const textW = doc.getTextWidth(label);
-  const padX = 0.05;
-  const pillW = textW + padX * 2;
-  const pillH = 0.14;
+  // Label with white pill backdrop clamped inside horizontal cell bounds
   const midX = (left + right) * 0.5;
+  const pillCenterX = Math.max(
+    bounds.minX + pillW * 0.5,
+    Math.min(bounds.maxX - pillW * 0.5, midX),
+  );
 
   setFill(doc, COLORS.white);
-  doc.rect(midX - pillW * 0.5, dimY - pillH * 0.5, pillW, pillH, 'F');
+  doc.rect(pillCenterX - pillW * 0.5, safeDimY - pillH * 0.5, pillW, pillH, 'F');
 
   setText(doc, COLORS.ink);
-  doc.text(label, midX, dimY + 0.035, { align: 'center' });
+  doc.text(fittedLabel, pillCenterX, safeDimY + 0.033, { align: 'center' });
 }
 
 /**
- * Draw a vertical vector dimension arrow with extension lines and centered label.
+ * Draw a vertical vector dimension arrow with extension lines and centered label
+ * (with optional stacked decimal sub-label), clamped strictly so the pill and
+ * extension lines never clip past the viewport cell's right border.
  */
 function drawVerticalDimension(
   doc: jsPDF,
   y1: number,
   y2: number,
   refX: number,
-  dimX: number,
-  label: string,
+  primaryLabel: string,
+  secondaryLabel: string | null,
+  bounds: { minX: number; maxX: number; minY: number; maxY: number },
 ): void {
   const top = Math.min(y1, y2);
   const bottom = Math.max(y1, y2);
   const span = bottom - top;
   if (span < 0.04) return;
 
+  const padX = 0.04;
+  const maxPillW = Math.max(0.28, bounds.maxX - bounds.minX);
+  const maxTextW = Math.max(0.2, maxPillW - padX * 2);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.2);
+  const fittedPrimary = fitTextToWidth(doc, primaryLabel, maxTextW);
+  const primaryW = doc.getTextWidth(fittedPrimary);
+
+  let fittedSecondary: string | null = null;
+  let secondaryW = 0;
+  if (secondaryLabel) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6);
+    fittedSecondary = fitTextToWidth(doc, secondaryLabel, maxTextW);
+    secondaryW = doc.getTextWidth(fittedSecondary);
+  }
+
+  const pillW = Math.min(maxPillW, Math.max(primaryW, secondaryW) + padX * 2);
+  const pillH = fittedSecondary ? 0.24 : 0.145;
+
+  // Position the dimension line cleanly to the right of the projected geometry
+  // while guaranteeing the centered pill never crosses `bounds.maxX`.
+  const maxDimX = bounds.maxX - pillW * 0.5;
+  const minDimX = bounds.minX + pillW * 0.5;
+  const desiredDimX = refX + Math.max(0.18, pillW * 0.5 + 0.05);
+  const dimX = Math.max(minDimX, Math.min(maxDimX, desiredDimX));
+  const extStartX = Math.min(refX + 0.03, dimX);
+  const extEndX = Math.min(bounds.maxX, dimX + 0.045);
+
   // Extension lines
   setDraw(doc, COLORS.inkSubtle);
   doc.setLineWidth(0.006);
-  doc.line(refX + 0.03, top, dimX + 0.05, top);
-  doc.line(refX + 0.03, bottom, dimX + 0.05, bottom);
+  doc.line(extStartX, top, extEndX, top);
+  doc.line(extStartX, bottom, extEndX, bottom);
 
   // Dimension line
   setDraw(doc, COLORS.ink);
@@ -245,20 +294,33 @@ function drawVerticalDimension(
   doc.triangle(dimX, top, dimX - arrowHalfW, top + arrowLen, dimX + arrowHalfW, top + arrowLen, 'F');
   doc.triangle(dimX, bottom, dimX - arrowHalfW, bottom - arrowLen, dimX + arrowHalfW, bottom - arrowLen, 'F');
 
-  // Label with white pill backdrop
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.5);
-  const textW = doc.getTextWidth(label);
-  const padX = 0.04;
-  const pillW = textW + padX * 2;
-  const pillH = 0.14;
+  // Label with white pill backdrop strictly within cell bounds
   const midY = (top + bottom) * 0.5;
+  const pillCenterX = Math.max(minDimX, Math.min(maxDimX, dimX));
+  const pillCenterY = Math.max(
+    bounds.minY + pillH * 0.5,
+    Math.min(bounds.maxY - pillH * 0.5, midY),
+  );
 
   setFill(doc, COLORS.white);
-  doc.rect(dimX - pillW * 0.5, midY - pillH * 0.5, pillW, pillH, 'F');
+  doc.rect(pillCenterX - pillW * 0.5, pillCenterY - pillH * 0.5, pillW, pillH, 'F');
 
-  setText(doc, COLORS.ink);
-  doc.text(label, dimX, midY + 0.035, { align: 'center' });
+  if (fittedSecondary) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.2);
+    setText(doc, COLORS.ink);
+    doc.text(fittedPrimary, pillCenterX, pillCenterY - 0.015, { align: 'center' });
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6);
+    setText(doc, COLORS.inkMuted);
+    doc.text(fittedSecondary, pillCenterX, pillCenterY + 0.08, { align: 'center' });
+  } else {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.2);
+    setText(doc, COLORS.ink);
+    doc.text(fittedPrimary, pillCenterX, pillCenterY + 0.033, { align: 'center' });
+  }
 }
 
 /**
@@ -354,7 +416,9 @@ function renderAssemblyPlanPage(doc: jsPDF, params: PlanPdfParams, planDate: Dat
     title: string;
     badge: string;
     view: CapturedView;
+    horizAxis?: 'L' | 'W' | 'H';
     horizDim?: number;
+    vertAxis?: 'L' | 'W' | 'H';
     vertDim?: number;
   }
 
@@ -372,7 +436,9 @@ function renderAssemblyPlanPage(doc: jsPDF, params: PlanPdfParams, planDate: Dat
       title: 'FRONT VIEW (+Z)',
       badge: 'ORTHO · UNIFIED SCALE',
       view: capturedViews.views.front,
+      horizAxis: 'L',
       horizDim: length,
+      vertAxis: 'H',
       vertDim: height,
     },
     {
@@ -381,7 +447,9 @@ function renderAssemblyPlanPage(doc: jsPDF, params: PlanPdfParams, planDate: Dat
       title: 'SIDE VIEW (+X)',
       badge: 'ORTHO · UNIFIED SCALE',
       view: capturedViews.views.side,
+      horizAxis: 'W',
       horizDim: width,
+      vertAxis: 'H',
       vertDim: height,
     },
     {
@@ -390,7 +458,9 @@ function renderAssemblyPlanPage(doc: jsPDF, params: PlanPdfParams, planDate: Dat
       title: 'TOP VIEW (+Y)',
       badge: 'ORTHO · UNIFIED SCALE',
       view: capturedViews.views.top,
+      horizAxis: 'L',
       horizDim: length,
+      vertAxis: 'W',
       vertDim: width,
     },
   ];
@@ -422,7 +492,7 @@ function renderAssemblyPlanPage(doc: jsPDF, params: PlanPdfParams, planDate: Dat
 
     const isOrtho = cell.horizDim !== undefined && cell.vertDim !== undefined;
     const padLeft = 0.14;
-    const padRight = isOrtho ? 0.46 : 0.14;
+    const padRight = isOrtho ? 0.72 : 0.14;
     const padTop = 0.12;
     const padBottom = isOrtho ? 0.34 : 0.12;
 
@@ -465,15 +535,47 @@ function renderAssemblyPlanPage(doc: jsPDF, params: PlanPdfParams, planDate: Dat
       const partRight = imgX + b.maxU * imgW;
       const partTop = imgY + b.minV * imgH;
       const partBottom = imgY + b.maxV * imgH;
+      const cellBounds = {
+        minX: cx + 0.06,
+        maxX: cx + cellW - 0.05,
+        minY: cy + headerH + 0.04,
+        maxY: cy + cellH - 0.04,
+      };
 
-      if (cell.horizDim && cell.horizDim > 1e-4) {
+      if (cell.horizDim && cell.horizDim > 1e-4 && cell.horizAxis) {
+        const hFmt = formatLengthWithDecimal(cell.horizDim, 16, 3);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.2);
+        const fullHorizLabel = `${cell.horizAxis}: ${hFmt.combined}`;
+        const horizLabel =
+          doc.getTextWidth(fullHorizLabel) <= cellBounds.maxX - cellBounds.minX - 0.12
+            ? fullHorizLabel
+            : `${cell.horizAxis}: ${hFmt.fraction}`;
         const dimY = Math.min(cy + cellH - 0.13, partBottom + 0.17);
-        drawHorizontalDimension(doc, partLeft, partRight, partBottom, dimY, formatInches(cell.horizDim));
+        drawHorizontalDimension(
+          doc,
+          partLeft,
+          partRight,
+          partBottom,
+          dimY,
+          horizLabel,
+          cellBounds,
+        );
       }
 
-      if (cell.vertDim && cell.vertDim > 1e-4) {
-        const dimX = Math.min(cx + cellW - 0.25, partRight + 0.18);
-        drawVerticalDimension(doc, partTop, partBottom, partRight, dimX, formatInches(cell.vertDim));
+      if (cell.vertDim && cell.vertDim > 1e-4 && cell.vertAxis) {
+        const vFmt = formatLengthWithDecimal(cell.vertDim, 16, 3);
+        const primaryVertLabel = `${cell.vertAxis}: ${vFmt.fraction}`;
+        const secondaryVertLabel = vFmt.showDecimal ? `(${vFmt.decimal})` : null;
+        drawVerticalDimension(
+          doc,
+          partTop,
+          partBottom,
+          partRight,
+          primaryVertLabel,
+          secondaryVertLabel,
+          cellBounds,
+        );
       }
     }
   }

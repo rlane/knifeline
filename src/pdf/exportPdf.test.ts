@@ -98,11 +98,14 @@ describe('generatePlanPdf', () => {
     expect(rawPdf.startsWith('%PDF-')).toBe(true);
     expect(doc.getNumberOfPages()).toBeGreaterThanOrEqual(3);
 
-    // Page 1 title block, date, kerf, and fractional overall dimensions
+    // Page 1 title block, date, kerf, fractional overall dimensions, and axis-labeled ortho annotations
     expect(decodedPdf).toContain('SAWHORSE — ASSEMBLY PLAN');
     expect(decodedPdf).toContain('2026-12-07');
     expect(decodedPdf).toContain('1/8"');
     expect(decodedPdf).toContain('36" × 20 1/2" × 31 1/4"');
+    expect(decodedPdf).toContain('L: 36"');
+    expect(decodedPdf).toContain('W: 20 1/2"');
+    expect(decodedPdf).toContain('H: 31 1/4"');
 
     // Page 2 BOM & Parts Schedule content
     expect(decodedPdf).toContain('RAW LUMBER SHOPPING LIST (BOM)');
@@ -528,6 +531,68 @@ crosscut 24" as slat`;
 
     // Rolled 90° miter crease emits dashed line operator in PDF
     expect(rawPdf).toMatch(/\[[0-9.]+ [0-9.]+\] 0\.? d/);
+  });
+
+  it('emits axis-labeled orthographic dimension annotations with non-exact decimal callouts clamped inside viewport cells', () => {
+    const emptyCutList = optimizeCutList(new Map(), [], 0.125);
+    const fullBleedView = (view: PdfViewName) => ({
+      view,
+      dataUrl: STUB_1X1_PNG,
+      widthPx: 900,
+      heightPx: 675,
+      // Extreme full-bleed bounds to stress-test right-edge pill clamping
+      projectedBounds: { minU: 0, maxU: 1, minV: 0, maxV: 1 },
+    });
+    const capturedViews: CapturedAssemblyViews = {
+      views: {
+        isometric: fullBleedView('isometric'),
+        front: fullBleedView('front'),
+        side: fullBleedView('side'),
+        top: fullBleedView('top'),
+      },
+      overallSize: {
+        length: 36.1, // non-exact 1/16" -> 36 1/8" (36.100")
+        width: 19.875, // exact 1/16" -> 19 7/8"
+        height: 29.734, // non-exact 1/16" -> 29 3/4" + (29.734")
+      },
+    };
+
+    const doc = generatePlanPdf({
+      projectName: 'Precision Table',
+      kerf: 0.125,
+      cutList: emptyCutList,
+      capturedViews,
+      date: new Date('2026-12-10T12:00:00Z'),
+    });
+
+    const rawPdf = doc.output();
+    const decodedPdf = decodePdfStreams(rawPdf);
+    expect(rawPdf.startsWith('%PDF-')).toBe(true);
+
+    // Axis-labeled orthographic annotations
+    expect(decodedPdf).toContain('L: 36 1/8" (36.100")');
+    expect(decodedPdf).toContain('W: 19 7/8"');
+    expect(decodedPdf).not.toContain('19.875"');
+    expect(decodedPdf).toContain('H: 29 3/4"');
+    expect(decodedPdf).toContain('(29.734")');
+
+    // Verify no Page 1 dimension pill or viewport rectangle clips past its cell's right border
+    // (Col 0 right border = 4.15" = 298.8pt; Col 1 right border = 8.0" = 576pt)
+    const firstStreamMatch = rawPdf.match(/stream\r?\n([\s\S]*?)\r?\nendstream/);
+    expect(firstStreamMatch).not.toBeNull();
+    const page1Stream = firstStreamMatch![1];
+    const rectMatches = [...page1Stream.matchAll(/([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.-]+)\s+re\b/g)];
+    expect(rectMatches.length).toBeGreaterThan(0);
+    for (const m of rectMatches) {
+      const xPt = Number(m[1]);
+      const wPt = Number(m[3]);
+      // Page 1 content right margin is (0.5 + 7.5) * 72 = 576pt
+      expect(xPt + wPt).toBeLessThanOrEqual(576.1);
+      // Any non-full-width rect starting inside column 0 (x < 305pt, w < 300pt) must stay inside col 0 (<= 298.8pt)
+      if (xPt < 305 && wPt < 300) {
+        expect(xPt + wPt).toBeLessThanOrEqual(298.9);
+      }
+    }
   });
 
   it('sanitizes project names into clean download filenames', () => {

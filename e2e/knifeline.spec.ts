@@ -3968,4 +3968,158 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
 
     await tracker.assertClean(page);
   });
+
+  test('Journey 17: Cut DSL variables & arithmetic + Overall Dimensions annotations (Assembly 3D, Cut List, PDF)', async ({
+    page,
+  }) => {
+    const tracker = await attachErrorTrackers(page);
+    await page.goto('/');
+
+    // ------------------------------------------------------------------
+    // Part A — Overall Dimensions on default Sawhorse
+    // ------------------------------------------------------------------
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('a');
+    await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineAssemblyTest));
+
+    const assemblyCanvas = page.locator('[data-testid="assembly-viewport"] canvas');
+    await assertCanvasHasRenderedPixels(page, assemblyCanvas);
+
+    // 1. Verify 3D projected L/W/H pills and HUD readout are visible with non-zero sawhorse dimensions
+    const dimLength = page.getByTestId('assembly-dim-length');
+    const dimWidth = page.getByTestId('assembly-dim-width');
+    const dimHeight = page.getByTestId('assembly-dim-height');
+    const overallHud = page.getByTestId('assembly-overall-dims');
+    const dimsToggle = page.getByTestId('assembly-dims-toggle');
+
+    await expect(dimLength).toBeVisible();
+    await expect(dimWidth).toBeVisible();
+    await expect(dimHeight).toBeVisible();
+    await expect(overallHud).toBeVisible();
+    await expect(dimsToggle).toHaveAttribute('aria-pressed', 'true');
+
+    const lengthText = (await dimLength.textContent()) ?? '';
+    const widthText = (await dimWidth.textContent()) ?? '';
+    const heightText = (await dimHeight.textContent()) ?? '';
+    const hudText = (await overallHud.textContent()) ?? '';
+
+    expect(lengthText).toMatch(/^L\s*[1-9]\d*/);
+    expect(widthText).toMatch(/^W\s*[1-9]\d*/);
+    expect(heightText).toMatch(/^H\s*[1-9]\d*/);
+    expect(hudText).toContain('L × W × H');
+    expect(hudText).not.toContain('0" × 0" × 0"');
+
+    // Extract fractional dimension strings from the L/W/H pills and verify HUD matches
+    const extractFrac = (text: string, prefix: string): string => {
+      const m = text.match(new RegExp(`^${prefix}\\s*([0-9\\s/]+")`));
+      expect(m, `Expected ${prefix} fractional value in "${text}"`).not.toBeNull();
+      return m![1].trim();
+    };
+    const expectedL = extractFrac(lengthText, 'L');
+    const expectedW = extractFrac(widthText, 'W');
+    const expectedH = extractFrac(heightText, 'H');
+    const expectedCombined = `${expectedL} × ${expectedW} × ${expectedH}`;
+    expect(hudText).toContain(expectedCombined);
+
+    // 2. Capture Assembly overall dimensions screenshot when requested
+    await maybeCaptureScreenshot(page, 'assembly-overall-dims.png');
+
+    // 3. Press `B` -> verify 3D overall dimension pills hide; click `Dims (B)` -> verify they reappear
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('b');
+    await expect(dimsToggle).toHaveAttribute('aria-pressed', 'false');
+    await expect(dimLength).toHaveCount(0);
+    await expect(dimWidth).toHaveCount(0);
+    await expect(dimHeight).toHaveCount(0);
+
+    await dimsToggle.click();
+    await expect(dimsToggle).toHaveAttribute('aria-pressed', 'true');
+    await expect(dimLength).toBeVisible();
+    await expect(dimWidth).toBeVisible();
+    await expect(dimHeight).toBeVisible();
+
+    // 4. Press `?` -> verify Assembly Help modal documents `B` (Overall Dimensions), then press Escape
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('?');
+    const assemblyHelp = page.getByTestId('assembly-help-modal');
+    await expect(assemblyHelp).toBeVisible();
+    await expect(assemblyHelp).toContainText('Overall Dimensions');
+    await expect(assemblyHelp.locator('kbd', { hasText: /^B$/ })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(assemblyHelp).toHaveCount(0);
+
+    // 5. Switch to Cut List & PDF (`L`) -> verify `cutlist-overall-dims` displays assembled L × W × H
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('l');
+    const cutlistOverall = page.getByTestId('cutlist-overall-dims');
+    await expect(cutlistOverall).toBeVisible();
+    await expect(cutlistOverall).toContainText('Overall (L × W × H)');
+    await expect(cutlistOverall).toContainText(expectedCombined);
+
+    // Wait for native PDF preview iframe to finish rendering before screenshot
+    const pdfIframe = page.locator('iframe[title="Knifeline PDF Plan Preview"]');
+    await expect(pdfIframe).toBeVisible({ timeout: 15_000 });
+    await maybeCaptureScreenshot(page, 'cutlist-overall-dims.png');
+
+    // ------------------------------------------------------------------
+    // Part B — Cut DSL Variables & Arithmetic
+    // ------------------------------------------------------------------
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('e');
+    await expect(page.getByTestId('cut-dsl-editor')).toBeVisible();
+
+    // 1. Press `?` -> verify Syntax Help modal documents Variables & Arithmetic, close with Escape
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('?');
+    const dslHelp = page.getByTestId('dsl-help-modal');
+    await expect(dslHelp).toBeVisible();
+    await expect(dslHelp).toContainText('Variables & Arithmetic');
+    await expect(dslHelp).toContainText('<name> = <expr>');
+    await page.keyboard.press('Escape');
+    await expect(dslHelp).toHaveCount(0);
+
+    // 2. Replace editor script with parametric variables & arithmetic script
+    const parametricScript = [
+      'table_w = 48"',
+      'leg_w = 3 1/2"',
+      'apron_len = table_w - 2 * leg_w',
+      'cut_ang = 30 / 2',
+      'stock 2x4 (table_w + 4\')',
+      'crosscut apron_len miter cut_ang as apron',
+    ].join('\n');
+    await replaceCodeMirrorContent(page, parametricScript);
+
+    // 3. Verify 0 diagnostics and `apron` part produced with exact evaluated length 41" and 15° miter
+    await expect(page.getByTestId('cut-diagnostics-banner')).toHaveCount(0);
+    const apronChip = page.getByTestId('part-chip-apron');
+    await expect(apronChip).toBeVisible();
+    await expect(apronChip).toContainText('apron');
+    await expect(apronChip).toContainText('41"');
+    await expect(apronChip).toContainText('15°');
+
+    // 4. Verify undefined variable produces inline diagnostic mentioning `Undefined variable`
+    await replaceCodeMirrorContent(
+      page,
+      `${parametricScript}\ncrosscut unknown_len as bad_part`,
+    );
+    const diagBanner = page.getByTestId('cut-diagnostics-banner');
+    await expect(diagBanner).toBeVisible();
+    await expect(diagBanner).toContainText('Undefined variable');
+    await expect(diagBanner).toContainText('unknown_len');
+
+    await tracker.assertClean(page);
+  });
 });

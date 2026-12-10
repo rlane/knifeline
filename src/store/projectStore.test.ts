@@ -816,6 +816,42 @@ describe('projectStore', () => {
     expect(useProjectStore.getState().assemblyExploded).toBe(false);
   });
 
+  it('tracks ephemeral showAssemblyDimensions toggle (default true) without dirtying or persisting to ProjectFile, and resets on load/newProject', () => {
+    const initial = useProjectStore.getState();
+    expect(initial.showAssemblyDimensions).toBe(true);
+    expect(initial.isDirty).toBe(false);
+
+    initial.toggleAssemblyDimensions();
+    expect(useProjectStore.getState().showAssemblyDimensions).toBe(false);
+    expect(useProjectStore.getState().isDirty).toBe(false);
+
+    useProjectStore.getState().toggleAssemblyDimensions();
+    expect(useProjectStore.getState().showAssemblyDimensions).toBe(true);
+    expect(useProjectStore.getState().isDirty).toBe(false);
+
+    // Explicit setter works both ways without dirtying
+    useProjectStore.getState().setShowAssemblyDimensions(false);
+    expect(useProjectStore.getState().showAssemblyDimensions).toBe(false);
+    expect(useProjectStore.getState().isDirty).toBe(false);
+
+    // Not persisted to .knifeline.json ProjectFile
+    const savedFile = useProjectStore.getState().getProjectFile();
+    expect('showAssemblyDimensions' in savedFile).toBe(false);
+    expect('showAssemblyDimensions' in savedFile.assembly).toBe(false);
+
+    // Resets to true on loadProjectFile
+    useProjectStore
+      .getState()
+      .loadProjectFile(savedFile, 'sawhorse.knifeline.json', null);
+    expect(useProjectStore.getState().showAssemblyDimensions).toBe(true);
+
+    // Resets to true on newProject
+    useProjectStore.getState().setShowAssemblyDimensions(false);
+    expect(useProjectStore.getState().showAssemblyDimensions).toBe(false);
+    useProjectStore.getState().newProject();
+    expect(useProjectStore.getState().showAssemblyDimensions).toBe(true);
+  });
+
   it('activates, toggles, cancels, and deselects look-normal on face pick while preserving selection', () => {
     const store = useProjectStore.getState();
     const beam = store.instances.find((i) => i.partId === 'crossmember')!;

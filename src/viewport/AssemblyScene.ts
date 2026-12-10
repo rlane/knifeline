@@ -53,6 +53,7 @@ export interface AssemblySceneState {
   selectedInstanceId: string | null;
   activeTool: AssemblyTool | null;
   exploded: boolean;
+  showOverallDimensions?: boolean;
   facePickA: FacePick | null;
   facePickB: FacePick | null;
   edgePickA: EdgePick | null;
@@ -60,6 +61,25 @@ export interface AssemblySceneState {
   angleSnap: AngleSnapSettings;
   resolvePart: (partId: string) => ConvexPart | undefined;
   isPartOrphaned: (partId: string) => boolean;
+}
+
+export type OverallDimensionAxis = 'length' | 'width' | 'height';
+
+export interface OverallDimensionLabel {
+  axis: OverallDimensionAxis;
+  value: number;
+  screenX: number;
+  screenY: number;
+  visible: boolean;
+}
+
+export interface OverallDimensionsOverlay {
+  size: {
+    length: number;
+    width: number;
+    height: number;
+  };
+  labels: OverallDimensionLabel[];
 }
 
 export interface VerticalDragReadout {
@@ -94,6 +114,7 @@ export interface AssemblySceneCallbacks {
   onVerticalDragChange?: (readout: VerticalDragReadout) => void;
   onScreenDragChange?: (readout: ScreenDragReadout) => void;
   onFaceBadgesChange?: (badges: FaceBadgePositions) => void;
+  onOverallDimensionsChange?: (info: OverallDimensionsOverlay | null) => void;
 }
 
 export interface AssemblyTestHelper {
@@ -132,6 +153,8 @@ export interface AssemblyTestHelper {
   getOrbitPivotInfo: () => OrbitPivotInfo;
   isExploded: () => boolean;
   getDisplayedPosition: (instanceId: string) => Vec3 | null;
+  isOverallDimensionsVisible: () => boolean;
+  getOverallDimensionsHelperCount: () => number;
 }
 
 declare global {
@@ -382,6 +405,7 @@ export class AssemblyScene {
   private overlaysGroup: THREE.Group;
   private interferenceGroup: THREE.Group;
   private measurementGroup: THREE.Group;
+  private overallDimensionsGroup: THREE.Group;
   private helpersGroup: THREE.Group;
   private dropLine: THREE.Line;
   private dropMarker: THREE.Mesh;
@@ -421,6 +445,15 @@ export class AssemblyScene {
   private testHelper: AssemblyTestHelper;
 
   private lastBadgeKey = '';
+  private showOverallDimensions = true;
+  private overallSize: { length: number; width: number; height: number } | null =
+    null;
+  private overallLabelAnchors: Array<{
+    axis: OverallDimensionAxis;
+    value: number;
+    worldMidpoint: THREE.Vector3;
+  }> = [];
+  private lastOverallDimsKey = '';
 
   constructor(container: HTMLElement, callbacks: AssemblySceneCallbacks) {
     this.container = container;
@@ -545,6 +578,11 @@ export class AssemblyScene {
     this.measurementGroup.name = 'MeasurementHelpers';
     this.scene.add(this.measurementGroup);
 
+    this.overallDimensionsGroup = new THREE.Group();
+    this.overallDimensionsGroup.name = 'OverallDimensions';
+    this.overallDimensionsGroup.renderOrder = 4;
+    this.scene.add(this.overallDimensionsGroup);
+
     this.helpersGroup = new THREE.Group();
     this.helpersGroup.name = 'DragHelpers';
     this.scene.add(this.helpersGroup);
@@ -661,6 +699,14 @@ export class AssemblyScene {
       getOrbitPivotInfo: () => readOrbitPivotInfo(this.orbitPivot),
       isExploded: () => Boolean(this.state?.exploded),
       getDisplayedPosition: this.getDisplayedPosition.bind(this),
+      isOverallDimensionsVisible: () =>
+        this.showOverallDimensions &&
+        this.overallDimensionsGroup.visible &&
+        this.overallDimensionsGroup.children.length > 0,
+      getOverallDimensionsHelperCount: () =>
+        this.overallDimensionsGroup.visible
+          ? this.overallDimensionsGroup.children.length
+          : 0,
     };
     window.__knifelineAssemblyTest = this.testHelper;
 
@@ -677,6 +723,9 @@ export class AssemblyScene {
     this.isSyncingFromStore = true;
     const prevExploded = this.state?.exploded ?? false;
     this.state = nextState;
+    if (nextState.showOverallDimensions !== undefined) {
+      this.showOverallDimensions = nextState.showOverallDimensions;
+    }
 
     if (this.dragState && nextState.activeTool !== 'move') {
       this.endActiveDrag(false);
@@ -765,10 +814,11 @@ export class AssemblyScene {
       this.hoverFace = null;
     }
 
-    // Sync Face A / Face B / hover overlays, always-on interference overlay, and 3D measurement line
+    // Sync Face A / Face B / hover overlays, always-on interference overlay, 3D measurement line, and overall dimensions
     this.rebuildFaceOverlays();
     this.rebuildInterferenceOverlays();
     this.rebuildMeasurementVisuals();
+    this.rebuildOverallDimensions();
 
     if (!this.hasInitialFramed && this.entries.size > 0) {
       this.hasInitialFramed = true;
@@ -777,6 +827,20 @@ export class AssemblyScene {
 
     this.isSyncingFromStore = false;
     this.emitFaceBadges(true);
+    this.emitOverallDimensions(true);
+  }
+
+  public setShowOverallDimensions(show: boolean): void {
+    if (this.disposed) return;
+    if (this.showOverallDimensions === show) {
+      this.overallDimensionsGroup.visible =
+        this.showOverallDimensions && this.overallLabelAnchors.length > 0;
+      this.emitOverallDimensions(true);
+      return;
+    }
+    this.showOverallDimensions = show;
+    this.rebuildOverallDimensions();
+    this.emitOverallDimensions(true);
   }
 
   public getProjectionMode(): ProjectionMode {
@@ -850,6 +914,7 @@ export class AssemblyScene {
     this.activeCamera.updateMatrixWorld(true);
     this.updateOrbitPivot();
     this.emitFaceBadges(true);
+    this.emitOverallDimensions(true);
   }
 
   public resetView(options?: { animate?: boolean }): void {
@@ -891,6 +956,7 @@ export class AssemblyScene {
       this.applyCameraPose(endPose);
       this.renderer.render(this.scene, this.activeCamera);
       this.emitFaceBadges(true);
+      this.emitOverallDimensions(true);
     } else {
       this.startCameraTransition(endPose);
     }
@@ -950,6 +1016,7 @@ export class AssemblyScene {
       this.applyCameraPose(endPose);
       this.renderer.render(this.scene, this.activeCamera);
       this.emitFaceBadges(true);
+      this.emitOverallDimensions(true);
     } else {
       this.startCameraTransition(endPose);
     }
@@ -1149,6 +1216,7 @@ export class AssemblyScene {
       }
     });
     this.emitFaceBadges(true);
+    this.emitOverallDimensions(true);
   }
 
   public dispose(): void {
@@ -1204,6 +1272,7 @@ export class AssemblyScene {
     this.clearOverlayGroup();
     this.clearInterferenceGroup();
     this.clearMeasurementGroup();
+    this.clearOverallDimensionsGroup();
 
     this.dropLine.geometry.dispose();
     (this.dropLine.material as THREE.Material).dispose();
@@ -1402,6 +1471,14 @@ export class AssemblyScene {
     }
   }
 
+  private clearOverallDimensionsGroup(): void {
+    while (this.overallDimensionsGroup.children.length > 0) {
+      const child = this.overallDimensionsGroup.children[0];
+      this.overallDimensionsGroup.remove(child);
+      this.disposeObject3D(child);
+    }
+  }
+
   private clearInterferenceGroup(): void {
     while (this.interferenceGroup.children.length > 0) {
       const child = this.interferenceGroup.children[0];
@@ -1465,8 +1542,10 @@ export class AssemblyScene {
     }
     this.rebuildFaceOverlays();
     this.rebuildMeasurementVisuals();
+    this.rebuildOverallDimensions();
     this.isSyncingFromStore = false;
     this.emitFaceBadges(true);
+    this.emitOverallDimensions(true);
   }
 
   private rebuildInterferenceOverlays(): void {
@@ -1889,6 +1968,213 @@ export class AssemblyScene {
     dotB.raycast = NOOP_RAYCAST;
     dotB.renderOrder = 25;
     this.measurementGroup.add(dotB);
+  }
+
+  private rebuildOverallDimensions(): void {
+    this.clearOverallDimensionsGroup();
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    const tmp = new THREE.Vector3();
+
+    for (const entry of this.entries.values()) {
+      entry.mesh.updateMatrixWorld(true);
+      const mat = entry.mesh.matrixWorld;
+      for (const face of entry.partRef.faces) {
+        for (const v of face.vertices) {
+          tmp.set(v.x, v.y, v.z).applyMatrix4(mat);
+          if (tmp.x < minX) minX = tmp.x;
+          if (tmp.x > maxX) maxX = tmp.x;
+          if (tmp.y < minY) minY = tmp.y;
+          if (tmp.y > maxY) maxY = tmp.y;
+          if (tmp.z < minZ) minZ = tmp.z;
+          if (tmp.z > maxZ) maxZ = tmp.z;
+        }
+      }
+    }
+
+    if (
+      !Number.isFinite(minX) ||
+      !Number.isFinite(maxX) ||
+      !Number.isFinite(minY) ||
+      !Number.isFinite(maxY) ||
+      !Number.isFinite(minZ) ||
+      !Number.isFinite(maxZ)
+    ) {
+      this.overallSize = null;
+      this.overallLabelAnchors = [];
+      this.overallDimensionsGroup.visible = false;
+      return;
+    }
+
+    const length = cleanZero(Math.max(0, maxX - minX));
+    const width = cleanZero(Math.max(0, maxZ - minZ));
+    const height = cleanZero(Math.max(0, maxY - minY));
+    this.overallSize = { length, width, height };
+
+    if (!this.showOverallDimensions) {
+      this.overallLabelAnchors = [];
+      this.overallDimensionsGroup.visible = false;
+      return;
+    }
+
+    const maxDim = Math.max(length, width, height, 1);
+    const offset = Math.max(2.0, maxDim * 0.06);
+    const overshoot = clamp(offset * 0.28, 0.35, 1.0);
+    const arrowLenBase = clamp(offset * 0.42, 0.5, 1.35);
+
+    const dimLinePts: THREE.Vector3[] = [];
+    const extLinePts: THREE.Vector3[] = [];
+    const arrowSpecs: Array<{
+      tip: THREE.Vector3;
+      dir: THREE.Vector3;
+      len: number;
+    }> = [];
+    const anchors: Array<{
+      axis: OverallDimensionAxis;
+      value: number;
+      worldMidpoint: THREE.Vector3;
+    }> = [];
+
+    const addArrowPair = (
+      start: THREE.Vector3,
+      end: THREE.Vector3,
+      span: number,
+    ) => {
+      const dir = end.clone().sub(start).normalize();
+      const arrowLen = Math.min(arrowLenBase, span * 0.24);
+      if (arrowLen > 0.08) {
+        arrowSpecs.push({
+          tip: start.clone(),
+          dir: dir.clone().negate(),
+          len: arrowLen,
+        });
+        arrowSpecs.push({
+          tip: end.clone(),
+          dir,
+          len: arrowLen,
+        });
+      }
+    };
+
+    // Length (X): horizontal line at y = minY, z = maxZ + offset spanning minX..maxX
+    if (length > 1e-4) {
+      const zDim = maxZ + offset;
+      const zExtEnd = zDim + overshoot;
+      const pStart = new THREE.Vector3(minX, minY, zDim);
+      const pEnd = new THREE.Vector3(maxX, minY, zDim);
+      dimLinePts.push(pStart, pEnd);
+      extLinePts.push(
+        new THREE.Vector3(minX, minY, maxZ),
+        new THREE.Vector3(minX, minY, zExtEnd),
+        new THREE.Vector3(maxX, minY, maxZ),
+        new THREE.Vector3(maxX, minY, zExtEnd),
+      );
+      addArrowPair(pStart, pEnd, length);
+      anchors.push({
+        axis: 'length',
+        value: length,
+        worldMidpoint: new THREE.Vector3((minX + maxX) * 0.5, minY, zDim),
+      });
+    }
+
+    // Width (Z): horizontal line at y = minY, x = maxX + offset spanning minZ..maxZ
+    if (width > 1e-4) {
+      const xDim = maxX + offset;
+      const xExtEnd = xDim + overshoot;
+      const pStart = new THREE.Vector3(xDim, minY, minZ);
+      const pEnd = new THREE.Vector3(xDim, minY, maxZ);
+      dimLinePts.push(pStart, pEnd);
+      extLinePts.push(
+        new THREE.Vector3(maxX, minY, minZ),
+        new THREE.Vector3(xExtEnd, minY, minZ),
+        new THREE.Vector3(maxX, minY, maxZ),
+        new THREE.Vector3(xExtEnd, minY, maxZ),
+      );
+      addArrowPair(pStart, pEnd, width);
+      anchors.push({
+        axis: 'width',
+        value: width,
+        worldMidpoint: new THREE.Vector3(xDim, minY, (minZ + maxZ) * 0.5),
+      });
+    }
+
+    // Height (Y): vertical line at x = maxX + offset, z = maxZ + offset spanning minY..maxY
+    if (height > 1e-4) {
+      const xDim = maxX + offset;
+      const zDim = maxZ + offset;
+      const diagOver = overshoot * 0.5;
+      const pStart = new THREE.Vector3(xDim, minY, zDim);
+      const pEnd = new THREE.Vector3(xDim, maxY, zDim);
+      dimLinePts.push(pStart, pEnd);
+      extLinePts.push(
+        new THREE.Vector3(maxX, minY, maxZ),
+        new THREE.Vector3(xDim + diagOver, minY, zDim + diagOver),
+        new THREE.Vector3(maxX, maxY, maxZ),
+        new THREE.Vector3(xDim + diagOver, maxY, zDim + diagOver),
+      );
+      addArrowPair(pStart, pEnd, height);
+      anchors.push({
+        axis: 'height',
+        value: height,
+        worldMidpoint: new THREE.Vector3(xDim, (minY + maxY) * 0.5, zDim),
+      });
+    }
+
+    if (extLinePts.length > 0) {
+      const extGeom = new THREE.BufferGeometry().setFromPoints(extLinePts);
+      const extMat = new THREE.LineBasicMaterial({
+        color: 0x64748b,
+        transparent: true,
+        opacity: 0.55,
+        depthWrite: false,
+      });
+      const extLines = new THREE.LineSegments(extGeom, extMat);
+      extLines.raycast = NOOP_RAYCAST;
+      extLines.renderOrder = 4;
+      this.overallDimensionsGroup.add(extLines);
+    }
+
+    if (dimLinePts.length > 0) {
+      const dimGeom = new THREE.BufferGeometry().setFromPoints(dimLinePts);
+      const dimMat = new THREE.LineBasicMaterial({
+        color: 0xcbd5e1,
+        transparent: true,
+        opacity: 0.9,
+        depthWrite: false,
+      });
+      const dimLines = new THREE.LineSegments(dimGeom, dimMat);
+      dimLines.raycast = NOOP_RAYCAST;
+      dimLines.renderOrder = 4;
+      this.overallDimensionsGroup.add(dimLines);
+    }
+
+    const upVec = new THREE.Vector3(0, 1, 0);
+    for (const spec of arrowSpecs) {
+      const radius = spec.len * 0.3;
+      const coneGeom = new THREE.ConeGeometry(radius, spec.len, 10);
+      const coneMat = new THREE.MeshBasicMaterial({
+        color: 0xcbd5e1,
+        transparent: true,
+        opacity: 0.92,
+        depthWrite: false,
+      });
+      const cone = new THREE.Mesh(coneGeom, coneMat);
+      cone.quaternion.setFromUnitVectors(upVec, spec.dir);
+      cone.position
+        .copy(spec.tip)
+        .addScaledVector(spec.dir, -spec.len * 0.5);
+      cone.raycast = NOOP_RAYCAST;
+      cone.renderOrder = 4;
+      this.overallDimensionsGroup.add(cone);
+    }
+
+    this.overallLabelAnchors = anchors;
+    this.overallDimensionsGroup.visible = anchors.length > 0;
   }
 
   // ---------------------------------------------------------------------------
@@ -3262,6 +3548,81 @@ export class AssemblyScene {
     }
   }
 
+  private emitOverallDimensions(force = false): void {
+    if (!this.callbacks.onOverallDimensionsChange) return;
+
+    if (
+      !this.showOverallDimensions ||
+      !this.overallSize ||
+      this.overallLabelAnchors.length === 0
+    ) {
+      if (force || this.lastOverallDimsKey !== 'null') {
+        this.lastOverallDimsKey = 'null';
+        this.callbacks.onOverallDimensionsChange(null);
+      }
+      return;
+    }
+
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const hasRect = rect.width > 0 && rect.height > 0;
+    this.activeCamera.updateMatrixWorld(true);
+    this.activeCamera.updateProjectionMatrix();
+
+    const labels: OverallDimensionLabel[] = this.overallLabelAnchors.map(
+      (anchor) => {
+        if (!hasRect) {
+          return {
+            axis: anchor.axis,
+            value: anchor.value,
+            screenX: 0,
+            screenY: 0,
+            visible: false,
+          };
+        }
+        const projected = anchor.worldMidpoint
+          .clone()
+          .project(this.activeCamera);
+        const inFront =
+          Number.isFinite(projected.x) &&
+          Number.isFinite(projected.y) &&
+          Number.isFinite(projected.z) &&
+          projected.z >= -1 &&
+          projected.z <= 1;
+        const screenX = (projected.x * 0.5 + 0.5) * rect.width;
+        const screenY = (-projected.y * 0.5 + 0.5) * rect.height;
+        const visible =
+          inFront &&
+          screenX >= 0 &&
+          screenX <= rect.width &&
+          screenY >= 0 &&
+          screenY <= rect.height;
+        return {
+          axis: anchor.axis,
+          value: anchor.value,
+          screenX,
+          screenY,
+          visible,
+        };
+      },
+    );
+
+    const sz = this.overallSize;
+    const key = `${sz.length.toFixed(4)},${sz.width.toFixed(4)},${sz.height.toFixed(4)}|${labels
+      .map(
+        (l) =>
+          `${l.axis}:${l.value.toFixed(4)}:${Math.round(l.screenX)},${Math.round(l.screenY)},${l.visible ? 1 : 0}`,
+      )
+      .join(';')}`;
+
+    if (force || key !== this.lastOverallDimsKey) {
+      this.lastOverallDimsKey = key;
+      this.callbacks.onOverallDimensionsChange({
+        size: { ...sz },
+        labels,
+      });
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Render Loop
   // ---------------------------------------------------------------------------
@@ -3293,6 +3654,7 @@ export class AssemblyScene {
       }
       this.renderer.render(this.scene, this.activeCamera);
       this.emitFaceBadges(false);
+      this.emitOverallDimensions(false);
     };
     this.rafId = requestAnimationFrame(renderFrame);
   }

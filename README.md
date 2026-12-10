@@ -13,7 +13,7 @@
   - One-click **`Export (X)`** shape-to-Cut-DSL picker: hover and click inside any closed convex shape to automatically select the smallest fitting `2x2`–`2x12` stock, preview synthesized Cut DSL (`stock`, `rip`, `trim`, `crosscut`) with part-name validation in the Export modal, append directly into Cut Editor, or inspect clear **Unsupported Shape** error explanations for concave/slotted, holed, curved, or oversized geometry.
 
 - **Textual Cut DSL & Live 3D Preview (`E`)**
-  - Six composable commands: `stock`, `select`, `trim`, `crosscut`, `rip`, and `roll` (90° increments for 4-sided pyramid caps, on-edge miters, and resawing thickness).
+  - Six composable commands: `stock`, `select`, `trim`, `crosscut`, `rip`, and `roll` (90° increments for 4-sided pyramid caps, on-edge miters, and resawing thickness), plus top-to-bottom **variables (`<name> = <expr>`) and arithmetic expressions** (`+`, `-`, `*`, `/`, `(...)`, unary `+/-`) usable in `stock`, `trim`, `crosscut`, `rip`, and `roll`.
   - Built-in US S4S nominal lumber presets (`1x2`–`6x6`) plus custom `T x W` stock, imperial fractional measurements (`8'`, `3 1/2"`, `1/8"`), and configurable saw kerf.
   - Remainder-stays-active cut chaining with optional `as <name>[, <remainder>]` result naming, `_` / `_prefix` discard bindings, compound miters/bevels, and negative-offset `trim` cuts for corner chamfers and dog-ears.
   - Exact convex half-space splitting with cursor-synced 3D cut planes and instant live updates across all assembly instances.
@@ -21,12 +21,12 @@
 - **3D Assembly Workspace (`A`)**
   - Command-first manipulation with **`Move (G)`** (`XZ` drag, `Shift`-drag vertical `Y`, `Ctrl`-drag camera screen plane) and **`Rotate (R)`**, plus grid and angle snap.
   - Two-click **`Parallel (P)`**, **`Mate (M)`** (face-to-face and zero-rotation edge-to-edge), and **`Flush (F)`** alignment, plus zero-rotation **`Auto-Mate`** snapping in Move mode.
-  - Exact 3D **`Measure (D)`** face-to-face distance and angle readout, display-only **`Explode (X)`** view for picking hidden faces/edges, **`Persp | Ortho`** toggle with smooth `300ms` **`Home (0)`** / **`Top (1)`** / **`Front (2)`** / **`Right (3)`** / **`Normal (N)`** (look straight at any face) camera transitions, quick **`?`** keyboard-shortcuts help overlay (in both Cut Editor and Assembly), and an always-on **red crosshatched interference overlay** highlighting physical overlaps.
+  - Live 3D **Overall Dimensions overlay (`Dims (B)`)** with projected `L` / `W` / `H` bounding-box pills and a compact top-right `L × W × H` HUD readout, exact 3D **`Measure (D)`** face-to-face distance and angle readout, display-only **`Explode (X)`** view for picking hidden faces/edges, **`Persp | Ortho`** toggle with smooth `300ms` **`Home (0)`** / **`Top (1)`** / **`Front (2)`** / **`Right (3)`** / **`Normal (N)`** (look straight at any face) camera transitions, quick **`?`** keyboard-shortcuts help overlay (in both Cut Editor and Assembly), and an always-on **red crosshatched interference overlay** highlighting physical overlaps.
 
 - **Stock-Grouped 1D Cut List & Shop PDF Export (`L`)**
-  - Groups pieces from the same `stock` sequence into indivisible Stock Units that preserve shared angled cuts, packing onto standard 8' boards (stepping up to 10'–16' only when needed) with kerf-aware accounting.
+  - Groups pieces from the same `stock` sequence into indivisible Stock Units that preserve shared angled cuts, packing onto standard 8' boards (stepping up to 10'–16' only when needed) with kerf-aware accounting, alongside an assembled **Overall (`L × W × H`)** summary badge.
   - True top-down cut-shape board diagrams (with inner bevel creases and waste tracking) and interactive BOM / Parts Schedule.
-  - Multi-page printable **PDF shop plans** featuring 4-view assembly drawings, BOM, Parts Schedule, vector board layouts, and per-cut shop checklists with checkboxes (including explicit `Roll 90°` steps).
+  - Multi-page printable **PDF shop plans** featuring 4-view assembly drawings with axis-labeled `L:` / `W:` / `H:` orthographic dimension annotations, BOM, Parts Schedule, vector board layouts, and per-cut shop checklists with checkboxes (including explicit `Roll 90°` steps).
 
 - **Local-First `.knifeline.json` Persistence, Hybrid Autosave & Automatic Reopen**
   - Human-readable `.knifeline.json` project files saved directly to disk via Chrome's File System Access API (`Ctrl+S` in-place save), with automatic upload/download fallback in other browsers or plain HTTP origins.
@@ -69,6 +69,17 @@ roll
 trim left -1 3/4" miter 45
 roll
 trim left -1 3/4" miter 45
+```
+
+### Parametric Table Apron (with Variables & Arithmetic)
+
+```text
+table_w = 48"
+leg_w = 3 1/2"
+apron_len = table_w - 2 * leg_w
+cut_ang = 30 / 2
+stock 2x4 (table_w + 4')
+crosscut apron_len miter cut_ang as apron
 ```
 
 ## UI Mockups & Architecture

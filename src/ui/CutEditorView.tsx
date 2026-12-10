@@ -49,12 +49,6 @@ const cutDslLanguage = StreamLanguage.define({
       return 'comment';
     }
 
-    // Output arrow operator
-    if (stream.match('->')) return 'operator';
-
-    // Active-piece handoff sigil (`@`) or named active-piece binding (`@name`, `@_temp`)
-    if (stream.match(/^@(?:[A-Za-z][A-Za-z0-9_]*|_[A-Za-z0-9_]+)?/)) return 'atom';
-
     // Separator punctuation
     if (stream.eat(',')) return 'punctuation';
 
@@ -97,8 +91,6 @@ const cutDslHighlightStyle = HighlightStyle.define([
   { tag: tags.propertyName, color: '#D9B07E' },
   { tag: tags.typeName, color: '#7DD3FC', fontWeight: '500' },
   { tag: tags.number, color: '#F2C97D' },
-  { tag: tags.operator, color: '#E08E45', fontWeight: '600' },
-  { tag: tags.atom, color: '#38BDF8', fontWeight: '700' },
   { tag: tags.meta, color: '#7B8494' },
   { tag: tags.variableName, color: '#E6E8EC' },
   { tag: tags.punctuation, color: '#9AA2B1' },
@@ -651,8 +643,10 @@ export function CutEditorView() {
           {keptParts.length === 0 ? (
             <p className="mt-2 text-xs text-[#7B8494]">
               No named parts yet. Use{' '}
-              <code className="font-mono text-[#D9B07E]">-&gt; name, @</code> to
-              emit parts.
+              <code className="font-mono text-[#D9B07E]">as name</code> on a{' '}
+              <code className="font-mono text-[#E08E45]">crosscut</code> or{' '}
+              <code className="font-mono text-[#E08E45]">rip</code> to emit
+              parts.
             </p>
           ) : (
             <div className="mt-2.5 flex flex-wrap gap-1.5">

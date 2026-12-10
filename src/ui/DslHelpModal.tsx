@@ -144,9 +144,10 @@ export function DslHelpModal({ open, onClose }: DslHelpModalProps) {
                   <span>&lt;name&gt;</span>
                 </code>
                 <p className="mt-1 text-[#B0B7C5]">
-                  Sets an existing live named piece as the active piece for subsequent cuts.
-                  Cannot select <code className="font-mono text-[#38BDF8]">@</code>,{' '}
-                  <code className="font-mono text-[#9AA2B1]">_</code>, or already-consumed pieces.
+                  Sets an existing live named piece (including{' '}
+                  <code className="font-mono text-[#9AA2B1]">_prefix</code> intermediates) as the
+                  active piece for subsequent cuts. Cannot select{' '}
+                  <code className="font-mono text-[#9AA2B1]">_</code> or already-consumed pieces.
                 </p>
               </div>
 
@@ -220,32 +221,35 @@ export function DslHelpModal({ open, onClose }: DslHelpModalProps) {
                   <span className="text-[#9AA2B1]">
                     [<span className="text-[#D9B07E]">from left|right</span>] [
                     <span className="text-[#D9B07E]">miter</span> &lt;deg&gt;] [
-                    <span className="text-[#D9B07E]">bevel</span> &lt;deg&gt;]
-                  </span>{' '}
-                  <span className="font-semibold text-[#E08E45]">-&gt;</span>{' '}
-                  <span>&lt;outA&gt;, &lt;outB&gt;</span>
+                    <span className="text-[#D9B07E]">bevel</span> &lt;deg&gt;] [
+                    <span className="text-[#D9B07E]">as</span> &lt;name&gt;[, &lt;remainder&gt;]]
+                  </span>
                 </code>
                 <p className="mt-1 text-[#B0B7C5]">
                   Splits across the grain from{' '}
-                  <code className="font-mono text-[#D9B07E]">left</code> (default:{' '}
-                  <code className="font-mono text-[#E6E8EC]">outA</code> = left,{' '}
-                  <code className="font-mono text-[#E6E8EC]">outB</code> = right) or{' '}
-                  <code className="font-mono text-[#D9B07E]">right</code> (
-                  <code className="font-mono text-[#E6E8EC]">outA</code> = right,{' '}
-                  <code className="font-mono text-[#E6E8EC]">outB</code> = left).{' '}
-                  <code className="font-mono text-[#E6E8EC]">outA</code> has exact{' '}
+                  <code className="font-mono text-[#D9B07E]">left</code> (default: cut piece =
+                  left, remainder = right) or{' '}
+                  <code className="font-mono text-[#D9B07E]">right</code> (cut piece = right,
+                  remainder = left). The cut piece has exact{' '}
                   <strong className="font-medium text-[#E6E8EC]">long-point</strong> length{' '}
                   <code className="font-mono text-[#F2C97D]">&lt;dist&gt;</code>;{' '}
                   <strong className="font-medium text-[#E6E8EC]">stop-block kerf</strong> deducts
-                  full saw kerf strictly from{' '}
-                  <code className="font-mono text-[#E6E8EC]">outB</code>.{' '}
-                  <code className="font-mono text-[#D9B07E]">miter</code> tilts across width;{' '}
-                  <code className="font-mono text-[#D9B07E]">bevel</code> tilts through thickness.
-                  Each output accepts <code className="font-mono text-[#E6E8EC]">&lt;name&gt;</code>
-                  , <code className="font-mono text-[#38BDF8]">@</code> (anonymous active),{' '}
-                  <code className="font-mono text-[#38BDF8]">@&lt;name&gt;</code> (named active), or{' '}
-                  <code className="font-mono text-[#9AA2B1]">_</code> /{' '}
-                  <code className="font-mono text-[#9AA2B1]">_&lt;name&gt;</code> (discard).
+                  full saw kerf strictly from the remainder. The{' '}
+                  <strong className="font-medium text-[#E6E8EC]">
+                    remainder always stays active
+                  </strong>
+                  : omit <code className="font-mono text-[#D9B07E]">as</code> to discard the cut
+                  piece as scrap, use{' '}
+                  <code className="font-mono text-[#E6E8EC]">
+                    <span className="text-[#D9B07E]">as</span> &lt;name&gt;
+                  </code>{' '}
+                  to name the cut piece, or{' '}
+                  <code className="font-mono text-[#E6E8EC]">
+                    <span className="text-[#D9B07E]">as</span> &lt;name&gt;, &lt;remainder&gt;
+                  </code>{' '}
+                  to name both. <code className="font-mono text-[#D9B07E]">miter</code> tilts
+                  across width; <code className="font-mono text-[#D9B07E]">bevel</code> tilts
+                  through thickness.
                 </p>
               </div>
 
@@ -255,114 +259,103 @@ export function DslHelpModal({ open, onClose }: DslHelpModalProps) {
                   <span className="text-[#F2C97D]">&lt;width&gt;</span>{' '}
                   <span className="text-[#9AA2B1]">
                     [<span className="text-[#D9B07E]">from front|back</span>] [
-                    <span className="text-[#D9B07E]">bevel</span> &lt;deg&gt;]
-                  </span>{' '}
-                  <span className="font-semibold text-[#E08E45]">-&gt;</span>{' '}
-                  <span>&lt;outA&gt;, &lt;outB&gt;</span>
+                    <span className="text-[#D9B07E]">bevel</span> &lt;deg&gt;] [
+                    <span className="text-[#D9B07E]">as</span> &lt;name&gt;[, &lt;remainder&gt;]]
+                  </span>
                 </code>
                 <p className="mt-1 text-[#B0B7C5]">
                   Splits lengthwise along the grain from{' '}
-                  <code className="font-mono text-[#D9B07E]">front</code> (default:{' '}
-                  <code className="font-mono text-[#E6E8EC]">outA</code> = front,{' '}
-                  <code className="font-mono text-[#E6E8EC]">outB</code> = back) or{' '}
-                  <code className="font-mono text-[#D9B07E]">back</code> (
-                  <code className="font-mono text-[#E6E8EC]">outA</code> = back,{' '}
-                  <code className="font-mono text-[#E6E8EC]">outB</code> = front).{' '}
-                  <code className="font-mono text-[#E6E8EC]">outA</code> gets exact long-point
-                  width <code className="font-mono text-[#F2C97D]">&lt;width&gt;</code>; full kerf
-                  is deducted from <code className="font-mono text-[#E6E8EC]">outB</code>. Supports
-                  the same <code className="font-mono text-[#E6E8EC]">&lt;name&gt;</code>,{' '}
-                  <code className="font-mono text-[#38BDF8]">@</code>,{' '}
-                  <code className="font-mono text-[#38BDF8]">@&lt;name&gt;</code>, and{' '}
-                  <code className="font-mono text-[#9AA2B1]">_</code> output targets as{' '}
-                  <code className="font-mono text-[#E08E45]">crosscut</code>.
+                  <code className="font-mono text-[#D9B07E]">front</code> (default: cut piece =
+                  front, remainder = back) or{' '}
+                  <code className="font-mono text-[#D9B07E]">back</code> (cut piece = back,
+                  remainder = front). The cut piece gets exact long-point width{' '}
+                  <code className="font-mono text-[#F2C97D]">&lt;width&gt;</code>; full kerf is
+                  deducted from the remainder. The{' '}
+                  <strong className="font-medium text-[#E6E8EC]">
+                    remainder always stays active
+                  </strong>
+                  , supporting the same optional{' '}
+                  <code className="font-mono text-[#E6E8EC]">
+                    <span className="text-[#D9B07E]">as</span> &lt;name&gt;[, &lt;remainder&gt;]
+                  </code>{' '}
+                  clause as <code className="font-mono text-[#E08E45]">crosscut</code>.
                 </p>
               </div>
             </div>
           </section>
 
-          {/* 2. Active Piece (@ / @name), Discard (_), & Comments (#) */}
+          {/* 2. Result Naming, Active Piece, Discard (_), & Comments (#) */}
           <section>
             <h3 className="mb-2 flex items-center gap-2 text-[11px] font-semibold tracking-wider text-[#E08E45] uppercase">
-              <span>Active Piece (@ / @name), Discard (_) &amp; Comments</span>
+              <span>Result Naming, Active Piece &amp; Discard (_)</span>
               <span className="h-px flex-1 bg-[#2E3440]" />
             </h3>
             <div className="space-y-2 rounded-lg border border-[#2E3440] bg-[#20242B]/75 px-3.5 py-3 text-[#B0B7C5]">
               <p>
                 <strong className="font-semibold text-[#E6E8EC]">
-                  Explicit handoff (<code className="font-mono text-[#38BDF8]">@</code> &amp;{' '}
-                  <code className="font-mono text-[#38BDF8]">@name</code>):
+                  Remainder always stays active:
                 </strong>{' '}
-                <code className="rounded bg-[#181B20] px-1.5 py-0.5 font-mono text-[#E6E8EC]">
-                  -&gt; leg, <span className="font-bold text-[#38BDF8]">@</span>
-                </code>{' '}
-                names <code className="font-mono text-[#E6E8EC]">outA</code> as{' '}
-                <code className="font-mono text-[#E6E8EC]">leg</code> and makes{' '}
-                <code className="font-mono text-[#E6E8EC]">outB</code> the anonymous active piece;{' '}
-                <code className="rounded bg-[#181B20] px-1.5 py-0.5 font-mono text-[#E6E8EC]">
-                  -&gt; <span className="font-bold text-[#38BDF8]">@</span>, x
-                </code>{' '}
-                keeps <code className="font-mono text-[#E6E8EC]">outA</code> active and names{' '}
-                <code className="font-mono text-[#E6E8EC]">outB</code> as{' '}
-                <code className="font-mono text-[#E6E8EC]">x</code>. Prefixing a name with{' '}
-                <code className="font-mono text-[#38BDF8]">@</code> (e.g.,{' '}
-                <code className="rounded bg-[#181B20] px-1.5 py-0.5 font-mono text-[#E6E8EC]">
-                  -&gt; <span className="font-bold text-[#38BDF8]">@gusset</span>,{' '}
-                  <span className="text-[#7B8494]">_</span>
-                </code>{' '}
-                or{' '}
-                <code className="rounded bg-[#181B20] px-1.5 py-0.5 font-mono text-[#E6E8EC]">
-                  -&gt; leg, <span className="font-bold text-[#38BDF8]">@rest</span>
-                </code>
-                ) <strong className="font-medium text-[#E6E8EC]">both</strong> binds the piece to
-                that name and selects it as the active piece — shorthand for naming +{' '}
-                <code className="font-mono text-[#E08E45]">select &lt;name&gt;</code>. At most one
-                output per split may be active (<code className="font-mono text-[#E6E8EC]">-&gt; @, @</code>
-                , <code className="font-mono text-[#E6E8EC]">-&gt; @a, @b</code>, or{' '}
-                <code className="font-mono text-[#E6E8EC]">-&gt; @a, @</code> is a static error).
+                After every <code className="font-mono text-[#E08E45]">crosscut</code> and{' '}
+                <code className="font-mono text-[#E08E45]">rip</code>, the remaining board
+                automatically stays active for the next cut — no extra sigils or temporary
+                variables needed. <code className="font-mono text-[#E08E45]">trim</code> and{' '}
+                <code className="font-mono text-[#E08E45]">roll</code> also update the active
+                piece in place and leave it active.
               </p>
               <p>
                 <strong className="font-semibold text-[#E6E8EC]">
-                  Missing active piece:
+                  Optional <code className="font-mono text-[#D9B07E]">as</code> output clause:
                 </strong>{' '}
-                Omitting <code className="font-mono text-[#38BDF8]">@</code> /{' '}
-                <code className="font-mono text-[#38BDF8]">@name</code> (e.g.,{' '}
-                <code className="font-mono text-[#E6E8EC]">-&gt; brace, _</code>) clears the active
-                piece. Calling <code className="font-mono text-[#E08E45]">roll</code>,{' '}
+                Omit <code className="font-mono text-[#D9B07E]">as</code> (e.g.,{' '}
+                <code className="rounded bg-[#181B20] px-1.5 py-0.5 font-mono text-[#E6E8EC]">
+                  <span className="text-[#E08E45]">crosscut</span>{' '}
+                  <span className="text-[#F2C97D]">6&quot;</span>
+                </code>
+                ) to discard the cut piece as scrap while keeping the remainder active. Use{' '}
+                <code className="rounded bg-[#181B20] px-1.5 py-0.5 font-mono text-[#E6E8EC]">
+                  <span className="text-[#D9B07E]">as</span> leg
+                </code>{' '}
+                to name the cut piece (and keep the remainder active). Use{' '}
+                <code className="rounded bg-[#181B20] px-1.5 py-0.5 font-mono text-[#E6E8EC]">
+                  <span className="text-[#D9B07E]">as</span> leg, rest
+                </code>{' '}
+                to name <strong className="font-medium text-[#E6E8EC]">both</strong> pieces (and
+                keep <code className="font-mono text-[#E6E8EC]">rest</code> active) so you can{' '}
+                <code className="font-mono text-[#E08E45]">select</code> either one to work on
+                next.
+              </p>
+              <p>
+                <strong className="font-semibold text-[#E6E8EC]">
+                  Switching pieces (<code className="font-mono text-[#E08E45]">select</code>):
+                </strong>{' '}
+                Call{' '}
+                <code className="rounded bg-[#181B20] px-1.5 py-0.5 font-mono text-[#E6E8EC]">
+                  <span className="text-[#E08E45]">select</span> leg
+                </code>{' '}
+                to work on a previously cut piece (for example, to miter its opposite end with{' '}
+                <code className="font-mono text-[#E08E45]">trim</code> or cut a ripped strip).
+                Calling <code className="font-mono text-[#E08E45]">roll</code>,{' '}
                 <code className="font-mono text-[#E08E45]">trim</code>,{' '}
                 <code className="font-mono text-[#E08E45]">crosscut</code>, or{' '}
-                <code className="font-mono text-[#E08E45]">rip</code> without an active piece is a
-                static error — declare a new{' '}
-                <code className="font-mono text-[#E08E45]">stock</code> or{' '}
-                <code className="font-mono text-[#E08E45]">select</code> a piece first.
+                <code className="font-mono text-[#E08E45]">rip</code> before declaring a{' '}
+                <code className="font-mono text-[#E08E45]">stock</code> is a static error.
               </p>
               <p>
                 <strong className="font-semibold text-[#E6E8EC]">
-                  In-place <code className="font-mono text-[#E08E45]">trim</code> &amp;{' '}
-                  <code className="font-mono text-[#E08E45]">roll</code>:
-                </strong>{' '}
-                Both <code className="font-mono text-[#E08E45]">trim</code> and{' '}
-                <code className="font-mono text-[#E08E45]">roll</code> operate on the active piece
-                in place and leave it active (whether anonymous{' '}
-                <code className="font-mono text-[#38BDF8]">@</code>, bound via{' '}
-                <code className="font-mono text-[#38BDF8]">@name</code>, or selected via{' '}
-                <code className="font-mono text-[#E08E45]">select</code>).
-              </p>
-              <p>
-                <strong className="font-semibold text-[#E6E8EC]">
-                  Discards (<code className="font-mono text-[#9AA2B1]">_</code> /{' '}
-                  <code className="font-mono text-[#9AA2B1]">_prefix</code> /{' '}
-                  <code className="font-mono text-[#38BDF8]">@_prefix</code>):
+                  Discards (<code className="font-mono text-[#9AA2B1]">_</code> &amp;{' '}
+                  <code className="font-mono text-[#9AA2B1]">_prefix</code>):
                 </strong>{' '}
                 Bare <code className="font-mono text-[#9AA2B1]">_</code> (reusable without
                 duplicate-name errors),{' '}
-                <code className="font-mono text-[#9AA2B1]">_offcut</code> /{' '}
-                <code className="font-mono text-[#38BDF8]">@_temp</code> names, and unnamed{' '}
-                <code className="font-mono text-[#38BDF8]">@</code>/stock remainders stay muted in
-                the Cut Editor preview and are excluded from the Assembly Parts Library (bare{' '}
-                <code className="font-mono text-[#E6E8EC]">@_</code> is rejected — use{' '}
-                <code className="font-mono text-[#38BDF8]">@</code> instead). Surviving non-
-                <code className="font-mono text-[#9AA2B1]">_</code> part names must be unique.
+                <code className="font-mono text-[#9AA2B1]">_prefix</code> names (such as{' '}
+                <code className="font-mono text-[#9AA2B1]">_strip</code> or{' '}
+                <code className="font-mono text-[#9AA2B1]">_offcut</code>), and unnamed stock
+                remainders stay muted in the Cut Editor preview and are excluded from the Parts
+                Library &amp; Cut List — while{' '}
+                <code className="font-mono text-[#9AA2B1]">_prefix</code> names can still be{' '}
+                <code className="font-mono text-[#E08E45]">select</code>ed for intermediate strips!
+                Surviving non-<code className="font-mono text-[#9AA2B1]">_</code> part names must
+                be unique.
               </p>
               <p>
                 <strong className="font-semibold text-[#E6E8EC]">
@@ -487,7 +480,7 @@ export function DslHelpModal({ open, onClose }: DslHelpModalProps) {
             <pre className="overflow-x-auto rounded-lg border border-[#2E3440] bg-[#14171C] p-3.5 font-mono text-[12px] leading-6 text-[#E6E8EC]">
               <code>
                 <span className="italic text-[#6A7485]">
-                  # Cut angled legs and a rail from one 8&apos; 2x4
+                  # Cut an angled leg and a rail from one 8&apos; 2x4 (remainder stays active)
                 </span>
                 {'\n'}
                 <span className="font-semibold text-[#E08E45]">stock</span>{' '}
@@ -502,13 +495,11 @@ export function DslHelpModal({ open, onClose }: DslHelpModalProps) {
                 <span className="text-[#F2C97D]">32&quot;</span>{' '}
                 <span className="text-[#D9B07E]">miter</span>{' '}
                 <span className="text-[#F2C97D]">15</span>{' '}
-                <span className="font-semibold text-[#E08E45]">-&gt;</span> leg,{' '}
-                <span className="font-bold text-[#38BDF8]">@</span>
+                <span className="text-[#D9B07E]">as</span> leg
                 {'\n'}
                 <span className="font-semibold text-[#E08E45]">crosscut</span>{' '}
                 <span className="text-[#F2C97D]">36&quot;</span>{' '}
-                <span className="font-semibold text-[#E08E45]">-&gt;</span> rail,{' '}
-                <span className="text-[#7B8494]">_</span>
+                <span className="text-[#D9B07E]">as</span> rail
                 {'\n\n'}
                 <span className="italic text-[#6A7485]">
                   # Re-select leg and miter its opposite end in place
@@ -523,20 +514,28 @@ export function DslHelpModal({ open, onClose }: DslHelpModalProps) {
                 <span className="text-[#F2C97D]">15</span>
                 {'\n\n'}
                 <span className="italic text-[#6A7485]">
-                  # Name and keep a gusset active in one step with @name
+                  # Rip an intermediate strip (_prefix) and name the remainder
                 </span>
                 {'\n'}
                 <span className="font-semibold text-[#E08E45]">stock</span>{' '}
                 <span className="text-[#7DD3FC]">1x6</span>{' '}
                 <span className="text-[#F2C97D]">4&apos;</span>
                 {'\n'}
+                <span className="font-semibold text-[#E08E45]">rip</span>{' '}
+                <span className="text-[#F2C97D]">2 1/2&quot;</span>{' '}
+                <span className="text-[#D9B07E]">as</span>{' '}
+                <span className="text-[#7B8494]">_strip</span>, wide_rem
+                {'\n'}
+                <span className="font-semibold text-[#E08E45]">select</span>{' '}
+                <span className="text-[#7B8494]">_strip</span>
+                {'\n'}
                 <span className="font-semibold text-[#E08E45]">crosscut</span>{' '}
                 <span className="text-[#F2C97D]">10&quot;</span>{' '}
                 <span className="text-[#D9B07E]">miter</span>{' '}
                 <span className="text-[#F2C97D]">45</span>{' '}
-                <span className="font-semibold text-[#E08E45]">-&gt;</span>{' '}
-                <span className="font-bold text-[#38BDF8]">@gusset</span>,{' '}
-                <span className="text-[#7B8494]">_</span>
+                <span className="text-[#D9B07E]">as</span> gusset
+                {'\n'}
+                <span className="font-semibold text-[#E08E45]">select</span> gusset
                 {'\n'}
                 <span className="font-semibold text-[#E08E45]">trim</span>{' '}
                 <span className="text-[#D9B07E]">left</span>{' '}
@@ -554,9 +553,9 @@ export function DslHelpModal({ open, onClose }: DslHelpModalProps) {
                 {'\n'}
                 <span className="font-semibold text-[#E08E45]">crosscut</span>{' '}
                 <span className="text-[#F2C97D]">12&quot;</span>{' '}
-                <span className="font-semibold text-[#E08E45]">-&gt;</span>{' '}
-                <span className="font-bold text-[#38BDF8]">@post</span>,{' '}
-                <span className="text-[#7B8494]">_</span>
+                <span className="text-[#D9B07E]">as</span> post
+                {'\n'}
+                <span className="font-semibold text-[#E08E45]">select</span> post
                 {'\n'}
                 <span className="font-semibold text-[#E08E45]">trim</span>{' '}
                 <span className="text-[#D9B07E]">left</span>{' '}

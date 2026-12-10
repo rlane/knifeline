@@ -251,20 +251,39 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await expect(helpDialog).toHaveAttribute('aria-modal', 'true');
     await expect(helpDialog).toContainText('stock');
     await expect(helpDialog).toContainText('select');
+    await expect(helpDialog).toContainText('roll');
     await expect(helpDialog).toContainText('trim');
     await expect(helpDialog).toContainText('crosscut');
     await expect(helpDialog).toContainText('rip');
-    await expect(helpDialog).toContainText('@');
+    await expect(helpDialog).toContainText('as <name>[, <remainder>]');
     await expect(helpDialog).toContainText('_');
+    await expect(helpDialog).not.toContainText('@name');
+    await expect(helpDialog).not.toContainText('@');
+    await expect(helpDialog).not.toContainText('->');
     await maybeCaptureScreenshot(page, 'cut-editor-help.png');
     await page.keyboard.press('Escape');
     await expect(helpDialog).toHaveCount(0);
 
-    // Edit CodeMirror to remove `@` before a subsequent cut (`-> leg_a, _` instead of `-> leg_a, @`)
-    const brokenDsl = DEFAULT_SAWHORSE_DSL.replace(
-      'crosscut 31 3/4" bevel 15 -> leg_a, @',
-      'crosscut 31 3/4" bevel 15 -> leg_a, _',
-    );
+    // Verify 0-name (discard), 1-name (as leg), and 2-name (as a, rem) + select all evaluate cleanly
+    const asSyntaxDsl = [
+      "stock 2x4 8'",
+      'crosscut 6"',
+      'crosscut 24" as leg',
+      'crosscut 18" as a, rem',
+      'select a',
+      'trim left 0" miter 15',
+      'select rem',
+      'trim right 0" miter 15',
+    ].join('\n');
+    await replaceCodeMirrorContent(page, asSyntaxDsl);
+    await expect(page.getByTestId('cut-diagnostics-banner')).toHaveCount(0);
+    await expect(tray).toContainText('Resulting Parts (3)');
+    await expect(page.getByTestId('part-chip-leg')).toBeVisible();
+    await expect(page.getByTestId('part-chip-a')).toBeVisible();
+    await expect(page.getByTestId('part-chip-rem')).toBeVisible();
+
+    // Edit CodeMirror to issue a cut before declaring any stock -> static active-piece error
+    const brokenDsl = `crosscut 10" as bad\n${DEFAULT_SAWHORSE_DSL}`;
     await replaceCodeMirrorContent(page, brokenDsl);
 
     // Verify static active-piece diagnostic banner appears
@@ -779,8 +798,8 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await replaceCodeMirrorContent(
       page,
       DEFAULT_SAWHORSE_DSL.replace(
-        'crosscut 32 1/2" -> crossmember, _',
-        'crosscut 28" -> crossmember, _',
+        'crosscut 32 1/2" as crossmember',
+        'crosscut 28" as crossmember',
       ),
     );
     await expect(page.getByTestId('part-chip-crossmember')).toContainText('28"');
@@ -2525,8 +2544,8 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await replaceCodeMirrorContent(
       page,
       DEFAULT_SAWHORSE_DSL.replace(
-        'crosscut 32 1/2" -> crossmember, _',
-        'crosscut 28" -> crossmember, _',
+        'crosscut 32 1/2" as crossmember',
+        'crosscut 28" as crossmember',
       ),
     );
     await expect(page.getByTestId('part-chip-crossmember')).toContainText('28"');
@@ -2558,8 +2577,8 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await replaceCodeMirrorContent(
       page,
       DEFAULT_SAWHORSE_DSL.replace(
-        'crosscut 32 1/2" -> crossmember, _',
-        'crosscut 24" -> crossmember, _',
+        'crosscut 32 1/2" as crossmember',
+        'crosscut 24" as crossmember',
       ),
     );
     await expect(page.getByTestId('dirty-indicator')).toBeVisible();
@@ -3813,6 +3832,10 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await partNameInput.fill('diag_brace');
     await expect(page.getByTestId('drawing-export-name-error')).toHaveCount(0);
     await expect(dslPreview).toContainText('# Exported from Drawing: diag_brace');
+    await expect(dslPreview).toContainText(
+      'crosscut 37.573" miter 52.67 as diag_brace',
+    );
+    await expect(dslPreview).not.toContainText('->');
     await expect(exportSubmitBtn).toBeEnabled();
 
     await exportSubmitBtn.click();
@@ -3823,7 +3846,9 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     const fullCutScript = await cmContent.innerText();
     expect(fullCutScript).toContain('# Exported from Drawing: diag_brace');
     expect(fullCutScript).toContain('stock 2x4');
-    expect(fullCutScript).toContain('crosscut 37.573"');
+    expect(fullCutScript).toContain('crosscut 37.573" miter 52.67 as diag_brace');
+    expect(fullCutScript).not.toContain('->');
+    expect(fullCutScript).not.toContain('@');
     await expect(page.getByTestId('cut-diagnostics-banner')).toHaveCount(0);
     await expect(page.getByTestId('part-chip-diag_brace')).toBeVisible();
 

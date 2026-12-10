@@ -15,7 +15,7 @@
 - **Textual Cut DSL & Live 3D Preview (`E`)**
   - Six composable commands: `stock`, `select`, `trim`, `crosscut`, `rip`, and `roll` (90° increments for 4-sided pyramid caps, on-edge miters, and resawing thickness).
   - Built-in US S4S nominal lumber presets (`1x2`–`6x6`) plus custom `T x W` stock, imperial fractional measurements (`8'`, `3 1/2"`, `1/8"`), and configurable saw kerf.
-  - Explicit active-piece handoff (`@` and `@<name>`), discard bindings (`_`), compound miters/bevels, and negative-offset `trim` cuts for corner chamfers and dog-ears.
+  - Remainder-stays-active cut chaining with optional `as <name>[, <remainder>]` result naming, `_` / `_prefix` discard bindings, compound miters/bevels, and negative-offset `trim` cuts for corner chamfers and dog-ears.
   - Exact convex half-space splitting with cursor-synced 3D cut planes and instant live updates across all assembly instances.
 
 - **3D Assembly Workspace (`A`)**
@@ -41,9 +41,9 @@
 # Sawhorse top beam, legs, and braces from 2x4 stock
 stock 2x4 8'
 trim left 1/4"
-crosscut 32" miter 15 -> leg, @
-crosscut 36" -> top_beam, @
-crosscut 14" -> brace, _
+crosscut 32" miter 15 as leg
+crosscut 36" as top_beam
+crosscut 14" as brace
 
 # Angle the opposite end of the leg parallel to the first cut
 select leg
@@ -51,7 +51,8 @@ trim left 0" miter 15
 
 # Gussets from 1x6 stock
 stock 1x6 4'
-crosscut 10" miter 45 -> @gusset, _
+crosscut 10" miter 45 as gusset
+select gusset
 trim left 0" miter -45
 ```
 
@@ -59,7 +60,8 @@ trim left 0" miter -45
 
 ```text
 stock 4x4 4'
-crosscut 12" -> @post, _
+crosscut 12" as post
+select post
 trim left -1 3/4" miter 45
 roll
 trim left -1 3/4" miter 45

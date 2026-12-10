@@ -119,120 +119,135 @@ function ConstraintGlyphSvg({
   kind,
   size = 11,
   color = 'currentColor',
+  x,
+  y,
 }: {
   kind: DrawingConstraintKind;
   size?: number;
   color?: string;
+  x?: number;
+  y?: number;
 }) {
+  const svgProps = {
+    x,
+    y,
+    width: size,
+    height: size,
+    viewBox: '0 0 12 12',
+    fill: 'none',
+    'aria-hidden': true as const,
+    pointerEvents: 'none' as const,
+  };
+
   switch (kind) {
     case 'length':
       return (
-        <svg width={size} height={size} viewBox="0 0 12 12" fill="none" aria-hidden="true">
+        <svg {...svgProps}>
           <path d="M2 6H10M2 4V8M10 4V8" stroke={color} strokeWidth="1.4" strokeLinecap="round" />
         </svg>
       );
     case 'distance':
       return (
-        <svg width={size} height={size} viewBox="0 0 12 12" fill="none" aria-hidden="true">
+        <svg {...svgProps}>
           <path d="M2 6H10M4 4L2 6L4 8M8 4L10 6L8 8" stroke={color} strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       );
     case 'angle':
       return (
-        <svg width={size} height={size} viewBox="0 0 12 12" fill="none" aria-hidden="true">
+        <svg {...svgProps}>
           <path d="M10 9.5H2.5L8.5 2.5" stroke={color} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
           <path d="M6.2 9.5A3.8 3.8 0 0 0 5.1 6.6" stroke={color} strokeWidth="1.1" strokeLinecap="round" />
         </svg>
       );
     case 'parallel':
       return (
-        <svg width={size} height={size} viewBox="0 0 12 12" fill="none" aria-hidden="true">
-          <path d="M4.2 9.5L6.8 2.5M7.4 9.5L10 2.5" stroke={color} strokeWidth="1.4" strokeLinecap="round" />
+        <svg {...svgProps}>
+          <path d="M3.3 9.5L5.7 2.5M6.3 9.5L8.7 2.5" stroke={color} strokeWidth="1.45" strokeLinecap="round" />
         </svg>
       );
     case 'perpendicular':
       return (
-        <svg width={size} height={size} viewBox="0 0 12 12" fill="none" aria-hidden="true">
-          <path d="M2 9.5H10M6 9.5V2.5" stroke={color} strokeWidth="1.4" strokeLinecap="round" />
+        <svg {...svgProps}>
+          <path d="M2 9.5H10M6 9.5V2.5" stroke={color} strokeWidth="1.45" strokeLinecap="round" />
         </svg>
       );
     case 'collinear':
       return (
-        <svg width={size} height={size} viewBox="0 0 12 12" fill="none" aria-hidden="true">
-          <path d="M1.2 6H4.6M7.4 6H10.8" stroke={color} strokeWidth="1.5" strokeLinecap="round" />
-          <path d="M5.5 6H6.5" stroke={color} strokeWidth="1.1" strokeLinecap="round" strokeOpacity="0.6" />
+        <svg {...svgProps}>
+          <path d="M1.4 6H4.8M7.2 6H10.6" stroke={color} strokeWidth="1.55" strokeLinecap="round" />
         </svg>
       );
     case 'horizontal':
       return (
-        <svg width={size} height={size} viewBox="0 0 12 12" fill="none" aria-hidden="true">
-          <path d="M2 6H10" stroke={color} strokeWidth="1.6" strokeLinecap="round" />
+        <svg {...svgProps}>
+          <path d="M2 6H10" stroke={color} strokeWidth="1.65" strokeLinecap="round" />
         </svg>
       );
     case 'vertical':
       return (
-        <svg width={size} height={size} viewBox="0 0 12 12" fill="none" aria-hidden="true">
-          <path d="M6 2V10" stroke={color} strokeWidth="1.6" strokeLinecap="round" />
+        <svg {...svgProps}>
+          <path d="M6 2V10" stroke={color} strokeWidth="1.65" strokeLinecap="round" />
         </svg>
       );
     case 'coincident':
       return (
-        <svg width={size} height={size} viewBox="0 0 12 12" fill="none" aria-hidden="true">
-          <circle cx="6" cy="6" r="4" stroke={color} strokeWidth="1.2" />
-          <circle cx="6" cy="6" r="1.5" fill={color} />
+        <svg {...svgProps}>
+          <circle cx="6" cy="6" r="3.9" stroke={color} strokeWidth="1.25" />
+          <circle cx="6" cy="6" r="1.6" fill={color} />
         </svg>
       );
     case 'equal':
       return (
-        <svg width={size} height={size} viewBox="0 0 12 12" fill="none" aria-hidden="true">
-          <path d="M2.5 4.5H9.5M2.5 7.5H9.5" stroke={color} strokeWidth="1.4" strokeLinecap="round" />
+        <svg {...svgProps}>
+          <path d="M2.5 4.4H9.5M2.5 7.6H9.5" stroke={color} strokeWidth="1.45" strokeLinecap="round" />
         </svg>
       );
     case 'point-on-line':
       return (
-        <svg width={size} height={size} viewBox="0 0 12 12" fill="none" aria-hidden="true">
-          <path d="M2 9.5L10 2.5" stroke={color} strokeWidth="1.3" strokeLinecap="round" />
-          <circle cx="6" cy="6" r="1.8" fill={color} />
+        <svg {...svgProps}>
+          <path d="M2 9.5L10 2.5" stroke={color} strokeWidth="1.35" strokeLinecap="round" />
+          <circle cx="6" cy="6" r="1.9" fill={color} />
         </svg>
       );
     case 'midpoint':
       return (
-        <svg width={size} height={size} viewBox="0 0 12 12" fill="none" aria-hidden="true">
-          <path d="M1.5 6H10.5M2 4.5V7.5M10 4.5V7.5" stroke={color} strokeWidth="1.2" strokeLinecap="round" />
-          <circle cx="6" cy="6" r="1.8" fill={color} />
+        <svg {...svgProps}>
+          <path d="M1.6 6H10.4M1.8 4.2V7.8M10.2 4.2V7.8" stroke={color} strokeWidth="1.25" strokeLinecap="round" />
+          <circle cx="6" cy="6" r="1.9" fill={color} />
         </svg>
       );
     case 'point-on-circle':
       return (
-        <svg width={size} height={size} viewBox="0 0 12 12" fill="none" aria-hidden="true">
-          <circle cx="6" cy="6" r="3.8" stroke={color} strokeWidth="1.2" />
-          <circle cx="8.7" cy="3.3" r="1.7" fill={color} />
+        <svg {...svgProps}>
+          <circle cx="6" cy="6" r="3.8" stroke={color} strokeWidth="1.25" />
+          <circle cx="8.7" cy="3.3" r="1.8" fill={color} />
         </svg>
       );
     case 'radius':
       return (
-        <svg width={size} height={size} viewBox="0 0 12 12" fill="none" aria-hidden="true">
-          <circle cx="6" cy="6" r="4" stroke={color} strokeWidth="1.1" />
-          <path d="M6 6L8.8 3.2" stroke={color} strokeWidth="1.3" strokeLinecap="round" />
+        <svg {...svgProps}>
+          <circle cx="6" cy="6" r="4" stroke={color} strokeWidth="1.15" />
+          <path d="M6 6L8.8 3.2" stroke={color} strokeWidth="1.35" strokeLinecap="round" />
         </svg>
       );
     case 'diameter':
       return (
-        <svg width={size} height={size} viewBox="0 0 12 12" fill="none" aria-hidden="true">
-          <circle cx="6" cy="6" r="3.8" stroke={color} strokeWidth="1.1" />
-          <path d="M2.5 9.5L9.5 2.5" stroke={color} strokeWidth="1.3" strokeLinecap="round" />
+        <svg {...svgProps}>
+          <circle cx="6" cy="6" r="3.8" stroke={color} strokeWidth="1.15" />
+          <path d="M2.5 9.5L9.5 2.5" stroke={color} strokeWidth="1.35" strokeLinecap="round" />
         </svg>
       );
     case 'fix':
       return (
-        <svg width={size} height={size} viewBox="0 0 12 12" fill="none" aria-hidden="true">
-          <path d="M6 2.2V9.5M3.5 5H8.5M3 9.5H9" stroke={color} strokeWidth="1.3" strokeLinecap="round" />
+        <svg {...svgProps}>
+          <circle cx="6" cy="3.1" r="1.35" stroke={color} strokeWidth="1.2" />
+          <path d="M6 4.5V9.8M3.6 6.3H8.4M2.9 8.3C3.6 9.5 4.7 10.1 6 10.1C7.3 10.1 8.4 9.5 9.1 8.3" stroke={color} strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       );
   }
 }
 
-const CONSTRAINT_META_LIST: ReadonlyArray<ConstraintMeta> = [
+const CONSTRAINT_DOCK_META_LIST: ReadonlyArray<ConstraintMeta> = [
   {
     kind: 'length',
     label: 'Length',
@@ -278,7 +293,7 @@ const CONSTRAINT_META_LIST: ReadonlyArray<ConstraintMeta> = [
     label: 'Horizontal',
     shortLabel: 'Horiz',
     shortcut: 'H',
-    glyph: 'H',
+    glyph: '—',
     hint: 'Click a line or 2 points to align horizontally',
   },
   {
@@ -286,7 +301,7 @@ const CONSTRAINT_META_LIST: ReadonlyArray<ConstraintMeta> = [
     label: 'Vertical',
     shortLabel: 'Vert',
     shortcut: 'V',
-    glyph: 'V',
+    glyph: '|',
     hint: 'Click a line or 2 points to align vertically',
   },
   {
@@ -300,10 +315,18 @@ const CONSTRAINT_META_LIST: ReadonlyArray<ConstraintMeta> = [
   {
     kind: 'coincident',
     label: 'Coincident',
-    shortLabel: 'Coinc',
+    shortLabel: 'Coincident',
     shortcut: 'C',
-    glyph: 'Co',
-    hint: 'Click 2 points to make them coincident',
+    glyph: '◎',
+    hint: 'Click 2 points, a point and a line, or a point and a circle',
+  },
+  {
+    kind: 'midpoint',
+    label: 'Midpoint',
+    shortLabel: 'Midpoint',
+    shortcut: 'O',
+    glyph: '⊢•⊣',
+    hint: 'Click a point and a line to lock the point at the midpoint',
   },
   {
     kind: 'equal',
@@ -312,22 +335,6 @@ const CONSTRAINT_META_LIST: ReadonlyArray<ConstraintMeta> = [
     shortcut: 'E',
     glyph: '=',
     hint: 'Click 2 lines or 2 circles to make them equal',
-  },
-  {
-    kind: 'point-on-line',
-    label: 'Point on Line',
-    shortLabel: 'On Line',
-    shortcut: 'O',
-    glyph: 'PL',
-    hint: 'Click a point and a line',
-  },
-  {
-    kind: 'point-on-circle',
-    label: 'Point on Circle',
-    shortLabel: 'On Circ',
-    shortcut: 'G',
-    glyph: 'PC',
-    hint: 'Click a point and a circle',
   },
   {
     kind: 'radius',
@@ -350,17 +357,39 @@ const CONSTRAINT_META_LIST: ReadonlyArray<ConstraintMeta> = [
     label: 'Fix',
     shortLabel: 'Fix',
     shortcut: 'F',
-    glyph: 'Fix',
+    glyph: '⚓',
     hint: 'Click a point to lock its position',
   },
 ];
 
+const CONSTRAINT_EXTRA_META_LIST: ReadonlyArray<ConstraintMeta> = [
+  {
+    kind: 'point-on-line',
+    label: 'Point on Line',
+    shortLabel: 'On Line',
+    shortcut: '',
+    glyph: '•/',
+    hint: 'Click a point and a line',
+  },
+  {
+    kind: 'point-on-circle',
+    label: 'Point on Circle',
+    shortLabel: 'On Circ',
+    shortcut: '',
+    glyph: '•○',
+    hint: 'Click a point and a circle',
+  },
+];
+
 const CONSTRAINT_META_MAP = new Map<DrawingConstraintKind, ConstraintMeta>(
-  CONSTRAINT_META_LIST.map((m) => [m.kind, m]),
+  [...CONSTRAINT_DOCK_META_LIST, ...CONSTRAINT_EXTRA_META_LIST].map((m) => [
+    m.kind,
+    m,
+  ]),
 );
 
 const CONSTRAINT_SHORTCUT_MAP = new Map<string, DrawingConstraintKind>(
-  CONSTRAINT_META_LIST.map((m) => [m.shortcut.toLowerCase(), m.kind]),
+  CONSTRAINT_DOCK_META_LIST.map((m) => [m.shortcut.toLowerCase(), m.kind]),
 );
 
 const DRAW_TOOL_BUTTONS: ReadonlyArray<{
@@ -664,8 +693,14 @@ function tryMatchConstraintSpec(
       return null;
 
     case 'coincident':
-      if (points.length === 2) {
+      if (points.length === 2 && lines.length === 0 && circles.length === 0) {
         return { kind: 'coincident', entityIds: [points[0], points[1]] };
+      }
+      if (points.length === 1 && lines.length === 1 && circles.length === 0) {
+        return { kind: 'point-on-line', entityIds: [points[0], lines[0]] };
+      }
+      if (points.length === 1 && circles.length === 1 && lines.length === 0) {
+        return { kind: 'point-on-circle', entityIds: [points[0], circles[0]] };
       }
       return null;
 
@@ -732,8 +767,12 @@ function getEligibleTypesForTool(
     case 'diameter':
       return new Set<EntityType>(['circle']);
     case 'fix':
-    case 'coincident':
       return new Set<EntityType>(['point']);
+    case 'coincident':
+      if (firstType === 'line' || firstType === 'circle') {
+        return new Set<EntityType>(['point']);
+      }
+      return new Set<EntityType>(['point', 'line', 'circle']);
     case 'equal':
       if (firstType === 'line') return new Set<EntityType>(['line']);
       if (firstType === 'circle') return new Set<EntityType>(['circle']);
@@ -833,6 +872,7 @@ interface RectDraft {
 
 export function DrawingView() {
   const drawing = useProjectStore((s) => s.drawing);
+  const editRevision = useProjectStore((s) => s.editRevision);
   const cutScript = useProjectStore((s) => s.cutScript);
   const drawingSolve = useProjectStore((s) => s.drawingSolve);
   const drawingTool = useProjectStore((s) => s.drawingTool);
@@ -977,6 +1017,12 @@ export function DrawingView() {
   const dragRef = useRef<ActiveDragState | null>(null);
   const suppressNextBadgeClickRef = useRef(false);
   const textCommittedRef = useRef(false);
+  const lastLineClickRef = useRef<{ time: number; sx: number; sy: number } | null>(
+    null,
+  );
+  const lastLineFinishRef = useRef<{ time: number; sx: number; sy: number } | null>(
+    null,
+  );
 
   const inConstraintSubmode =
     drawingConstraintSubmode || isConstraintTool(drawingTool);
@@ -1127,17 +1173,19 @@ export function DrawingView() {
     });
   }, []);
 
-  // Fit existing drawing automatically once on initial mount if non-empty
-  const didInitialFitRef = useRef(false);
+  // Fit drawing automatically on initial mount and whenever a new project is loaded
+  const lastFittedDrawingRef = useRef<DrawingDocument | null>(null);
   useEffect(() => {
-    if (didInitialFitRef.current) return;
-    didInitialFitRef.current = true;
-    const bounds = computeDrawingBounds(useProjectStore.getState().drawing);
+    if (editRevision !== 0 || drawing === lastFittedDrawingRef.current) return;
+    lastFittedDrawingRef.current = drawing;
+    const bounds = computeDrawingBounds(drawing);
     if (bounds) {
       // Wait a tick for ResizeObserver to measure real container width/height
       requestAnimationFrame(() => handleHomeView());
+    } else {
+      setView(DEFAULT_VIEW);
     }
-  }, [handleHomeView]);
+  }, [drawing, editRevision, handleHomeView]);
 
   // Expose deterministic read-only Playwright projection helper
   useEffect(() => {
@@ -1269,6 +1317,8 @@ export function DrawingView() {
     setPendingPicks([]);
     setSnappedPointId(null);
     setSnappedLine(null);
+    lastLineClickRef.current = null;
+    lastLineFinishRef.current = null;
   }, []);
 
   // Apply a matched constraint spec cleanly
@@ -1327,7 +1377,7 @@ export function DrawingView() {
     setDrawingTool('select');
   }, [resetDrafts, setDrawingConstraintSubmode, setDrawingTool]);
 
-  // Activate or immediately apply a constraint / Measure tool
+  // Activate a constraint (always fresh entity picking) or Measure tool
   const handleSelectConstraintOrMeasureTool = useCallback(
     (tool: DrawingConstraintKind | 'measure') => {
       setTextEdit(null);
@@ -1336,22 +1386,48 @@ export function DrawingView() {
       setCircleDraft(null);
       setRectDraft(null);
       setDrawingHoveredConstraintId(null);
+      lastLineClickRef.current = null;
+      lastLineFinishRef.current = null;
 
       const st = useProjectStore.getState();
-      const currentMaps = buildEntityMaps(st.drawing);
 
-      // 1. Check if current pre-selection already satisfies the constraint immediately
-      const matched = tryMatchConstraintSpec(
-        tool,
-        st.drawingSelectedIds,
-        currentMaps,
-      );
-      if (matched) {
-        applyConstraintSpec(matched);
+      if (tool === 'measure') {
+        const currentMaps = buildEntityMaps(st.drawing);
+
+        // 1. Check if current pre-selection already satisfies a measurement immediately
+        const matched = tryMatchConstraintSpec(
+          'measure',
+          st.drawingSelectedIds,
+          currentMaps,
+        );
+        if (matched) {
+          applyConstraintSpec(matched);
+          return;
+        }
+
+        // 2. Toggle off if Measure is already active with no pending picks
+        if (st.drawingTool === 'measure' && pendingPicks.length === 0) {
+          setDrawingTool('select');
+          setPendingPicks([]);
+          return;
+        }
+
+        // 3. Seed first pick if user has 1 eligible entity pre-selected
+        if (
+          st.drawingSelectedIds.length === 1 &&
+          canSeedFirstPick('measure', st.drawingSelectedIds[0], currentMaps)
+        ) {
+          setDrawingTool('measure');
+          setPendingPicks([st.drawingSelectedIds[0]]);
+          return;
+        }
+
+        setDrawingTool('measure');
+        setPendingPicks([]);
         return;
       }
 
-      // 2. Toggle off if already active with no pending picks
+      // Constraint tools: toggle off if already active with no pending picks
       if (st.drawingTool === tool && pendingPicks.length === 0) {
         setDrawingConstraintSubmode(false);
         setDrawingTool('select');
@@ -1359,23 +1435,8 @@ export function DrawingView() {
         return;
       }
 
-      // 3. Seed first pick if user has 1 eligible entity pre-selected for a 2-entity tool
-      if (
-        st.drawingSelectedIds.length === 1 &&
-        canSeedFirstPick(tool, st.drawingSelectedIds[0], currentMaps)
-      ) {
-        if (tool !== 'measure') {
-          setDrawingConstraintSubmode(true);
-        }
-        setDrawingTool(tool);
-        setPendingPicks([st.drawingSelectedIds[0]]);
-        return;
-      }
-
-      // 4. Otherwise enter command-first picking mode
-      if (tool !== 'measure') {
-        setDrawingConstraintSubmode(true);
-      }
+      // Always clear selection and start fresh entity picking (never pre-apply to drawingSelectedIds)
+      setDrawingConstraintSubmode(true);
       setDrawingTool(tool);
       setPendingPicks([]);
     },
@@ -1455,6 +1516,13 @@ export function DrawingView() {
 
       if (event.key === 'Enter') {
         const st = useProjectStore.getState();
+        if (st.drawingTool === 'line' && lineChain) {
+          event.preventDefault();
+          setLineChain(null);
+          lastLineClickRef.current = null;
+          lastLineFinishRef.current = null;
+          return;
+        }
         if (
           st.drawingTool === 'measure' &&
           pendingPicks.length === 1 &&
@@ -1483,6 +1551,11 @@ export function DrawingView() {
         const st = useProjectStore.getState();
         if (st.drawingConstraintSubmode || isConstraintTool(st.drawingTool)) {
           handleExitConstraintSubmode();
+          return;
+        }
+        if (st.drawingTool === 'line') {
+          resetDrafts();
+          setDrawingTool('select');
           return;
         }
         if (lineChain || circleDraft || rectDraft || pendingPicks.length > 0) {
@@ -1974,20 +2047,59 @@ export function DrawingView() {
       }
 
       if (drawingTool === 'line') {
+        const now = performance.now();
         if (!lineChain) {
+          if (
+            event.detail >= 2 ||
+            (lastLineFinishRef.current !== null &&
+              now - lastLineFinishRef.current.time < 350 &&
+              Math.hypot(
+                sx - lastLineFinishRef.current.sx,
+                sy - lastLineFinishRef.current.sy,
+              ) <= 10)
+          ) {
+            lastLineFinishRef.current = null;
+            return;
+          }
           setLineChain({
             pointId: snap.pointId ?? undefined,
             onLineId: snap.pointId ? undefined : (snap.lineId ?? undefined),
             x: snap.x,
             y: snap.y,
           });
+          lastLineClickRef.current = { time: now, sx, sy };
         } else {
           const distWorld = Math.hypot(
             snap.x - lineChain.x,
             snap.y - lineChain.y,
           );
-          if (distWorld < 1e-4) {
+          const chainScreen = worldToScreen(lineChain.x, lineChain.y);
+          const distScreen = Math.hypot(
+            sx - chainScreen.x,
+            sy - chainScreen.y,
+          );
+          const sameAnchorPoint = Boolean(
+            snap.pointId &&
+              lineChain.pointId &&
+              snap.pointId === lineChain.pointId,
+          );
+          const isQuickRepeatClick =
+            event.detail >= 2 ||
+            (lastLineClickRef.current !== null &&
+              now - lastLineClickRef.current.time < 400 &&
+              Math.hypot(
+                sx - lastLineClickRef.current.sx,
+                sy - lastLineClickRef.current.sy,
+              ) <= 10);
+          if (
+            distWorld < 1e-4 ||
+            sameAnchorPoint ||
+            distScreen <= 6 ||
+            isQuickRepeatClick
+          ) {
             setLineChain(null);
+            lastLineClickRef.current = null;
+            lastLineFinishRef.current = { time: now, sx, sy };
             return;
           }
           const p1Arg = lineChain.pointId ?? { x: lineChain.x, y: lineChain.y };
@@ -2005,6 +2117,7 @@ export function DrawingView() {
                 ? { pointId: nextP2.id, x: nextP2.x, y: nextP2.y }
                 : { x: snap.x, y: snap.y },
             );
+            lastLineClickRef.current = { time: now, sx, sy };
           }
         }
         return;
@@ -2260,6 +2373,7 @@ export function DrawingView() {
       spaceHeld,
       view.panX,
       view.panY,
+      worldToScreen,
     ],
   );
 
@@ -2484,11 +2598,14 @@ export function DrawingView() {
     ],
   );
 
-  // Double-click: finish polyline chain in Line tool, or edit text in Select mode
+  // Double-click: finish polyline chain in Line tool (stay in Line tool), or edit text in Select mode
   const handleDoubleClick = useCallback(
     (event: ReactMouseEvent<SVGSVGElement>) => {
-      if (drawingTool === 'line' && lineChain) {
-        setLineChain(null);
+      if (drawingTool === 'line') {
+        if (lineChain) {
+          setLineChain(null);
+        }
+        lastLineClickRef.current = null;
         return;
       }
       if (drawingTool === 'select') {
@@ -2759,13 +2876,17 @@ export function DrawingView() {
             ? `${varName}: ${formatted.primary}`
             : formatted.primary
           : meta?.glyph ?? c.kind;
+        const entityTagsStr = c.entityIds
+          .map((id) => entityTagMap.get(id) ?? id.slice(0, 4))
+          .join(' · ');
+        const labelTitle = meta?.label ?? c.kind;
+        const entitySuffix = entityTagsStr ? ` (${entityTagsStr})` : '';
         const tooltip = formatted
-          ? `${varName ? `${varName} · ` : ''}${meta?.label ?? c.kind}: ${formatted.exactTooltip} — Drag to move · Double-click to edit`
-          : `${meta?.label ?? c.kind} — Drag to move`;
-        const estBadgeW = Math.max(
-          measurable ? 44 : 22,
-          displayLabel.length * 7.2 + 14,
-        );
+          ? `${varName ? `${varName} · ` : ''}${labelTitle}${entitySuffix}: ${formatted.exactTooltip} — Drag to move · Double-click to edit`
+          : `${labelTitle}${entitySuffix} — Drag to move`;
+        const estBadgeW = measurable
+          ? Math.max(44, displayLabel.length * 7.2 + 14)
+          : 22;
 
         // 1. Length / 2-Point Distance dimension line
         if (
@@ -3295,6 +3416,7 @@ export function DrawingView() {
     conflictedSet,
     drawing,
     drawingHoveredConstraintId,
+    entityTagMap,
     maps,
     selectedDrawingConstraintId,
     view.pxPerInch,
@@ -3308,8 +3430,8 @@ export function DrawingView() {
     }
     if (drawingTool === 'line') {
       return lineChain
-        ? 'Line (S): Click next point (snaps to points & lines) · Double-click or Esc to finish chain'
-        : 'Line (S): Click start point (auto-snaps to existing points & lines)';
+        ? 'Line (S): Click next point (snaps to points & lines) · Enter / double-click to finish chain · Esc for Select'
+        : 'Line (S): Click start point (auto-snaps to existing points & lines) · Esc for Select';
     }
     if (drawingTool === 'circle') {
       return circleDraft
@@ -3342,6 +3464,17 @@ export function DrawingView() {
     if (isConstraintTool(drawingTool)) {
       const meta = CONSTRAINT_META_MAP.get(drawingTool);
       if (pendingPicks.length > 0) {
+        const firstType = getEntityType(maps, pendingPicks[0]);
+        if (drawingTool === 'coincident') {
+          return firstType === 'point'
+            ? 'Coincident: Pick a 2nd point, a line, or a circle (Esc / Space to cancel)'
+            : 'Coincident: Pick a point (Esc / Space to cancel)';
+        }
+        if (drawingTool === 'midpoint') {
+          return firstType === 'point'
+            ? 'Midpoint: Pick a line (Esc / Space to cancel)'
+            : 'Midpoint: Pick a point (Esc / Space to cancel)';
+        }
         return `${meta?.label ?? drawingTool}: Pick next entity (Esc / Space to cancel)`;
       }
       return `${meta?.label ?? drawingTool}: ${meta?.hint ?? 'Pick entities'} (Esc / Space to cancel)`;
@@ -3379,7 +3512,7 @@ export function DrawingView() {
     if (drawingSelectedIds.length > 1) {
       return {
         title: `${drawingSelectedIds.length} entities selected`,
-        detail: 'Shift+Click to add/remove · Click a constraint below to apply',
+        detail: 'Shift+Click to add/remove · Press M to measure or Del to delete',
         hasConstructionEligible,
         allConstruction,
         singleText: null,
@@ -3923,7 +4056,7 @@ export function DrawingView() {
                   }`}
                 >
                   <span>Construction (Dashed)</span>
-                  <kbd className="rounded bg-[#181B20] px-1 py-px font-mono text-[10px] text-[#9AA2B1]">
+                  <kbd className="inline-flex translate-y-[1px] items-center justify-center rounded bg-[#181B20] px-1 py-[2px] font-mono text-[10px] leading-none text-[#9AA2B1]">
                     Q
                   </kbd>
                 </button>
@@ -4737,10 +4870,9 @@ export function DrawingView() {
                 measurable,
                 badgePos,
               } = vis;
-              const pillW = Math.max(
-                measurable ? 44 : 22,
-                displayLabel.length * 7.2 + 14,
-              );
+              const pillW = measurable
+                ? Math.max(44, displayLabel.length * 7.2 + 14)
+                : 22;
               const pillH = measurable ? 20 : 18;
               const strokeW = isHovered ? 2.2 : 1.3;
               const isDraggingThis = draggingBadgeId === c.id;
@@ -5116,18 +5248,33 @@ export function DrawingView() {
                       strokeWidth={isHovered || isSelected ? 2 : 1.1}
                       strokeDasharray={isDriven ? '3 2' : undefined}
                     />
-                    <text
-                      x={0}
-                      y={3.5}
-                      textAnchor="middle"
-                      fill={textColor}
-                      fontSize={measurable ? '10.5' : '10'}
-                      fontWeight="600"
-                      fontFamily="ui-monospace, monospace"
-                      pointerEvents="none"
-                    >
-                      {displayLabel}
-                    </text>
+                    {measurable ? (
+                      <text
+                        x={0}
+                        y={3.5}
+                        textAnchor="middle"
+                        fill={textColor}
+                        fontSize="10.5"
+                        fontWeight="600"
+                        fontFamily="ui-monospace, monospace"
+                        pointerEvents="none"
+                      >
+                        {displayLabel}
+                      </text>
+                    ) : (
+                      <g
+                        pointerEvents="none"
+                        data-testid={`drawing-constraint-glyph-${c.kind}`}
+                      >
+                        <ConstraintGlyphSvg
+                          kind={c.kind}
+                          size={12}
+                          color={textColor}
+                          x={-6}
+                          y={-6}
+                        />
+                      </g>
+                    )}
                   </g>
                 </g>
               );
@@ -5292,7 +5439,7 @@ export function DrawingView() {
           )}
         </div>
 
-        {/* Top-Right Controls: Home (0), Grid Snap, Measure Mode, Construction (K), ? */}
+        {/* Top-Right Controls: Home (0), Grid Snap, Construction (Q), ? */}
         <div className="absolute top-3 right-3 z-20 flex flex-wrap items-center justify-end gap-1.5">
           <button
             type="button"
@@ -5302,7 +5449,7 @@ export function DrawingView() {
             className="flex cursor-pointer items-center gap-1 rounded-md border border-[#2E3440] bg-[#20242B]/95 px-2.5 py-1 text-xs font-medium text-[#E6E8EC] shadow-sm transition-colors hover:border-[#E08E45]"
           >
             <span>Home</span>
-            <kbd className="rounded bg-[#181B20] px-1 py-px font-mono text-[10px] text-[#9AA2B1]">
+            <kbd className="inline-flex translate-y-[1px] items-center justify-center rounded bg-[#181B20] px-1 py-[2px] font-mono text-[10px] leading-none text-[#9AA2B1]">
               0
             </kbd>
           </button>
@@ -5356,7 +5503,7 @@ export function DrawingView() {
             }`}
           >
             <span>Construction</span>
-            <kbd className="rounded bg-[#181B20] px-1 py-px font-mono text-[10px] text-[#9AA2B1]">
+            <kbd className="inline-flex translate-y-[1px] items-center justify-center rounded bg-[#181B20] px-1 py-[2px] font-mono text-[10px] leading-none text-[#9AA2B1]">
               Q
             </kbd>
           </button>
@@ -5404,7 +5551,7 @@ export function DrawingView() {
                     >
                       <span>{btn.label}</span>
                       <kbd
-                        className={`rounded px-1 py-px font-mono text-[10px] font-semibold ${
+                        className={`inline-flex translate-y-[1px] items-center justify-center rounded px-1 py-[2px] font-mono text-[10px] leading-none font-semibold ${
                           active
                             ? 'bg-[#181B20]/15 text-[#181B20]'
                             : 'bg-[#262B34] text-[#9AA2B1]'
@@ -5430,7 +5577,7 @@ export function DrawingView() {
                 >
                   <span>Measure</span>
                   <kbd
-                    className={`rounded px-1 py-px font-mono text-[10px] font-semibold ${
+                    className={`inline-flex translate-y-[1px] items-center justify-center rounded px-1 py-[2px] font-mono text-[10px] leading-none font-semibold ${
                       drawingTool === 'measure'
                         ? 'bg-[#181B20]/15 text-[#181B20]'
                         : 'bg-[#262B34] text-[#9AA2B1]'
@@ -5454,7 +5601,7 @@ export function DrawingView() {
                 >
                   <span>Constraint</span>
                   <kbd
-                    className={`rounded px-1 py-px font-mono text-[10px] font-semibold ${
+                    className={`inline-flex translate-y-[1px] items-center justify-center rounded px-1 py-[2px] font-mono text-[10px] leading-none font-semibold ${
                       inConstraintSubmode
                         ? 'bg-[#181B20]/15 text-[#181B20]'
                         : 'bg-[#262B34] text-[#9AA2B1]'
@@ -5482,7 +5629,7 @@ export function DrawingView() {
                 >
                   <span>Export</span>
                   <kbd
-                    className={`rounded px-1 py-px font-mono text-[10px] font-semibold ${
+                    className={`inline-flex translate-y-[1px] items-center justify-center rounded px-1 py-[2px] font-mono text-[10px] leading-none font-semibold ${
                       drawingTool === 'export'
                         ? 'bg-[#181B20]/15 text-[#181B20]'
                         : 'bg-[#262B34] text-[#9AA2B1]'
@@ -5493,12 +5640,12 @@ export function DrawingView() {
                 </button>
               </div>
             ) : (
-              /* Constraint Submode: ONLY the 15 Constraint Tools + Esc/Space exit chip */
+              /* Constraint Submode: ONLY the 14 Constraint Tools + Esc/Space exit chip */
               <div
                 data-testid="drawing-constraint-dock"
                 className="flex flex-wrap items-center justify-center gap-1"
               >
-                {CONSTRAINT_META_LIST.map((meta) => {
+                {CONSTRAINT_DOCK_META_LIST.map((meta) => {
                   const active = drawingTool === meta.kind;
                   return (
                     <button
@@ -5521,7 +5668,7 @@ export function DrawingView() {
                       </span>
                       <span>{meta.shortLabel}</span>
                       <kbd
-                        className={`rounded px-1 py-px font-mono text-[9.5px] font-semibold ${
+                        className={`inline-flex translate-y-[1px] items-center justify-center rounded px-1 py-[2px] font-mono text-[9.5px] leading-none font-semibold ${
                           active
                             ? 'bg-[#181B20]/15 text-[#181B20]'
                             : 'bg-[#262B34] text-[#9AA2B1]'
@@ -5540,11 +5687,11 @@ export function DrawingView() {
                   onClick={handleExitConstraintSubmode}
                   className="ml-1 flex cursor-pointer items-center gap-1 rounded-md border border-[#2E3440] bg-[#181B20] px-2 py-1 text-[10.5px] font-medium text-[#9AA2B1] transition-colors hover:border-[#E08E45]/60 hover:text-[#E6E8EC]"
                 >
-                  <kbd className="rounded bg-[#262B34] px-1 py-px font-mono text-[9.5px] text-[#CBD5E1]">
+                  <kbd className="inline-flex translate-y-[1px] items-center justify-center rounded bg-[#262B34] px-1 py-[2px] font-mono text-[9.5px] leading-none text-[#CBD5E1]">
                     Esc
                   </kbd>
                   <span>/</span>
-                  <kbd className="rounded bg-[#262B34] px-1 py-px font-mono text-[9.5px] text-[#CBD5E1]">
+                  <kbd className="inline-flex translate-y-[1px] items-center justify-center rounded bg-[#262B34] px-1 py-[2px] font-mono text-[9.5px] leading-none text-[#CBD5E1]">
                     Space
                   </kbd>
                 </button>

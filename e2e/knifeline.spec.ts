@@ -3031,13 +3031,13 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     const l1b = await toScreen(15, 8);
     await page.mouse.click(l1a.x, l1a.y);
     await page.mouse.click(l1b.x, l1b.y);
-    await page.keyboard.press('Escape'); // end polyline chain
+    await page.keyboard.press('Enter'); // end polyline chain (stays in Line tool)
 
     const l2a = await toScreen(14, -4);
     const l2b = await toScreen(17, 8);
     await page.mouse.click(l2a.x, l2a.y);
     await page.mouse.click(l2b.x, l2b.y);
-    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape'); // exit Line tool to Select
 
     // 4. Draw a Circle at (-5, 2) with radius 2.5" using Circle (C) tool
     await page.getByTestId('drawing-tool-circle').click();
@@ -3536,9 +3536,9 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await page.mouse.click(sqMid.x, sqMid.y);
     await page.mouse.click(leftLongMid2.x, leftLongMid2.y);
 
-    // Point on Line: P_proj on leftLongEdge
+    // Point on Line (via unified Coincident [C]): P_proj on leftLongEdge
     await page.getByTestId('drawing-tool-constraint').click();
-    await page.getByTestId('drawing-tool-point-on-line').click();
+    await page.getByTestId('drawing-tool-coincident').click();
     const pProjScreen = await getPointScreen(pProjId);
     const leftLongMid3 = await getLinePointScreen(leftLongEdge.id, 0.45);
     await page.mouse.click(pProjScreen.x, pProjScreen.y);
@@ -4372,7 +4372,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
         { id: lnId, t: frac },
       );
 
-    // 2. Press `k` -> normal buttons hidden, all 15 constraint buttons visible; Space & Escape exit back to normal mode
+    // 2. Press `k` -> normal buttons hidden, all 14 constraint buttons visible; Space & Escape exit back to normal mode
     await page.keyboard.press('k');
     await expect(page.getByTestId('drawing-tool-select')).toHaveCount(0);
     await expect(page.getByTestId('drawing-tool-line')).toHaveCount(0);
@@ -4389,9 +4389,8 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
       'drawing-tool-vertical',
       'drawing-tool-collinear',
       'drawing-tool-coincident',
+      'drawing-tool-midpoint',
       'drawing-tool-equal',
-      'drawing-tool-point-on-line',
-      'drawing-tool-point-on-circle',
       'drawing-tool-radius',
       'drawing-tool-diameter',
       'drawing-tool-fix',
@@ -4399,6 +4398,8 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     for (const tid of constraintIds) {
       await expect(page.getByTestId(tid)).toBeVisible();
     }
+    await expect(page.getByTestId('drawing-tool-point-on-line')).toHaveCount(0);
+    await expect(page.getByTestId('drawing-tool-point-on-circle')).toHaveCount(0);
     await expect(
       page.getByTestId('drawing-constraint-submode-exit'),
     ).toBeVisible();
@@ -4423,14 +4424,13 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     const c1b = await toScreen(-7, 7);
     await page.mouse.click(c1a.x, c1a.y);
     await page.mouse.click(c1b.x, c1b.y);
-    await page.keyboard.press('Escape');
+    await page.keyboard.press('Enter'); // end chain, stay in Line tool
 
     const c2a = await toScreen(-2, 9);
     const c2b = await toScreen(6, 11);
     await page.mouse.click(c2a.x, c2a.y);
     await page.mouse.click(c2b.x, c2b.y);
-    await page.keyboard.press('Escape');
-    await page.keyboard.press('v'); // Select
+    await page.keyboard.press('Escape'); // exit Line tool to Select
 
     const beforeCol = await page.evaluate(() =>
       window.__knifelineDrawingTest!.getState(),
@@ -4516,7 +4516,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     const v45x = await toScreen(-6, -7);
     await page.mouse.click(v45o.x, v45o.y);
     await page.mouse.click(v45x.x, v45x.y);
-    await page.keyboard.press('Escape');
+    await page.keyboard.press('Enter'); // end chain, stay in Line tool
 
     const v45d = await toScreen(-6, 1);
     await page.mouse.click(v45d.x, v45d.y);
@@ -4557,7 +4557,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     const v120x = await toScreen(14, -7);
     await page.mouse.click(v120o.x, v120o.y);
     await page.mouse.click(v120x.x, v120x.y);
-    await page.keyboard.press('Escape');
+    await page.keyboard.press('Enter'); // end chain, stay in Line tool
 
     const v120d = await toScreen(2, -7 + 6.9282);
     await page.mouse.click(v120o.x, v120o.y);
@@ -4716,6 +4716,447 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await page.keyboard.press('0');
     await page.keyboard.press('Escape');
     await maybeCaptureScreenshot(page, 'drawing-ux-v2.png');
+
+    await tracker.assertClean(page);
+  });
+
+  test('Journey 19: Drawing UX polish & Project Gallery — symbol badges, unified Coincident, Midpoint, Line Esc/Enter/dblclick, Gallery', async ({
+    page,
+  }) => {
+    const tracker = await attachErrorTrackers(page);
+    await page.goto('/');
+
+    // 1. Switch to Drawing (`W`). Assert `Measure Mode` button is NOT present in the HUD.
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('w');
+    await expect(page.getByTestId('drawing-workspace')).toBeVisible();
+    await expect(page.getByTestId('drawing-canvas')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineDrawingTest));
+
+    await expect(page.getByTestId('drawing-measure-mode-toggle')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /Measure Mode/i })).toHaveCount(0);
+
+    const toScreen = async (wx: number, wy: number) =>
+      page.evaluate(
+        ({ x, y }) => window.__knifelineDrawingTest!.worldToScreen(x, y),
+        { x: wx, y: wy },
+      );
+
+    const getPointScreen = async (ptId: string) =>
+      page.evaluate((id: string) => {
+        const helper = window.__knifelineDrawingTest!;
+        const pt = helper.getState().points.find((p) => p.id === id)!;
+        return helper.worldToScreen(pt.x, pt.y);
+      }, ptId);
+
+    const getLinePointScreen = async (lnId: string, frac = 0.5) =>
+      page.evaluate(
+        ({ id, t }) => {
+          const helper = window.__knifelineDrawingTest!;
+          const st = helper.getState();
+          const ln = st.lines.find((l) => l.id === id)!;
+          const p1 = st.points.find((p) => p.id === ln.p1Id)!;
+          const p2 = st.points.find((p) => p.id === ln.p2Id)!;
+          return helper.worldToScreen(
+            p1.x + t * (p2.x - p1.x),
+            p1.y + t * (p2.y - p1.y),
+          );
+        },
+        { id: lnId, t: frac },
+      );
+
+    // 2. Test Line (`S`) tool:
+    //    2a) Draw a segment, press `Enter` -> lineChain ends and tool stays `'line'`
+    await page.keyboard.press('s');
+    await expect(page.getByTestId('drawing-tool-line')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    const l1a = await toScreen(-14, 6);
+    const l1b = await toScreen(-6, 6);
+    await page.mouse.click(l1a.x, l1a.y);
+    await page.mouse.click(l1b.x, l1b.y);
+    await expect(page.getByTestId('drawing-tool-hint')).toContainText(
+      'Click next point',
+    );
+
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('drawing-tool-hint')).toContainText(
+      'Click start point',
+    );
+    const afterEnter = await page.evaluate(() =>
+      window.__knifelineDrawingTest!.getState(),
+    );
+    expect(afterEnter.tool).toBe('line');
+    expect(afterEnter.lines).toHaveLength(1);
+
+    //    2b) Draw a segment and double-click the endpoint -> no zero-length extra line, chain ends, tool stays `'line'`
+    const l2a = await toScreen(-14, 1);
+    const l2b = await toScreen(-6, 1);
+    await page.mouse.click(l2a.x, l2a.y);
+    await page.mouse.dblclick(l2b.x, l2b.y);
+    await expect(page.getByTestId('drawing-tool-hint')).toContainText(
+      'Click start point',
+    );
+    const afterDblClick = await page.evaluate(() => {
+      const st = window.__knifelineDrawingTest!.getState();
+      const lengths = st.lines.map((l) => {
+        const p1 = st.points.find((p) => p.id === l.p1Id)!;
+        const p2 = st.points.find((p) => p.id === l.p2Id)!;
+        return Math.hypot(p2.x - p1.x, p2.y - p1.y);
+      });
+      return { tool: st.tool, lineCount: st.lines.length, lengths };
+    });
+    expect(afterDblClick.tool).toBe('line');
+    expect(afterDblClick.lineCount).toBe(2);
+    for (const len of afterDblClick.lengths) {
+      expect(len).toBeGreaterThan(1);
+    }
+
+    //    2c) Start a new chain and press `Escape` -> tool immediately exits to `'select'`
+    const l3Start = await toScreen(-14, -4);
+    await page.mouse.click(l3Start.x, l3Start.y);
+    await expect(page.getByTestId('drawing-tool-hint')).toContainText(
+      'Click next point',
+    );
+    await page.keyboard.press('Escape');
+    const afterEsc = await page.evaluate(() =>
+      window.__knifelineDrawingTest!.getState(),
+    );
+    expect(afterEsc.tool).toBe('select');
+    expect(afterEsc.lines).toHaveLength(2);
+    await expect(page.getByTestId('drawing-tool-select')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+
+    const line1Id = afterEsc.lines[0].id;
+    const line2Id = afterEsc.lines[1].id;
+
+    // 3. Select a line in Select (`V`) mode (`selectedIds.length === 1`), press `k`:
+    //    -> selection cleared (`selectedIds.length === 0`), unified Coincident [C] & Midpoint [O] visible,
+    //       separate On Line / On Circ buttons NOT rendered.
+    const line1Mid = await getLinePointScreen(line1Id, 0.5);
+    await page.mouse.click(line1Mid.x, line1Mid.y);
+    const selectedBeforeK = await page.evaluate(
+      () => window.__knifelineDrawingTest!.getState().selectedIds,
+    );
+    expect(selectedBeforeK).toHaveLength(1);
+    expect(selectedBeforeK[0]).toBe(line1Id);
+
+    await page.keyboard.press('k');
+    const selectedAfterK = await page.evaluate(
+      () => window.__knifelineDrawingTest!.getState().selectedIds,
+    );
+    expect(selectedAfterK).toHaveLength(0);
+
+    const coincBtn = page.getByTestId('drawing-tool-coincident');
+    const midBtn = page.getByTestId('drawing-tool-midpoint');
+    await expect(coincBtn).toBeVisible();
+    await expect(coincBtn).toContainText('Coincident');
+    await expect(coincBtn).toContainText('C');
+    await expect(midBtn).toBeVisible();
+    await expect(midBtn).toContainText('Midpoint');
+    await expect(midBtn).toContainText('O');
+    await expect(page.getByTestId('drawing-tool-point-on-line')).toHaveCount(0);
+    await expect(page.getByTestId('drawing-tool-point-on-circle')).toHaveCount(0);
+
+    await page.keyboard.press('Escape'); // exit constraint submode
+
+    // 4. Test unified Coincident [C] (point + line, point + circle) and Midpoint [O] (point + line)
+    //    Create 3 standalone points and 1 circle
+    await page.keyboard.press('p'); // Point tool
+    const pOnLinePos = await toScreen(-10, 9);
+    const pMidPos = await toScreen(-11, -2);
+    const pOnCircPos = await toScreen(12, 5);
+    await page.mouse.click(pOnLinePos.x, pOnLinePos.y);
+    await page.mouse.click(pMidPos.x, pMidPos.y);
+    await page.mouse.click(pOnCircPos.x, pOnCircPos.y);
+
+    await page.keyboard.press('c'); // Circle tool
+    const circCenterPos = await toScreen(6, 2);
+    const circRimPos = await toScreen(10, 2);
+    await page.mouse.click(circCenterPos.x, circCenterPos.y);
+    await page.mouse.click(circRimPos.x, circRimPos.y);
+    await page.keyboard.press('v'); // Select
+
+    const geomState = await page.evaluate(() =>
+      window.__knifelineDrawingTest!.getState(),
+    );
+    // Points 0..3 belong to line1 & line2; points 4, 5, 6 are the 3 standalone points; point 7 is circle center
+    const ptOnLineId = geomState.points[4].id;
+    const ptMidId = geomState.points[5].id;
+    const ptOnCircId = geomState.points[6].id;
+    const circleId = geomState.circles[0].id;
+
+    //    4a) Unified Coincident [C] on point + line -> creates `point-on-line`
+    await page.keyboard.press('k');
+    await page.keyboard.press('c');
+    await expect(page.getByTestId('drawing-tool-coincident')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    const ptOnLineScreen = await getPointScreen(ptOnLineId);
+    const l1PickScreen = await getLinePointScreen(line1Id, 0.75);
+    await page.mouse.click(ptOnLineScreen.x, ptOnLineScreen.y);
+    await page.mouse.click(l1PickScreen.x, l1PickScreen.y);
+
+    const polCheck = await page.evaluate(
+      ({ ptId, lnId }) => {
+        const st = window.__knifelineDrawingTest!.getState();
+        const cn = st.constraints.find(
+          (c) =>
+            c.kind === 'point-on-line' &&
+            c.entityIds.includes(ptId) &&
+            c.entityIds.includes(lnId),
+        );
+        const pt = st.points.find((p) => p.id === ptId)!;
+        const ln = st.lines.find((l) => l.id === lnId)!;
+        const a = st.points.find((p) => p.id === ln.p1Id)!;
+        const b = st.points.find((p) => p.id === ln.p2Id)!;
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dist = Math.abs(dx * (pt.y - a.y) - dy * (pt.x - a.x)) / Math.hypot(dx, dy);
+        return { found: Boolean(cn), status: st.status, dist };
+      },
+      { ptId: ptOnLineId, lnId: line1Id },
+    );
+    expect(polCheck.found).toBe(true);
+    expect(polCheck.status).toBe('solved');
+    expect(polCheck.dist).toBeLessThan(1e-3);
+
+    //    4b) Unified Coincident [C] on point + circle -> creates `point-on-circle`
+    await page.keyboard.press('k');
+    await page.keyboard.press('c');
+    const ptOnCircScreen = await getPointScreen(ptOnCircId);
+    const circRimPickScreen = await page.evaluate((cId: string) => {
+      const helper = window.__knifelineDrawingTest!;
+      const st = helper.getState();
+      const circ = st.circles.find((c) => c.id === cId)!;
+      const center = st.points.find((p) => p.id === circ.centerId)!;
+      return helper.worldToScreen(center.x + circ.radius, center.y);
+    }, circleId);
+    await page.mouse.click(ptOnCircScreen.x, ptOnCircScreen.y);
+    await page.mouse.click(circRimPickScreen.x, circRimPickScreen.y);
+
+    const pocCheck = await page.evaluate(
+      ({ ptId, cId }) => {
+        const st = window.__knifelineDrawingTest!.getState();
+        const cn = st.constraints.find(
+          (c) =>
+            c.kind === 'point-on-circle' &&
+            c.entityIds.includes(ptId) &&
+            c.entityIds.includes(cId),
+        );
+        const pt = st.points.find((p) => p.id === ptId)!;
+        const circ = st.circles.find((c) => c.id === cId)!;
+        const center = st.points.find((p) => p.id === circ.centerId)!;
+        const err = Math.abs(Math.hypot(pt.x - center.x, pt.y - center.y) - circ.radius);
+        return { found: Boolean(cn), status: st.status, err };
+      },
+      { ptId: ptOnCircId, cId: circleId },
+    );
+    expect(pocCheck.found).toBe(true);
+    expect(pocCheck.status).toBe('solved');
+    expect(pocCheck.err).toBeLessThan(1e-3);
+
+    //    4c) Midpoint [O] on point + line -> snaps point to exact midpoint `(p1 + p2) / 2` with status `'solved'`
+    await page.keyboard.press('k');
+    await page.keyboard.press('o');
+    await expect(page.getByTestId('drawing-tool-midpoint')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    const ptMidScreen = await getPointScreen(ptMidId);
+    const l2PickScreen = await getLinePointScreen(line2Id, 0.75);
+    await page.mouse.click(ptMidScreen.x, ptMidScreen.y);
+    await page.mouse.click(l2PickScreen.x, l2PickScreen.y);
+
+    const midCheck = await page.evaluate(
+      ({ ptId, lnId }) => {
+        const st = window.__knifelineDrawingTest!.getState();
+        const cn = st.constraints.find(
+          (c) =>
+            c.kind === 'midpoint' &&
+            c.entityIds.includes(ptId) &&
+            c.entityIds.includes(lnId),
+        );
+        const pt = st.points.find((p) => p.id === ptId)!;
+        const ln = st.lines.find((l) => l.id === lnId)!;
+        const p1 = st.points.find((p) => p.id === ln.p1Id)!;
+        const p2 = st.points.find((p) => p.id === ln.p2Id)!;
+        const midX = (p1.x + p2.x) * 0.5;
+        const midY = (p1.y + p2.y) * 0.5;
+        return {
+          found: Boolean(cn),
+          status: st.status,
+          errX: Math.abs(pt.x - midX),
+          errY: Math.abs(pt.y - midY),
+        };
+      },
+      { ptId: ptMidId, lnId: line2Id },
+    );
+    expect(midCheck.found).toBe(true);
+    expect(midCheck.status).toBe('solved');
+    expect(midCheck.errX).toBeLessThan(1e-3);
+    expect(midCheck.errY).toBeLessThan(1e-3);
+
+    // Also add Horizontal (`k`+`h`) on line1 and Fix (`k`+`f`) on line1's p1 to verify diverse symbol badges
+    await page.keyboard.press('k');
+    await page.keyboard.press('h');
+    const l1PickH = await getLinePointScreen(line1Id, 0.3);
+    await page.mouse.click(l1PickH.x, l1PickH.y);
+
+    const line1P1Id = await page.evaluate(
+      (id: string) =>
+        window.__knifelineDrawingTest!.getState().lines.find((l) => l.id === id)!.p1Id,
+      line1Id,
+    );
+    await page.keyboard.press('k');
+    await page.keyboard.press('f');
+    const l1P1Screen = await getPointScreen(line1P1Id);
+    await page.mouse.click(l1P1Screen.x, l1P1Screen.y);
+
+    // 5. Assert geometric constraint badges on SVG canvas render `<svg>` symbol icons (NOT letter text like PL, PC, T, H, V, Co, Fix)
+    const geometricConstraints = await page.evaluate(() =>
+      window.__knifelineDrawingTest!
+        .getState()
+        .constraints.map((c) => ({ id: c.id, kind: c.kind })),
+    );
+    expect(geometricConstraints.length).toBeGreaterThanOrEqual(5);
+    for (const c of geometricConstraints) {
+      const badge = page.getByTestId(`drawing-constraint-badge-${c.id}`);
+      await expect(badge).toBeVisible();
+      await expect(
+        badge.locator(`[data-testid="drawing-constraint-glyph-${c.kind}"] svg`),
+      ).toHaveCount(1);
+      await expect(badge.locator('text')).toHaveCount(0);
+    }
+
+    // 6. Click `Gallery` button (`topbar-gallery-button`) right of `Save As`
+    const saveAsBtn = page.getByRole('button', { name: 'Save As', exact: true });
+    const galleryBtn = page.getByTestId('topbar-gallery-button');
+    await expect(saveAsBtn).toBeVisible();
+    await expect(galleryBtn).toBeVisible();
+    const saveAsBox = await saveAsBtn.boundingBox();
+    const galleryBox = await galleryBtn.boundingBox();
+    expect(saveAsBox).not.toBeNull();
+    expect(galleryBox).not.toBeNull();
+    expect(galleryBox!.x).toBeGreaterThan(saveAsBox!.x);
+
+    await galleryBtn.click();
+    const galleryModal = page.getByTestId('gallery-modal');
+    await expect(galleryModal).toBeVisible();
+    await expect(galleryModal).toHaveAttribute('role', 'dialog');
+    await expect(galleryModal).toHaveAttribute('aria-modal', 'true');
+    await expect(page.getByTestId('gallery-card-sawhorse')).toBeVisible();
+    await expect(page.getByTestId('gallery-card-shop-table')).toBeVisible();
+    await expect(page.getByTestId('gallery-card-z-brace-gate')).toBeVisible();
+    await expect(page.getByTestId('gallery-card-step-stool')).toBeVisible();
+
+    await maybeCaptureScreenshot(page, 'gallery-modal.png');
+
+    //    6a) Load Parametric Shop Table -> opens in Drawing mode (`Solved`, vars table_w, table_d, table_h)
+    await page.getByTestId('gallery-card-shop-table').click();
+    await expect(galleryModal).toHaveCount(0);
+    await expect(page.getByTestId('drawing-workspace')).toBeVisible();
+    await expect(page.getByTestId('drawing-solver-status')).toContainText('Solved');
+
+    const shopTableState = await page.evaluate(() => {
+      const st = window.__knifelineDrawingTest!.getState();
+      return {
+        status: st.status,
+        conflictedCount: st.conflictedIds.length,
+        varNames: st.constraints.map((c) => c.name).filter(Boolean),
+      };
+    });
+    expect(shopTableState.status).toBe('solved');
+    expect(shopTableState.conflictedCount).toBe(0);
+    expect(shopTableState.varNames).toContain('table_w');
+    expect(shopTableState.varNames).toContain('table_d');
+    expect(shopTableState.varNames).toContain('table_h');
+
+    // Wait for auto-fit animation frames and capture Shop Table Drawing screenshot
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    await page.mouse.move(10, 10);
+    await maybeCaptureScreenshot(page, 'gallery-shop-table-drawing.png');
+
+    //    6b) Switch to Assembly (`A`) -> assert 48" × 24" × 30" overall dims & 0 interferences
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('a');
+    await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineAssemblyTest));
+    const assemblyCanvas = page.locator('[data-testid="assembly-viewport"] canvas');
+    await assertCanvasHasRenderedPixels(page, assemblyCanvas);
+    await waitForAssemblyCameraSettled(page);
+
+    const shopDimsHud = page.getByTestId('assembly-overall-dims');
+    await expect(shopDimsHud).toBeVisible();
+    await expect(shopDimsHud).toContainText('48"');
+    await expect(shopDimsHud).toContainText('24"');
+    await expect(shopDimsHud).toContainText('30"');
+    expect(
+      await page.evaluate(() => window.__knifelineAssemblyTest!.getInterferenceCount()),
+    ).toBe(0);
+    await maybeCaptureScreenshot(page, 'gallery-shop-table-assembly.png');
+
+    //    6c) Open Gallery again, load Splayed Step Stool -> Drawing mode (`Solved`, midpoint & collinear symbol badges)
+    await galleryBtn.click();
+    await expect(galleryModal).toBeVisible();
+    await page.getByTestId('gallery-card-step-stool').click();
+    await expect(galleryModal).toHaveCount(0);
+    await expect(page.getByTestId('drawing-workspace')).toBeVisible();
+    await expect(page.getByTestId('drawing-solver-status')).toContainText('Solved');
+
+    const stepStoolCheck = await page.evaluate(() => {
+      const st = window.__knifelineDrawingTest!.getState();
+      return {
+        status: st.status,
+        conflictedCount: st.conflictedIds.length,
+        midpointIds: st.constraints.filter((c) => c.kind === 'midpoint').map((c) => c.id),
+        collinearIds: st.constraints.filter((c) => c.kind === 'collinear').map((c) => c.id),
+      };
+    });
+    expect(stepStoolCheck.status).toBe('solved');
+    expect(stepStoolCheck.conflictedCount).toBe(0);
+    expect(stepStoolCheck.midpointIds.length).toBeGreaterThanOrEqual(2);
+    expect(stepStoolCheck.collinearIds.length).toBeGreaterThanOrEqual(2);
+
+    // Verify midpoint & collinear constraints render symbol SVG badges (not letter text)
+    for (const id of stepStoolCheck.midpointIds) {
+      const badge = page.getByTestId(`drawing-constraint-badge-${id}`);
+      await expect(badge).toBeVisible();
+      await expect(
+        badge.locator('[data-testid="drawing-constraint-glyph-midpoint"] svg'),
+      ).toHaveCount(1);
+      await expect(badge.locator('text')).toHaveCount(0);
+    }
+    for (const id of stepStoolCheck.collinearIds) {
+      const badge = page.getByTestId(`drawing-constraint-badge-${id}`);
+      await expect(badge).toBeVisible();
+      await expect(
+        badge.locator('[data-testid="drawing-constraint-glyph-collinear"] svg'),
+      ).toHaveCount(1);
+      await expect(badge.locator('text')).toHaveCount(0);
+    }
+
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    await page.mouse.move(10, 10);
+    await maybeCaptureScreenshot(page, 'gallery-step-stool-drawing.png');
 
     await tracker.assertClean(page);
   });

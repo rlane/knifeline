@@ -33,7 +33,7 @@ const SHORTCUT_SECTIONS: ReadonlyArray<ShortcutSection> = [
       {
         keys: ['S'],
         label: 'Line (Polyline)',
-        detail: 'Click points to chain segments · Auto-snaps to existing points & lines · Esc or double-click ends chain',
+        detail: 'Click points to chain segments · Auto-snaps to points & lines · Enter or double-click ends chain (stays in Line) · Esc exits to Select',
       },
       {
         keys: ['C'],
@@ -58,12 +58,12 @@ const SHORTCUT_SECTIONS: ReadonlyArray<ShortcutSection> = [
       {
         keys: ['M'],
         label: 'Measure Tool',
-        detail: 'Auto-detects Line (Length), 2 Points / Point+Line / 2 Parallel Lines (Distance), 2 Non-Parallel Lines (Angle), Circle (Radius) as cyan readouts',
+        detail: 'Click same line twice (or Enter) for Length, 2 pts / pt+line / 2 parallel lines for Distance, 2 non-parallel lines for Angle, Circle for Radius',
       },
       {
         keys: ['K'],
         label: 'Constraint Submode',
-        detail: 'Open Vim-style constraint dock — press a single key below (or click) to apply, Esc / Space to cancel',
+        detail: 'Clears selection & opens Vim-style constraint dock — press a single key below (or click) to pick entities, Esc / Space to cancel',
       },
       {
         keys: ['X'],
@@ -88,12 +88,12 @@ const SHORTCUT_SECTIONS: ReadonlyArray<ShortcutSection> = [
       {
         keys: ['H', 'V', 'C'],
         label: 'Horiz / Vert / Coincident',
-        detail: 'H: Horizontal line or 2 pts · V: Vertical line or 2 pts · C: Coincident 2 points',
+        detail: 'H: Horizontal line or 2 pts · V: Vertical line or 2 pts · C: Unified Coincident (2 pts, pt+line, or pt+circle)',
       },
       {
-        keys: ['E', 'O', 'G'],
-        label: 'Equal / On Line / On Circ',
-        detail: 'E: Equal 2 lines or 2 circles · O: Point on Line · G: Point on Circle',
+        keys: ['O', 'E'],
+        label: 'Midpoint / Equal',
+        detail: 'O: Midpoint (point on line midpoint) · E: Equal 2 lines or 2 circles',
       },
       {
         keys: ['R', 'M', 'F'],

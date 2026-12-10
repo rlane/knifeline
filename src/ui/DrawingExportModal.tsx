@@ -3,13 +3,18 @@ import {
   isValidPartName,
   suggestUniquePartName,
   type DrawingExportError,
+  type DrawingExportOptions,
   type DrawingExportSuccess,
+  type ExportOrientation,
+  type StockThicknessFamily,
 } from '../drawing/exportToCutDsl';
 import { formatAngle, formatLengthWithDecimal } from '../dsl/units';
 
 export interface DrawingExportModalProps {
   analysis: DrawingExportSuccess | null;
   existingCutScript: string;
+  exportOptions?: DrawingExportOptions;
+  onChangeOptions?: (next: DrawingExportOptions) => void;
   onClose: () => void;
   onExport: (partName: string) => void;
 }
@@ -17,6 +22,8 @@ export interface DrawingExportModalProps {
 export function DrawingExportModal({
   analysis,
   existingCutScript,
+  exportOptions,
+  onChangeOptions,
   onClose,
   onExport,
 }: DrawingExportModalProps) {
@@ -25,6 +32,8 @@ export function DrawingExportModal({
     <DrawingExportModalContent
       analysis={analysis}
       existingCutScript={existingCutScript}
+      exportOptions={exportOptions}
+      onChangeOptions={onChangeOptions}
       onClose={onClose}
       onExport={onExport}
     />
@@ -34,11 +43,15 @@ export function DrawingExportModal({
 function DrawingExportModalContent({
   analysis,
   existingCutScript,
+  exportOptions,
+  onChangeOptions,
   onClose,
   onExport,
 }: {
   analysis: DrawingExportSuccess;
   existingCutScript: string;
+  exportOptions?: DrawingExportOptions;
+  onChangeOptions?: (next: DrawingExportOptions) => void;
   onClose: () => void;
   onExport: (partName: string) => void;
 }) {
@@ -56,7 +69,50 @@ function DrawingExportModalContent({
       inputRef.current?.select();
     });
     return () => cancelAnimationFrame(frame);
-  }, [analysis, suggestedName]);
+  }, [suggestedName]);
+
+  const activeThickness: StockThicknessFamily =
+    exportOptions?.thicknessFamily ?? analysis.thicknessFamily;
+  const activeOrientation: ExportOrientation =
+    exportOptions?.orientation ?? analysis.orientation;
+  const activeOnEdgeStock =
+    exportOptions?.onEdgeStockLabel &&
+    analysis.availableOnEdgeStocks.includes(exportOptions.onEdgeStockLabel)
+      ? exportOptions.onEdgeStockLabel
+      : analysis.orientation === 'on-edge'
+        ? analysis.stockLabel
+        : (analysis.availableOnEdgeStocks[0] ?? '2x4');
+
+  const handleSelectThickness = (family: StockThicknessFamily) => {
+    if (!onChangeOptions || family === activeThickness) return;
+    onChangeOptions({
+      thicknessFamily: family,
+      orientation: 'flat',
+      onEdgeStockLabel: undefined,
+    });
+  };
+
+  const handleSelectOrientation = (orientation: ExportOrientation) => {
+    if (!onChangeOptions || orientation === activeOrientation) return;
+    onChangeOptions({
+      thicknessFamily: activeThickness,
+      orientation,
+      onEdgeStockLabel:
+        orientation === 'on-edge'
+          ? (exportOptions?.onEdgeStockLabel ??
+            (activeThickness === '1x' ? '1x6' : '2x4'))
+          : undefined,
+    });
+  };
+
+  const handleSelectOnEdgeStock = (stockLabel: string) => {
+    if (!onChangeOptions) return;
+    onChangeOptions({
+      thicknessFamily: activeThickness,
+      orientation: 'on-edge',
+      onEdgeStockLabel: stockLabel,
+    });
+  };
 
   const validation = useMemo(
     () => isValidPartName(partName, existingCutScript),
@@ -84,7 +140,10 @@ function DrawingExportModalContent({
         !event.altKey
       ) {
         const target = event.target;
-        if (target instanceof HTMLButtonElement) {
+        if (
+          target instanceof HTMLButtonElement ||
+          target instanceof HTMLSelectElement
+        ) {
           return;
         }
         event.preventDefault();
@@ -207,6 +266,99 @@ function DrawingExportModalContent({
                 </span>
               )}
             </div>
+
+            {/* Stock Thickness (2x / 1x) & Flat / On-Edge Orientation Controls */}
+            {onChangeOptions && (
+              <div className="space-y-2.5 rounded-lg border border-[#2E3440] bg-[#14171C]/70 px-3.5 py-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-[#CBD5E1]">
+                    Stock Thickness
+                  </span>
+                  <div className="inline-flex overflow-hidden rounded-md border border-[#2E3440] bg-[#181B20] p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      data-testid="export-thickness-2x"
+                      aria-pressed={activeThickness === '2x'}
+                      onClick={() => handleSelectThickness('2x')}
+                      className={`cursor-pointer rounded px-2.5 py-1 font-mono font-medium transition-colors ${
+                        activeThickness === '2x'
+                          ? 'bg-[#E08E45] text-[#181B20]'
+                          : 'text-[#9AA2B1] hover:text-[#E6E8EC]'
+                      }`}
+                    >
+                      2x (1 1/2&quot;)
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="export-thickness-1x"
+                      aria-pressed={activeThickness === '1x'}
+                      onClick={() => handleSelectThickness('1x')}
+                      className={`cursor-pointer rounded px-2.5 py-1 font-mono font-medium transition-colors ${
+                        activeThickness === '1x'
+                          ? 'bg-[#E08E45] text-[#181B20]'
+                          : 'text-[#9AA2B1] hover:text-[#E6E8EC]'
+                      }`}
+                    >
+                      1x (3/4&quot;)
+                    </button>
+                  </div>
+                </div>
+
+                {analysis.canExportOnEdge && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#2E3440]/80 pt-2.5">
+                    <span className="text-[11px] font-medium text-[#CBD5E1]">
+                      Orientation
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="inline-flex overflow-hidden rounded-md border border-[#2E3440] bg-[#181B20] p-0.5 text-[11px]">
+                        <button
+                          type="button"
+                          data-testid="export-orient-flat"
+                          aria-pressed={activeOrientation === 'flat'}
+                          onClick={() => handleSelectOrientation('flat')}
+                          className={`cursor-pointer rounded px-2.5 py-1 font-medium transition-colors ${
+                            activeOrientation === 'flat'
+                              ? 'bg-[#E08E45] text-[#181B20]'
+                              : 'text-[#9AA2B1] hover:text-[#E6E8EC]'
+                          }`}
+                        >
+                          Flat
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="export-orient-on-edge"
+                          aria-pressed={activeOrientation === 'on-edge'}
+                          onClick={() => handleSelectOrientation('on-edge')}
+                          className={`cursor-pointer rounded px-2.5 py-1 font-medium transition-colors ${
+                            activeOrientation === 'on-edge'
+                              ? 'bg-[#E08E45] text-[#181B20]'
+                              : 'text-[#9AA2B1] hover:text-[#E6E8EC]'
+                          }`}
+                        >
+                          On Edge (Side Profile)
+                        </button>
+                      </div>
+
+                      {activeOrientation === 'on-edge' && (
+                        <select
+                          data-testid="export-on-edge-stock"
+                          aria-label="Target board width"
+                          value={activeOnEdgeStock}
+                          onChange={(e) => handleSelectOnEdgeStock(e.target.value)}
+                          className="cursor-pointer rounded-md border border-[#2E3440] bg-[#181B20] px-2 py-1 font-mono text-[11px] font-semibold text-[#F2C97D] focus:border-[#E08E45] focus:outline-none"
+                        >
+                          {analysis.availableOnEdgeStocks.map((stockOpt) => (
+                            <option key={stockOpt} value={stockOpt}>
+                              {stockOpt}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Part Name Input */}
             <div>

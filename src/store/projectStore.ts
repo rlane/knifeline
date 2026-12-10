@@ -16,6 +16,7 @@ import {
   DEFAULT_SAWHORSE_DSL,
 } from '../defaults/defaultProject';
 import {
+  canonicalizeRegionEdgeIds,
   cloneDrawingDocument,
   createEmptyDrawing,
   createParametricRectangle,
@@ -24,6 +25,7 @@ import {
   evaluateConstraintValue,
   extractDrawingVariables,
   generateDrawingId,
+  getRegionEdgeKey,
   isMeasurableConstraintKind,
   validateDrawingVariableName,
   type ParametricRectangleResult,
@@ -77,6 +79,7 @@ import type {
   DrawingDragTarget,
   DrawingLine,
   DrawingPoint,
+  DrawingRegionDepth,
   DrawingSolveResult,
   DrawingText,
   DrawingTool,
@@ -315,6 +318,12 @@ export interface ProjectStoreState {
   updateDrawingConstraintValue: (id: string, value: number) => void;
   toggleDrawingConstraintDriven: (id: string) => void;
   deleteDrawingConstraint: (id: string) => void;
+  setDrawingRegionDepth: (
+    edgeIds: string[],
+    depth: number | 'through',
+    varName?: string,
+  ) => DrawingRegionDepth | null;
+  removeDrawingRegionDepth: (id: string) => void;
   deleteSelectedDrawingEntities: () => void;
   dragDrawingPoints: (
     dragTargets: DrawingDragTarget[],
@@ -2967,6 +2976,89 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           state.selectedDrawingConstraintId === id
             ? null
             : state.selectedDrawingConstraintId,
+        ...markDirty(state),
+      };
+    });
+  },
+
+  setDrawingRegionDepth: (
+    edgeIds: string[],
+    depth: number | 'through',
+    varName?: string,
+  ) => {
+    const canonical = canonicalizeRegionEdgeIds(edgeIds);
+    if (canonical.length === 0) return null;
+    if (
+      depth !== 'through' &&
+      (typeof depth !== 'number' || !Number.isFinite(depth) || depth <= 0)
+    ) {
+      return null;
+    }
+
+    const state = get();
+    const validLineIds = new Set(state.drawing.lines.map((l) => l.id));
+    if (!canonical.every((id) => validLineIds.has(id))) {
+      return null;
+    }
+
+    const trimmedVar =
+      typeof varName === 'string' && varName.trim().length > 0
+        ? varName.trim()
+        : undefined;
+    const key = getRegionEdgeKey(canonical);
+
+    const nextDoc = cloneDrawingDocument(state.drawing);
+    const list = nextDoc.regionDepths ? [...nextDoc.regionDepths] : [];
+    const existingIdx = list.findIndex(
+      (rd) => getRegionEdgeKey(rd.edgeIds) === key,
+    );
+
+    let saved: DrawingRegionDepth;
+    if (existingIdx !== -1) {
+      saved = {
+        id: list[existingIdx].id,
+        edgeIds: canonical,
+        depth,
+        ...(trimmedVar && depth !== 'through' ? { varName: trimmedVar } : {}),
+      };
+      list[existingIdx] = saved;
+    } else {
+      saved = {
+        id: generateDrawingId('rd'),
+        edgeIds: canonical,
+        depth,
+        ...(trimmedVar && depth !== 'through' ? { varName: trimmedVar } : {}),
+      };
+      list.push(saved);
+    }
+    nextDoc.regionDepths = list;
+
+    set((curr) => ({
+      drawingPast: pushDrawingPast(curr.drawingPast, curr.drawing),
+      drawingFuture: [],
+      drawing: nextDoc,
+      drawingSolve: { ...curr.drawingSolve, doc: nextDoc },
+      ...markDirty(curr),
+    }));
+
+    return { ...saved, edgeIds: [...saved.edgeIds] };
+  },
+
+  removeDrawingRegionDepth: (id: string) => {
+    set((state) => {
+      const existing = state.drawing.regionDepths;
+      if (!existing || !existing.some((rd) => rd.id === id)) {
+        return state;
+      }
+      const nextDoc = cloneDrawingDocument(state.drawing);
+      nextDoc.regionDepths = (nextDoc.regionDepths ?? []).filter(
+        (rd) => rd.id !== id,
+      );
+      return {
+        drawingPast: pushDrawingPast(state.drawingPast, state.drawing),
+        drawingFuture: [],
+        drawing: nextDoc,
+        drawingSolve: { ...state.drawingSolve, doc: nextDoc },
         ...markDirty(state),
       };
     });

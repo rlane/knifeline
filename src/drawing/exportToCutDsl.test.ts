@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ConvexPart, DrawingDocument } from '../types.ts';
 import { DEFAULT_KERF, evaluateCutScript } from '../dsl/evaluator.ts';
 import type { ExternalVariable } from '../dsl/expr.ts';
+import { computePartVolume } from '../geometry/halfSpace.ts';
 import {
   cloneDrawingConstraint,
   createEmptyDrawing,
@@ -309,8 +310,8 @@ describe('Drawing -> Cut DSL export engine', () => {
     expect(part.dimensions.width).toBeCloseTo(3.5, 4);
   });
 
-  it('6. rejects concave L-shape and U-slot notched polygons with concave/slots error', () => {
-    // Concave L-shape
+  it('6. exports orthogonal concave L-notched and U-notched boards as through cutouts with exact 3D volume match', () => {
+    // Concave L-shape: 10" x 10" minus 7" x 7" corner notch -> area = 51 sq in, 2x12 ripped to 10"
     const lDoc = docFromPolygon([
       { x: 0, y: 0 },
       { x: 10, y: 0 },
@@ -321,13 +322,26 @@ describe('Drawing -> Cut DSL export engine', () => {
     ]);
     const lHit = hitTestDrawingExportTarget(lDoc, 1.5, 1.5);
     expect(lHit?.kind).toBe('polygon');
-    const lRes = analyzeExportTarget(lHit!);
-    expect(lRes.ok).toBe(false);
-    if (!lRes.ok) {
-      expect(lRes.reasons.join(' ').toLowerCase()).toMatch(/concave|slot/);
+    const lRes = analyzeExportTarget(lHit!, lDoc);
+    expect(lRes.ok).toBe(true);
+    if (lRes.ok) {
+      const dsl = lRes.buildDsl('l_bracket');
+      expect(dsl).toContain('cutout');
+      expect(dsl).not.toContain('depth');
+      const extVars = new Map<string, ExternalVariable>(
+        extractDrawingVariables(lRes.updatedDrawing ?? lDoc).map((v) => [
+          v.name,
+          { value: v.value, unit: v.unit },
+        ]),
+      );
+      const evalRes = evaluateCutScript(dsl, DEFAULT_KERF, { externalVars: extVars });
+      expect(evalRes.diagnostics).toEqual([]);
+      const part = evalRes.parts.get('l_bracket')!;
+      expect(part).toBeDefined();
+      expect(computePartVolume(part)).toBeCloseTo(51 * 1.5, 2);
     }
 
-    // Concave U-slot notched rectangle
+    // Concave U-slot notched rectangle: 12" x 5" minus 4" x 3" notch -> area = 48 sq in
     const uDoc = docFromPolygon([
       { x: 0, y: 0 },
       { x: 12, y: 0 },
@@ -340,15 +354,27 @@ describe('Drawing -> Cut DSL export engine', () => {
     ]);
     const uHit = hitTestDrawingExportTarget(uDoc, 2, 1);
     expect(uHit?.kind).toBe('polygon');
-    const uRes = analyzeExportTarget(uHit!);
-    expect(uRes.ok).toBe(false);
-    if (!uRes.ok) {
-      expect(uRes.reasons.join(' ').toLowerCase()).toMatch(/concave|slot/);
+    const uRes = analyzeExportTarget(uHit!, uDoc);
+    expect(uRes.ok).toBe(true);
+    if (uRes.ok) {
+      const dsl = uRes.buildDsl('u_notched');
+      expect(dsl).toContain('cutout');
+      const extVars = new Map<string, ExternalVariable>(
+        extractDrawingVariables(uRes.updatedDrawing ?? uDoc).map((v) => [
+          v.name,
+          { value: v.value, unit: v.unit },
+        ]),
+      );
+      const evalRes = evaluateCutScript(dsl, DEFAULT_KERF, { externalVars: extVars });
+      expect(evalRes.diagnostics).toEqual([]);
+      const part = evalRes.parts.get('u_notched')!;
+      expect(part).toBeDefined();
+      expect(computePartVolume(part)).toBeCloseTo(48 * 1.5, 2);
     }
   });
 
-  it('7. rejects a polygon with an interior rectangular hole or disconnected interior line', () => {
-    // Outer 20x10 rectangle with inner 6x4 rectangular cutout
+  it('7. exports a board with an interior rectangular through-slot as cutout and still rejects disconnected interior slits', () => {
+    // Outer 20x10 rectangle with inner 6x4 rectangular through-slot -> area = 200 - 24 = 176 sq in
     const doc = createEmptyDrawing();
     addPolygonToDrawing(
       doc,
@@ -371,19 +397,33 @@ describe('Drawing -> Cut DSL export engine', () => {
       'hole',
     );
 
-    // Click in the solid annulus between outer and inner rectangles -> picks outer face with hasHole=true
+    // Click in the solid annulus between outer and inner rectangles -> exports outer board with through cutout
     const hitOuter = hitTestDrawingExportTarget(doc, 2, 2);
     expect(hitOuter?.kind).toBe('polygon');
     if (hitOuter?.kind === 'polygon') {
       expect(hitOuter.region.hasHole).toBe(true);
     }
-    const resOuter = analyzeExportTarget(hitOuter!);
-    expect(resOuter.ok).toBe(false);
-    if (!resOuter.ok) {
-      expect(resOuter.reasons.join(' ').toLowerCase()).toMatch(/hole|cutout/);
+    const resOuter = analyzeExportTarget(hitOuter!, doc);
+    expect(resOuter.ok).toBe(true);
+    if (resOuter.ok) {
+      const dsl = resOuter.buildDsl('slotted_panel');
+      expect(dsl).toContain('cutout x 7" z 3" size 6" 4"');
+      const extVars = new Map<string, ExternalVariable>(
+        extractDrawingVariables(resOuter.updatedDrawing ?? doc).map((v) => [
+          v.name,
+          { value: v.value, unit: v.unit },
+        ]),
+      );
+      const evalRes = evaluateCutScript(dsl, DEFAULT_KERF, { externalVars: extVars });
+      expect(evalRes.diagnostics).toEqual([]);
+      const part = evalRes.parts.get('slotted_panel')!;
+      expect(part).toBeDefined();
+      expect(part.dimensions.length).toBeCloseTo(20, 3);
+      expect(part.dimensions.width).toBeCloseTo(10, 3);
+      expect(computePartVolume(part)).toBeCloseTo(176 * 1.5, 2);
     }
 
-    // Disconnected interior line segment inside a rectangle also marks hasHole=true
+    // Disconnected open interior slit line inside a rectangle is STILL rejected
     const slitDoc = createParametricRectangle(createEmptyDrawing(), 0, 0, 16, 5.5).doc;
     slitDoc.points.push({ id: 's1', x: 5, y: 2.75 }, { id: 's2', x: 11, y: 2.75 });
     slitDoc.lines.push({ id: 'slit', p1Id: 's1', p2Id: 's2' });
@@ -392,10 +432,10 @@ describe('Drawing -> Cut DSL export engine', () => {
     if (slitHit?.kind === 'polygon') {
       expect(slitHit.region.hasHole).toBe(true);
     }
-    const slitRes = analyzeExportTarget(slitHit!);
+    const slitRes = analyzeExportTarget(slitHit!, slitDoc);
     expect(slitRes.ok).toBe(false);
     if (!slitRes.ok) {
-      expect(slitRes.reasons.join(' ').toLowerCase()).toMatch(/hole|cutout/);
+      expect(slitRes.reasons.join(' ').toLowerCase()).toMatch(/slit|cutout|hole/);
     }
   });
 
@@ -1045,6 +1085,344 @@ rip 2 1/2" from back as rail
       expect(analysis.updatedDrawing!.lines.length).toBeLessThanOrEqual(
         lineCountBefore + 1,
       );
+    }
+  });
+
+  it('exports side-elevation 36" x 1 1/2" board with 3/4" end & center T half-lap notches On Edge as 2x4 (plus bottom notch roll 180 and through-slot roll 90)', () => {
+    // 36" x 1.5" side elevation:
+    // - Left end half-lap notch on top edge: x in [0, 3.5], y in [0.75, 1.5] (depth 3/4")
+    // - Center T half-lap notch on top edge: x in [16.25, 19.75], y in [0.75, 1.5] (depth 3/4")
+    const sideDoc = docFromPolygon([
+      { x: 0, y: 0 },
+      { x: 36, y: 0 },
+      { x: 36, y: 1.5 },
+      { x: 19.75, y: 1.5 },
+      { x: 19.75, y: 0.75 },
+      { x: 16.25, y: 0.75 },
+      { x: 16.25, y: 1.5 },
+      { x: 3.5, y: 1.5 },
+      { x: 3.5, y: 0.75 },
+      { x: 0, y: 0.75 },
+    ]);
+
+    const hit = hitTestDrawingExportTarget(sideDoc, 10, 0.5);
+    expect(hit?.kind).toBe('polygon');
+    if (!hit || hit.kind !== 'polygon') return;
+
+    // Flat default detects canExportOnEdge = true
+    const flatAnalysis = analyzeExportTarget(hit, sideDoc, '', {
+      thicknessFamily: '2x',
+      orientation: 'flat',
+    });
+    expect(flatAnalysis.ok).toBe(true);
+    if (!flatAnalysis.ok) return;
+    expect(flatAnalysis.canExportOnEdge).toBe(true);
+    expect(flatAnalysis.availableOnEdgeStocks).toEqual([
+      '2x4',
+      '2x6',
+      '2x8',
+      '2x10',
+      '2x12',
+    ]);
+
+    // Export On Edge as 2x4 -> emits two full-width dados of depth 3/4"
+    const onEdgeAnalysis = analyzeExportTarget(hit, sideDoc, '', {
+      thicknessFamily: '2x',
+      orientation: 'on-edge',
+      onEdgeStockLabel: '2x4',
+    });
+    expect(onEdgeAnalysis.ok).toBe(true);
+    if (!onEdgeAnalysis.ok) return;
+
+    expect(onEdgeAnalysis.stockLabel).toBe('2x4');
+    expect(onEdgeAnalysis.orientation).toBe('on-edge');
+    expect(onEdgeAnalysis.canExportOnEdge).toBe(true);
+    expect(onEdgeAnalysis.partLength).toBeCloseTo(36, 4);
+    expect(onEdgeAnalysis.partWidth).toBeCloseTo(3.5, 4);
+    expect(onEdgeAnalysis.partThickness).toBeCloseTo(1.5, 4);
+
+    const dsl = onEdgeAnalysis.buildDsl('half_lap_rail');
+    expect(dsl).toContain('stock 2x4');
+    expect(dsl).toContain('dado 0" width 3 1/2" depth 3/4"');
+    expect(dsl).toContain('dado 16 1/4" width 3 1/2" depth 3/4"');
+
+    const extVars = new Map<string, ExternalVariable>(
+      extractDrawingVariables(onEdgeAnalysis.updatedDrawing ?? sideDoc).map(
+        (v) => [v.name, { value: v.value, unit: v.unit }],
+      ),
+    );
+    const evalRes = evaluateCutScript(dsl, DEFAULT_KERF, { externalVars: extVars });
+    expect(evalRes.diagnostics).toEqual([]);
+    const part = evalRes.parts.get('half_lap_rail')!;
+    expect(part).toBeDefined();
+    const expectedVol = (36 * 1.5 - 3.5 * 0.75 - 3.5 * 0.75) * 3.5; // 170.625 in³
+    expect(computePartVolume(part)).toBeCloseTo(expectedVol, 2);
+
+    // Side elevation with top notch + bottom notch + interior through-slot -> emits roll 180 + dado and roll 90 + cutout
+    const fullSideDoc = docFromPolygon([
+      { x: 0, y: 0 },
+      { x: 24, y: 0 },
+      { x: 24, y: 0.75 },
+      { x: 28, y: 0.75 },
+      { x: 28, y: 0 },
+      { x: 36, y: 0 },
+      { x: 36, y: 1.5 },
+      { x: 12, y: 1.5 },
+      { x: 12, y: 0.75 },
+      { x: 8, y: 0.75 },
+      { x: 8, y: 1.5 },
+      { x: 0, y: 1.5 },
+    ]);
+    // Interior through-slot x in [15, 19], y in [0.5, 1.0]
+    addPolygonToDrawing(
+      fullSideDoc,
+      [
+        { x: 15, y: 0.5 },
+        { x: 19, y: 0.5 },
+        { x: 19, y: 1.0 },
+        { x: 15, y: 1.0 },
+      ],
+      'slot',
+    );
+    const fullHit = hitTestDrawingExportTarget(fullSideDoc, 4, 0.75);
+    expect(fullHit?.kind).toBe('polygon');
+    const fullEdge = analyzeExportTarget(fullHit!, fullSideDoc, '', {
+      thicknessFamily: '2x',
+      orientation: 'on-edge',
+      onEdgeStockLabel: '2x6',
+    });
+    expect(fullEdge.ok).toBe(true);
+    if (fullEdge.ok) {
+      const fullDsl = fullEdge.buildDsl('beam_complex');
+      expect(fullDsl).toContain('stock 2x6');
+      expect(fullDsl).toContain('dado 8" width 4" depth 3/4"');
+      expect(fullDsl).toContain('roll 180');
+      expect(fullDsl).toContain('dado 24" width 4" depth 3/4"');
+      expect(fullDsl).toMatch(/roll (90|-90)/);
+      expect(fullDsl).toContain('cutout x 15" z 1/2" size 4" 1/2"');
+
+      const ext = new Map<string, ExternalVariable>(
+        extractDrawingVariables(fullEdge.updatedDrawing ?? fullSideDoc).map(
+          (v) => [v.name, { value: v.value, unit: v.unit }],
+        ),
+      );
+      const ev = evaluateCutScript(fullDsl, DEFAULT_KERF, { externalVars: ext });
+      expect(ev.diagnostics).toEqual([]);
+      const p = ev.parts.get('beam_complex')!;
+      const expVol = (36 * 1.5 - 4 * 0.75 - 4 * 0.75 - 4 * 0.5) * 5.5;
+      expect(computePartVolume(p)).toBeCloseTo(expVol, 2);
+    }
+  });
+
+  it('exports plan-view 1x10 board with depth-tagged 3/8" dado strip & 3/8" back groove using 1x thickness (including variable-bound depth)', () => {
+    // 36" x 9.25" (1x10) board split by:
+    // - full-width 3/4" dado strip at x in [10, 10.75]
+    // - full-length 3/8" back groove along top/back edge y in [8.875, 9.25]
+    const doc = createEmptyDrawing();
+    addPolygonToDrawing(
+      doc,
+      [
+        { x: 0, y: 0 },
+        { x: 36, y: 0 },
+        { x: 36, y: 9.25 },
+        { x: 0, y: 9.25 },
+      ],
+      'board',
+    );
+    // Vertical dado divider lines across full width
+    doc.points.push(
+      { id: 'd_b1', x: 10, y: 0 },
+      { id: 'd_t1', x: 10, y: 9.25 },
+      { id: 'd_b2', x: 10.75, y: 0 },
+      { id: 'd_t2', x: 10.75, y: 9.25 },
+      // Horizontal groove divider line across full length
+      { id: 'g_l', x: 0, y: 8.875 },
+      { id: 'g_r', x: 36, y: 8.875 },
+    );
+    doc.lines.push(
+      { id: 'dado_l', p1Id: 'd_b1', p2Id: 'd_t1' },
+      { id: 'dado_r', p1Id: 'd_b2', p2Id: 'd_t2' },
+      { id: 'groove_line', p1Id: 'g_l', p2Id: 'g_r' },
+    );
+
+    // Tag the dado strip sub-faces and back groove sub-faces with depth = 3/8"
+    const regions = extractPlanarRegions(doc);
+    expect(regions).toHaveLength(6);
+    doc.regionDepths = [];
+    let rdIdx = 0;
+    for (const r of regions) {
+      const inDado = r.centroid.x > 10 && r.centroid.x < 10.75;
+      const inGroove = r.centroid.y > 8.875;
+      if (inDado || inGroove) {
+        doc.regionDepths.push({
+          id: `rd-${rdIdx++}`,
+          edgeIds: r.edgeIds,
+          depth: 0.375,
+        });
+      }
+    }
+    expect(doc.regionDepths).toHaveLength(4);
+
+    // Click inside the left solid panel -> merges the whole 36" x 9.25" board with its dado & groove!
+    const hit = hitTestDrawingExportTarget(doc, 4, 4);
+    expect(hit?.kind).toBe('polygon');
+    if (!hit || hit.kind !== 'polygon') return;
+
+    const analysis = analyzeExportTarget(hit, doc, '', {
+      thicknessFamily: '1x',
+      orientation: 'flat',
+    });
+    expect(analysis.ok).toBe(true);
+    if (!analysis.ok) return;
+
+    expect(analysis.stockLabel).toBe('1x10');
+    expect(analysis.partLength).toBeCloseTo(36, 4);
+    expect(analysis.partWidth).toBeCloseTo(9.25, 4);
+    expect(analysis.partThickness).toBeCloseTo(0.75, 4);
+    expect(analysis.needsRip).toBe(false);
+
+    const dsl = analysis.buildDsl('case_side');
+    expect(dsl).toContain('stock 1x10');
+    expect(dsl).toContain('dado 10" width 3/4" depth 3/8"');
+    expect(dsl).toContain('groove 0" width 3/8" depth 3/8" from back');
+
+    const extVars = new Map<string, ExternalVariable>(
+      extractDrawingVariables(analysis.updatedDrawing ?? doc).map((v) => [
+        v.name,
+        { value: v.value, unit: v.unit },
+      ]),
+    );
+    const evalRes = evaluateCutScript(dsl, DEFAULT_KERF, { externalVars: extVars });
+    expect(evalRes.diagnostics).toEqual([]);
+    const part = evalRes.parts.get('case_side')!;
+    expect(part).toBeDefined();
+    // Exact 3D volume: 36*9.25*0.75 - (0.75*9.25 + 36*0.375 - 0.75*0.375)*0.375
+    const unionPocketArea = 0.75 * 9.25 + 36 * 0.375 - 0.75 * 0.375;
+    const expectedVol = 36 * 9.25 * 0.75 - unionPocketArea * 0.375;
+    expect(computePartVolume(part)).toBeCloseTo(expectedVol, 2);
+
+    // Also test binding a named Drawing length variable `dado_d` to the pocket depth
+    doc.points.push({ id: 'v_a', x: 0, y: -4 }, { id: 'v_b', x: 0.375, y: -4 });
+    doc.lines.push({ id: 'v_ln', p1Id: 'v_a', p2Id: 'v_b', construction: true });
+    doc.constraints.push({
+      id: 'cn_dado_d',
+      kind: 'length',
+      entityIds: ['v_ln'],
+      value: 0.375,
+      name: 'dado_d',
+    });
+    doc.regionDepths = doc.regionDepths.map((rd) => ({ ...rd, varName: 'dado_d' }));
+
+    const varAnalysis = analyzeExportTarget(hit, doc, '', {
+      thicknessFamily: '1x',
+      orientation: 'flat',
+    });
+    expect(varAnalysis.ok).toBe(true);
+    if (varAnalysis.ok) {
+      const varDsl = varAnalysis.buildDsl('case_side_var');
+      expect(varDsl).toContain('dado 10" width 3/4" depth dado_d');
+      expect(varDsl).toContain('groove 0" width 3/8" depth dado_d from back');
+      const extVars2 = new Map<string, ExternalVariable>(
+        extractDrawingVariables(varAnalysis.updatedDrawing ?? doc).map((v) => [
+          v.name,
+          { value: v.value, unit: v.unit },
+        ]),
+      );
+      const evalRes2 = evaluateCutScript(varDsl, DEFAULT_KERF, {
+        externalVars: extVars2,
+      });
+      expect(evalRes2.diagnostics).toEqual([]);
+      expect(computePartVolume(evalRes2.parts.get('case_side_var')!)).toBeCloseTo(
+        expectedVol,
+        2,
+      );
+    }
+  });
+
+  it('exports a 24" x 3.5" board with a 45° mitered right end and a 3/8" partial dado with exact clipped 3D volume match', () => {
+    // 24" long-point x 3.5" wide 2x4 with 45° mitered right end (20.5, 3.5) -> (24, 0)
+    // plus a full-width 3/4" dado strip at x in [8, 8.75] tagged depth = 3/8"
+    const doc = createEmptyDrawing();
+    addPolygonToDrawing(
+      doc,
+      [
+        { x: 0, y: 0 },
+        { x: 24, y: 0 },
+        { x: 20.5, y: 3.5 },
+        { x: 0, y: 3.5 },
+      ],
+      'miter_board',
+    );
+    doc.points.push(
+      { id: 'md_b1', x: 8, y: 0 },
+      { id: 'md_t1', x: 8, y: 3.5 },
+      { id: 'md_b2', x: 8.75, y: 0 },
+      { id: 'md_t2', x: 8.75, y: 3.5 },
+    );
+    doc.lines.push(
+      { id: 'md_l', p1Id: 'md_b1', p2Id: 'md_t1' },
+      { id: 'md_r', p1Id: 'md_b2', p2Id: 'md_t2' },
+    );
+
+    const regions = extractPlanarRegions(doc);
+    expect(regions).toHaveLength(3);
+    const dadoRegion = regions.find(
+      (r) => r.centroid.x > 8 && r.centroid.x < 8.75,
+    )!;
+    expect(dadoRegion).toBeDefined();
+    doc.regionDepths = [
+      { id: 'rd-miter-dado', edgeIds: dadoRegion.edgeIds, depth: 0.375 },
+    ];
+
+    const hit = hitTestDrawingExportTarget(doc, 4, 1.75);
+    expect(hit?.kind).toBe('polygon');
+    const analysis = analyzeExportTarget(hit!, doc);
+    expect(analysis.ok).toBe(true);
+    if (!analysis.ok) return;
+
+    expect(analysis.stockLabel).toBe('2x4');
+    expect(analysis.partLength).toBeCloseTo(24, 3);
+    expect(analysis.partWidth).toBeCloseTo(3.5, 3);
+    expect(analysis.maxMiterDeg).toBeCloseTo(45, 2);
+
+    const dsl = analysis.buildDsl('miter_dado_rail');
+    expect(dsl).toContain('stock 2x4');
+    expect(dsl).toMatch(/crosscut .+ miter /);
+    expect(dsl).toContain('dado 8" width 3/4" depth 3/8"');
+
+    const extVars = new Map<string, ExternalVariable>(
+      extractDrawingVariables(analysis.updatedDrawing ?? doc).map((v) => [
+        v.name,
+        { value: v.value, unit: v.unit },
+      ]),
+    );
+    const evalRes = evaluateCutScript(dsl, DEFAULT_KERF, { externalVars: extVars });
+    expect(evalRes.diagnostics).toEqual([]);
+    const part = evalRes.parts.get('miter_dado_rail')!;
+    expect(part).toBeDefined();
+    // Exact 3D volume: trapezoid area (24 + 20.5)/2 * 3.5 * 1.5 - dado (0.75 * 3.5 * 0.375)
+    const expectedVol = ((24 + 20.5) / 2) * 3.5 * 1.5 - 0.75 * 3.5 * 0.375;
+    expect(computePartVolume(part)).toBeCloseTo(expectedVol, 2);
+  });
+
+  it('rejects a non-orthogonal angled concave notch with a clear concave error', () => {
+    // 18" x 5.5" board with an angled 45° V-notch cut into the top edge
+    const vNotchDoc = docFromPolygon([
+      { x: 0, y: 0 },
+      { x: 18, y: 0 },
+      { x: 18, y: 5.5 },
+      { x: 11, y: 5.5 },
+      { x: 9, y: 3.5 },
+      { x: 7, y: 5.5 },
+      { x: 0, y: 5.5 },
+    ]);
+
+    const hit = hitTestDrawingExportTarget(vNotchDoc, 3, 2);
+    expect(hit?.kind).toBe('polygon');
+    const res = analyzeExportTarget(hit!, vNotchDoc);
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.reasons.join(' ').toLowerCase()).toContain('concave');
     }
   });
 });

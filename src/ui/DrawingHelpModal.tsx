@@ -71,9 +71,14 @@ const SHORTCUT_SECTIONS: ReadonlyArray<ShortcutSection> = [
         detail: 'Clears selection & opens the 9 pure geometric constraints below — press a single key (or click) to pick entities, Esc / Space to cancel',
       },
       {
+        keys: ['U'],
+        label: 'Pocket Depth',
+        detail: 'Tag partial or through cut depth on closed regions (optionally bound to a named Drawing variable) for dado, groove, and cutout export',
+      },
+      {
         keys: ['X'],
         label: 'Export Shape to Cut Editor',
-        detail: 'Click inside a closed convex shape to synthesize parametric 2x2–2x12 Cut DSL with live-linked L1/A1 Drawing variables',
+        detail: 'Click inside a closed shape to synthesize parametric 1x/2x Cut DSL (Flat or On Edge side profile) with dados, grooves, cutouts, and live L1/A1 variables',
       },
     ],
   },

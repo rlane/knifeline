@@ -5,6 +5,7 @@ import type {
   DrawingDocument,
   DrawingLine,
   DrawingPoint,
+  DrawingRegionDepth,
   DrawingText,
   DrawingVariable,
 } from '../types';
@@ -178,13 +179,40 @@ export function createEmptyDrawing(): DrawingDocument {
   };
 }
 
+export function canonicalizeRegionEdgeIds(edgeIds: readonly string[]): string[] {
+  const unique = new Set<string>();
+  for (const id of edgeIds) {
+    if (typeof id === 'string' && id.trim().length > 0) {
+      unique.add(id);
+    }
+  }
+  return Array.from(unique).sort();
+}
+
+export function getRegionEdgeKey(edgeIds: readonly string[]): string {
+  return canonicalizeRegionEdgeIds(edgeIds).join('|');
+}
+
+export function cloneDrawingRegionDepth(rd: DrawingRegionDepth): DrawingRegionDepth {
+  const copy: DrawingRegionDepth = {
+    id: rd.id,
+    edgeIds: [...rd.edgeIds],
+    depth: rd.depth,
+  };
+  if (rd.varName !== undefined) {
+    copy.varName = rd.varName;
+  }
+  return copy;
+}
+
 export function isDrawingEmpty(doc: DrawingDocument): boolean {
   return (
     doc.points.length === 0 &&
     doc.lines.length === 0 &&
     doc.circles.length === 0 &&
     doc.texts.length === 0 &&
-    doc.constraints.length === 0
+    doc.constraints.length === 0 &&
+    (doc.regionDepths?.length ?? 0) === 0
   );
 }
 
@@ -206,7 +234,7 @@ export function cloneDrawingConstraint(c: DrawingConstraint): DrawingConstraint 
 }
 
 export function cloneDrawingDocument(doc: DrawingDocument): DrawingDocument {
-  return {
+  const cloned: DrawingDocument = {
     points: doc.points.map((p) => ({ id: p.id, x: p.x, y: p.y })),
     lines: doc.lines.map((l) => {
       const copy: DrawingLine = { id: l.id, p1Id: l.p1Id, p2Id: l.p2Id };
@@ -229,6 +257,10 @@ export function cloneDrawingDocument(doc: DrawingDocument): DrawingDocument {
       step: doc.gridSnap.step,
     },
   };
+  if (doc.regionDepths !== undefined) {
+    cloned.regionDepths = doc.regionDepths.map(cloneDrawingRegionDepth);
+  }
+  return cloned;
 }
 
 export function buildEntityMaps(doc: DrawingDocument): DrawingEntityMaps {
@@ -1001,7 +1033,7 @@ export function deleteDrawingEntities(
     )
     .map(cloneDrawingConstraint);
 
-  return {
+  const result: DrawingDocument = {
     points: survivingPoints,
     lines: survivingLines.map((l) => {
       const copy: DrawingLine = { id: l.id, p1Id: l.p1Id, p2Id: l.p2Id };
@@ -1024,4 +1056,17 @@ export function deleteDrawingEntities(
       step: doc.gridSnap.step,
     },
   };
+
+  if (doc.regionDepths !== undefined) {
+    const survivingRegionDepths = doc.regionDepths
+      .filter(
+        (rd) =>
+          !deleteSet.has(rd.id) &&
+          rd.edgeIds.every((eid) => !removedLineIds.has(eid)),
+      )
+      .map(cloneDrawingRegionDepth);
+    result.regionDepths = survivingRegionDepths;
+  }
+
+  return result;
 }

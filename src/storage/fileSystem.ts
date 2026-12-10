@@ -1,5 +1,8 @@
 import { ASSEMBLY_CONSTRAINT_KIND_SET } from '../assembly/constraints';
-import { DRAWING_CONSTRAINT_KIND_SET } from '../drawing/geometry';
+import {
+  canonicalizeRegionEdgeIds,
+  DRAWING_CONSTRAINT_KIND_SET,
+} from '../drawing/geometry';
 import type {
   AngleSnapSettings,
   AssemblyConstraint,
@@ -11,6 +14,7 @@ import type {
   DrawingDocument,
   DrawingLine,
   DrawingPoint,
+  DrawingRegionDepth,
   DrawingText,
   GridSnapSettings,
   PartInstance,
@@ -383,7 +387,77 @@ function validateDrawingDocument(raw: unknown): DrawingDocument {
     );
   }
 
-  return {
+  let regionDepths: DrawingRegionDepth[] | undefined;
+  if (raw.regionDepths !== undefined) {
+    if (!Array.isArray(raw.regionDepths)) {
+      throw new ProjectValidationError(
+        'Invalid project file: "drawing.regionDepths" must be an array.',
+      );
+    }
+    regionDepths = raw.regionDepths.map((item, index) => {
+      const path = `drawing.regionDepths[${index}]`;
+      if (!isPlainObject(item)) {
+        throw new ProjectValidationError(
+          `Invalid project file: "${path}" must be an object.`,
+        );
+      }
+      if (typeof item.id !== 'string' || item.id.trim().length === 0) {
+        throw new ProjectValidationError(
+          `Invalid project file: "${path}.id" must be a non-empty string.`,
+        );
+      }
+      if (
+        !Array.isArray(item.edgeIds) ||
+        item.edgeIds.length === 0 ||
+        !item.edgeIds.every(
+          (eid): eid is string => typeof eid === 'string' && lineIds.has(eid),
+        )
+      ) {
+        throw new ProjectValidationError(
+          `Invalid project file: "${path}.edgeIds" must be a non-empty array of valid drawing line IDs.`,
+        );
+      }
+      let depth: number | 'through';
+      if (item.depth === 'through') {
+        depth = 'through';
+      } else if (isPositiveFiniteNumber(item.depth)) {
+        depth = item.depth;
+      } else {
+        throw new ProjectValidationError(
+          `Invalid project file: "${path}.depth" must be "through" or a positive finite number.`,
+        );
+      }
+      let varName: string | undefined;
+      if (item.varName !== undefined) {
+        if (typeof item.varName !== 'string') {
+          throw new ProjectValidationError(
+            `Invalid project file: "${path}.varName" must be a string.`,
+          );
+        }
+        const trimmedVar = item.varName.trim();
+        if (trimmedVar.length > 0) {
+          if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(trimmedVar)) {
+            throw new ProjectValidationError(
+              `Invalid project file: "${path}.varName" must be a valid variable identifier.`,
+            );
+          }
+          varName = trimmedVar;
+        }
+      }
+
+      const validated: DrawingRegionDepth = {
+        id: item.id,
+        edgeIds: canonicalizeRegionEdgeIds(item.edgeIds),
+        depth,
+      };
+      if (varName !== undefined) {
+        validated.varName = varName;
+      }
+      return validated;
+    });
+  }
+
+  const doc: DrawingDocument = {
     points,
     lines,
     circles,
@@ -394,6 +468,10 @@ function validateDrawingDocument(raw: unknown): DrawingDocument {
       step: raw.gridSnap.step,
     },
   };
+  if (regionDepths !== undefined) {
+    doc.regionDepths = regionDepths;
+  }
+  return doc;
 }
 
 function validateVec3Tuple(

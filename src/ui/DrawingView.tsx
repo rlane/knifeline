@@ -9,11 +9,15 @@ import {
 } from 'react';
 import {
   analyzeExportTarget,
+  extractPlanarRegions,
+  findPlanarRegionAtPoint,
   hitTestDrawingExportTarget,
   type DrawingExportAnalysis,
   type DrawingExportError,
+  type DrawingExportOptions,
   type DrawingExportSuccess,
   type ExportHitTarget,
+  type PlanarRegion,
 } from '../drawing/exportToCutDsl';
 import {
   buildEntityMaps,
@@ -21,6 +25,7 @@ import {
   evaluateConstraintValue,
   getConstraintAnchor,
   getConstraintReferencedEntityIds,
+  getRegionEdgeKey,
   isMeasurableConstraintKind,
   projectPointOntoLine,
   resolvePointAndLine,
@@ -58,6 +63,7 @@ export interface DrawingTestHelper {
     circles: DrawingDocument['circles'];
     texts: DrawingDocument['texts'];
     constraints: DrawingDocument['constraints'];
+    regionDepths: NonNullable<DrawingDocument['regionDepths']>;
     status: 'solved' | 'conflicted';
     conflictedIds: string[];
     selectedIds: string[];
@@ -1062,8 +1068,19 @@ interface RectDraft {
   y: number;
 }
 
+interface PocketPopoverState {
+  edgeIds: string[];
+  existingId: string | null;
+  centroidWorld: { x: number; y: number };
+  mode: 'partial' | 'through';
+  depthDraft: string;
+  varName: string;
+  error: string | null;
+}
+
 export function DrawingView() {
   const drawing = useProjectStore((s) => s.drawing);
+  const drawingVariables = useProjectStore((s) => s.drawingVariables);
   const editRevision = useProjectStore((s) => s.editRevision);
   const cutScript = useProjectStore((s) => s.cutScript);
   const drawingSolve = useProjectStore((s) => s.drawingSolve);
@@ -1118,6 +1135,10 @@ export function DrawingView() {
   const deleteDrawingConstraint = useProjectStore(
     (s) => s.deleteDrawingConstraint,
   );
+  const setDrawingRegionDepth = useProjectStore((s) => s.setDrawingRegionDepth);
+  const removeDrawingRegionDepth = useProjectStore(
+    (s) => s.removeDrawingRegionDepth,
+  );
   const deleteSelectedDrawingEntities = useProjectStore(
     (s) => s.deleteSelectedDrawingEntities,
   );
@@ -1141,12 +1162,54 @@ export function DrawingView() {
     target: ExportHitTarget;
     analysis: DrawingExportAnalysis;
   } | null>(null);
-  const [exportModalAnalysis, setExportModalAnalysis] =
-    useState<DrawingExportSuccess | null>(null);
+  const [exportModalTarget, setExportModalTarget] =
+    useState<ExportHitTarget | null>(null);
+  const [exportOptions, setExportOptions] = useState<DrawingExportOptions>({
+    thicknessFamily: '2x',
+    orientation: 'flat',
+  });
   const [exportErrorDialog, setExportErrorDialog] =
     useState<DrawingExportError | null>(null);
-  const closeExportModal = useCallback(() => setExportModalAnalysis(null), []);
+
+  // Pocket Depth (`U`) hover & popover states
+  const [hoveredPocketRegion, setHoveredPocketRegion] =
+    useState<PlanarRegion | null>(null);
+  const [pocketPopover, setPocketPopover] =
+    useState<PocketPopoverState | null>(null);
+  const pocketInputRef = useRef<HTMLInputElement | null>(null);
+
+  const exportModalAnalysis = useMemo<DrawingExportSuccess | null>(() => {
+    if (!exportModalTarget) return null;
+    const res = analyzeExportTarget(
+      exportModalTarget,
+      drawing,
+      cutScript,
+      exportOptions,
+    );
+    return res.ok ? res : null;
+  }, [cutScript, drawing, exportModalTarget, exportOptions]);
+
+  const closeExportModal = useCallback(() => setExportModalTarget(null), []);
   const closeExportError = useCallback(() => setExportErrorDialog(null), []);
+  const handleChangeExportOptions = useCallback(
+    (next: DrawingExportOptions) => {
+      if (!exportModalTarget) return;
+      const probe = analyzeExportTarget(
+        exportModalTarget,
+        drawing,
+        cutScript,
+        next,
+      );
+      if (probe.ok) {
+        setExportOptions(next);
+      } else {
+        setStatusToast(
+          probe.reasons[0] ?? 'Selected export option is not supported for this shape.',
+        );
+      }
+    },
+    [cutScript, drawing, exportModalTarget],
+  );
   const handleConfirmExport = useCallback(
     (partName: string) => {
       if (!exportModalAnalysis) return;
@@ -1155,7 +1218,7 @@ export function DrawingView() {
         cutScript,
         drawing,
       );
-      setExportModalAnalysis(null);
+      setExportModalTarget(null);
       setHoveredExport(null);
       appendCutScriptBlock(plan.dsl, plan.updatedDrawing);
     },
@@ -1262,11 +1325,98 @@ export function DrawingView() {
     [cutScript, drawing, exportAnalysisCache],
   );
 
+  const lengthDrawingVariables = useMemo(
+    () => drawingVariables.filter((v) => v.unit === 'length' && v.value > 0),
+    [drawingVariables],
+  );
+
+  const lengthVarValueByName = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const v of lengthDrawingVariables) {
+      map.set(v.name, v.value);
+    }
+    return map;
+  }, [lengthDrawingVariables]);
+
+  const hasRegionDepths = (drawing.regionDepths?.length ?? 0) > 0;
+  const planarRegions = useMemo<PlanarRegion[]>(() => {
+    if (!hasRegionDepths && drawingTool !== 'pocket') return [];
+    return extractPlanarRegions(drawing);
+  }, [drawing, drawingTool, hasRegionDepths]);
+
+  const taggedPocketRegions = useMemo(() => {
+    const rds = drawing.regionDepths ?? [];
+    if (rds.length === 0 || planarRegions.length === 0) return [];
+    const byKey = new Map<string, PlanarRegion>();
+    for (const r of planarRegions) {
+      byKey.set(getRegionEdgeKey(r.edgeIds), r);
+    }
+    const items: Array<{
+      id: string;
+      edgeIds: string[];
+      depth: number | 'through';
+      resolvedDepth: number | 'through';
+      varName?: string;
+      label: string;
+      region: PlanarRegion;
+    }> = [];
+    for (const rd of rds) {
+      const region = byKey.get(getRegionEdgeKey(rd.edgeIds));
+      if (!region) continue;
+      if (rd.depth === 'through') {
+        items.push({
+          id: rd.id,
+          edgeIds: rd.edgeIds,
+          depth: 'through',
+          resolvedDepth: 'through',
+          label: '↓ Through',
+          region,
+        });
+      } else {
+        const liveVal =
+          rd.varName !== undefined
+            ? lengthVarValueByName.get(rd.varName)
+            : undefined;
+        const resolved = liveVal !== undefined ? liveVal : rd.depth;
+        const formatted = isExactFractionInch(resolved, 16)
+          ? formatInches(resolved, 16)
+          : formatDecimalInches(resolved, 3);
+        const label =
+          rd.varName && liveVal !== undefined
+            ? `↓ ${rd.varName} (${formatted})`
+            : `↓ ${formatted}`;
+        items.push({
+          id: rd.id,
+          edgeIds: rd.edgeIds,
+          depth: rd.depth,
+          resolvedDepth: resolved,
+          varName: rd.varName && liveVal !== undefined ? rd.varName : undefined,
+          label,
+          region,
+        });
+      }
+    }
+    return items;
+  }, [drawing.regionDepths, lengthVarValueByName, planarRegions]);
+
   useEffect(() => {
     if (drawingTool !== 'export') {
       setHoveredExport(null);
     }
+    if (drawingTool !== 'pocket') {
+      setHoveredPocketRegion(null);
+      setPocketPopover(null);
+    }
   }, [drawingTool, drawing]);
+
+  useEffect(() => {
+    if (!pocketPopover || pocketPopover.mode !== 'partial') return;
+    const frame = requestAnimationFrame(() => {
+      pocketInputRef.current?.focus();
+      pocketInputRef.current?.select();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [pocketPopover?.edgeIds.join('|'), pocketPopover?.mode]);
 
   const entityTagMap = useMemo(() => {
     const tags = new Map<string, string>();
@@ -1417,6 +1567,7 @@ export function DrawingView() {
           circles: st.drawing.circles,
           texts: st.drawing.texts,
           constraints: st.drawing.constraints,
+          regionDepths: st.drawing.regionDepths ?? [],
           status: st.drawingSolve.status,
           conflictedIds: st.drawingSolve.conflictedIds,
           selectedIds: st.drawingSelectedIds,
@@ -1874,6 +2025,10 @@ export function DrawingView() {
           setCanvasBadgeEdit(null);
           return;
         }
+        if (pocketPopover) {
+          setPocketPopover(null);
+          return;
+        }
         const st = useProjectStore.getState();
         if (st.drawingConstraintSubmode || isConstraintTool(st.drawingTool)) {
           handleExitConstraintSubmode();
@@ -1962,6 +2117,10 @@ export function DrawingView() {
           event.preventDefault();
           handleEnterConstraintSubmode();
           break;
+        case 'u':
+          event.preventDefault();
+          activateDrawTool('pocket');
+          break;
         case 'x':
           event.preventDefault();
           activateDrawTool('export');
@@ -2020,6 +2179,7 @@ export function DrawingView() {
     handleToggleConstruction,
     lineChain,
     pendingPicks,
+    pocketPopover,
     rectDraft,
     redoDrawing,
     resetDrafts,
@@ -2338,6 +2498,53 @@ export function DrawingView() {
         setCanvasBadgeEdit(null);
       }
 
+      // Pocket Depth tool (`U`)
+      if (drawingTool === 'pocket') {
+        const raw = screenToWorld(sx, sy);
+        const region = findPlanarRegionAtPoint(planarRegions, raw.x, raw.y);
+        if (!region) {
+          setPocketPopover(null);
+          flashStatus('Click inside a closed region to set pocket depth');
+          return;
+        }
+        const key = getRegionEdgeKey(region.edgeIds);
+        const existing = (drawing.regionDepths ?? []).find(
+          (rd) => getRegionEdgeKey(rd.edgeIds) === key,
+        );
+        if (existing) {
+          const isThrough = existing.depth === 'through';
+          const liveVal =
+            !isThrough && existing.varName
+              ? lengthVarValueByName.get(existing.varName)
+              : undefined;
+          const numericDepth =
+            !isThrough ? (liveVal ?? (existing.depth as number)) : 0.375;
+          const draft = isExactFractionInch(numericDepth, 16)
+            ? formatInches(numericDepth, 16)
+            : formatDecimalInches(numericDepth, 3);
+          setPocketPopover({
+            edgeIds: region.edgeIds,
+            existingId: existing.id,
+            centroidWorld: { x: region.centroid.x, y: region.centroid.y },
+            mode: isThrough ? 'through' : 'partial',
+            depthDraft: draft,
+            varName: !isThrough && liveVal !== undefined ? (existing.varName ?? '') : '',
+            error: null,
+          });
+        } else {
+          setPocketPopover({
+            edgeIds: region.edgeIds,
+            existingId: null,
+            centroidWorld: { x: region.centroid.x, y: region.centroid.y },
+            mode: 'partial',
+            depthDraft: '3/8"',
+            varName: '',
+            error: null,
+          });
+        }
+        return;
+      }
+
       // Export shape to Cut Editor tool (`X`)
       if (drawingTool === 'export') {
         const raw = screenToWorld(sx, sy);
@@ -2350,7 +2557,8 @@ export function DrawingView() {
         const analysis = analyzeExportTargetCached(target);
         setHoveredExport({ target, analysis });
         if (analysis.ok) {
-          setExportModalAnalysis(analysis);
+          setExportOptions({ thicknessFamily: '2x', orientation: 'flat' });
+          setExportModalTarget(target);
         } else {
           setExportErrorDialog(analysis);
         }
@@ -2746,9 +2954,11 @@ export function DrawingView() {
       drawingTool,
       flashStatus,
       hitTestEntity,
+      lengthVarValueByName,
       lineChain,
       maps,
       pendingPicks,
+      planarRegions,
       rectDraft,
       screenToWorld,
       selectedSet,
@@ -2861,6 +3071,17 @@ export function DrawingView() {
       }
 
       // Passive hover / snap feedback
+      if (drawingTool === 'pocket') {
+        const raw = screenToWorld(sx, sy);
+        setCursorWorld(raw);
+        setSnappedPointId(null);
+        setSnappedLine(null);
+        setHoveredEntityId(null);
+        const region = findPlanarRegionAtPoint(planarRegions, raw.x, raw.y);
+        setHoveredPocketRegion(region);
+        return;
+      }
+
       if (drawingTool === 'export') {
         const raw = screenToWorld(sx, sy);
         setCursorWorld(raw);
@@ -2919,6 +3140,7 @@ export function DrawingView() {
       lineChain,
       maps,
       pendingPicks,
+      planarRegions,
       pushDrawingSnapshot,
       screenToWorld,
       setDrawingConstraintLabelOffset,
@@ -3879,6 +4101,9 @@ export function DrawingView() {
         ? 'Rectangle (R): Click opposite corner (adds auto H/V constraints)'
         : 'Rectangle (R): Click first corner';
     }
+    if (drawingTool === 'pocket') {
+      return 'Pocket (U): Click inside a closed region to tag partial or through cut depth · Esc to cancel';
+    }
     if (drawingTool === 'export') {
       return 'Click inside a closed shape to export to Cut Editor · Esc to cancel';
     }
@@ -3954,6 +4179,7 @@ export function DrawingView() {
     lineChain,
     maps,
     pendingPicks,
+    pocketPopover,
     rectDraft,
   ]);
 
@@ -4046,6 +4272,68 @@ export function DrawingView() {
   const textEditScreenPos = textEdit
     ? worldToScreen(textEdit.worldX, textEdit.worldY)
     : null;
+
+  const pocketPopoverScreenPos = pocketPopover
+    ? worldToScreen(
+        pocketPopover.centroidWorld.x,
+        pocketPopover.centroidWorld.y,
+      )
+    : null;
+
+  const handleApplyPocketPopover = useCallback(() => {
+    if (!pocketPopover) return;
+    if (pocketPopover.mode === 'through') {
+      setDrawingRegionDepth(pocketPopover.edgeIds, 'through');
+      flashStatus('Tagged region depth: Through');
+      setPocketPopover(null);
+      return;
+    }
+
+    if (pocketPopover.varName) {
+      const liveVal = lengthVarValueByName.get(pocketPopover.varName);
+      if (liveVal !== undefined && liveVal > 0) {
+        setDrawingRegionDepth(
+          pocketPopover.edgeIds,
+          liveVal,
+          pocketPopover.varName,
+        );
+        flashStatus(
+          `Tagged pocket depth: ${pocketPopover.varName} (${formatInches(liveVal, 16)})`,
+        );
+        setPocketPopover(null);
+        return;
+      }
+    }
+
+    const parsed = tryParseLength(pocketPopover.depthDraft);
+    if (!parsed.ok || !Number.isFinite(parsed.value) || parsed.value <= 0) {
+      setPocketPopover((prev) =>
+        prev
+          ? {
+              ...prev,
+              error: 'Enter a positive depth (e.g. 3/8" or 0.5")',
+            }
+          : null,
+      );
+      return;
+    }
+
+    setDrawingRegionDepth(pocketPopover.edgeIds, parsed.value);
+    flashStatus(`Tagged pocket depth: ${formatInches(parsed.value, 16)}`);
+    setPocketPopover(null);
+  }, [
+    flashStatus,
+    lengthVarValueByName,
+    pocketPopover,
+    setDrawingRegionDepth,
+  ]);
+
+  const handleRemovePocketPopover = useCallback(() => {
+    if (!pocketPopover?.existingId) return;
+    removeDrawingRegionDepth(pocketPopover.existingId);
+    flashStatus('Removed pocket depth tag');
+    setPocketPopover(null);
+  }, [flashStatus, pocketPopover, removeDrawingRegionDepth]);
 
   return (
     <div
@@ -4593,7 +4881,8 @@ export function DrawingView() {
           onPointerLeave={() => {
             setCursorWorld(null);
             setHoveredEntityId(null);
-            if (!exportModalAnalysis && !exportErrorDialog) {
+            setHoveredPocketRegion(null);
+            if (!exportModalTarget && !exportErrorDialog) {
               setHoveredExport(null);
             }
             setSnappedPointId(null);
@@ -4670,6 +4959,40 @@ export function DrawingView() {
             >
               <path d="M 8 1 L 0 4 L 8 7 z" fill="#EF4444" />
             </marker>
+            <pattern
+              id="pocket-hatch-partial"
+              width="8"
+              height="8"
+              patternUnits="userSpaceOnUse"
+              patternTransform="rotate(45)"
+            >
+              <line
+                x1="0"
+                y1="0"
+                x2="0"
+                y2="8"
+                stroke="#E08E45"
+                strokeOpacity="0.48"
+                strokeWidth="1.6"
+              />
+            </pattern>
+            <pattern
+              id="pocket-hatch-through"
+              width="8"
+              height="8"
+              patternUnits="userSpaceOnUse"
+              patternTransform="rotate(-45)"
+            >
+              <line
+                x1="0"
+                y1="0"
+                x2="0"
+                y2="8"
+                stroke="#38BDF8"
+                strokeOpacity="0.48"
+                strokeWidth="1.6"
+              />
+            </pattern>
           </defs>
 
           {/* Adaptive World-Inch Grid */}
@@ -4775,6 +5098,38 @@ export function DrawingView() {
               fill="#6A7485"
             />
           </g>
+
+          {/* Hatched Pocket Depth Region Fills (rendered beneath geometry lines) */}
+          {taggedPocketRegions.length > 0 && (
+            <g pointerEvents="none" data-testid="drawing-pocket-regions">
+              {taggedPocketRegions.map((item) => {
+                const isThrough = item.depth === 'through';
+                const pointsAttr = item.region.polygon
+                  .map((p) => {
+                    const s = worldToScreen(p.x, p.y);
+                    return `${s.x.toFixed(1)},${s.y.toFixed(1)}`;
+                  })
+                  .join(' ');
+                return (
+                  <polygon
+                    key={item.id}
+                    data-testid={`drawing-pocket-region-${item.id}`}
+                    points={pointsAttr}
+                    fill={
+                      isThrough
+                        ? 'url(#pocket-hatch-through)'
+                        : 'url(#pocket-hatch-partial)'
+                    }
+                    stroke={isThrough ? '#38BDF8' : '#E08E45'}
+                    strokeOpacity={0.55}
+                    strokeWidth={1.2}
+                    strokeDasharray="4 2"
+                    strokeLinejoin="round"
+                  />
+                );
+              })}
+            </g>
+          )}
 
           {/* Lines */}
           <g pointerEvents="none">
@@ -5206,6 +5561,115 @@ export function DrawingView() {
             );
           })()}
 
+          {/* Tagged Pocket Depth Centroid Pills */}
+          {taggedPocketRegions.length > 0 && (
+            <g pointerEvents="none" data-testid="drawing-pocket-badges">
+              {taggedPocketRegions.map((item) => {
+                const isThrough = item.depth === 'through';
+                const cs = worldToScreen(
+                  item.region.centroid.x,
+                  item.region.centroid.y,
+                );
+                const pillW = Math.max(58, item.label.length * 6.8 + 16);
+                const pillH = 20;
+                return (
+                  <g
+                    key={item.id}
+                    data-testid={`drawing-pocket-badge-${item.id}`}
+                    transform={`translate(${cs.x}, ${cs.y})`}
+                  >
+                    <rect
+                      x={-pillW / 2}
+                      y={-pillH / 2}
+                      width={pillW}
+                      height={pillH}
+                      rx={10}
+                      fill={isThrough ? '#0E2433' : '#2A1F14'}
+                      fillOpacity={0.94}
+                      stroke={isThrough ? '#38BDF8' : '#E08E45'}
+                      strokeWidth={1.15}
+                    />
+                    <text
+                      x={0}
+                      y={3.5}
+                      textAnchor="middle"
+                      fill={isThrough ? '#BAE6FD' : '#FDE6C4'}
+                      fontSize="10.5"
+                      fontWeight="600"
+                      fontFamily="ui-monospace, monospace"
+                    >
+                      {item.label}
+                    </text>
+                  </g>
+                );
+              })}
+            </g>
+          )}
+
+          {/* Pocket Depth (`U`) Hovered Region Highlight */}
+          {drawingTool === 'pocket' && hoveredPocketRegion && (() => {
+            const screenPts = hoveredPocketRegion.polygon.map((p) =>
+              worldToScreen(p.x, p.y),
+            );
+            const pointsAttr = screenPts
+              .map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`)
+              .join(' ');
+            const cs = worldToScreen(
+              hoveredPocketRegion.centroid.x,
+              hoveredPocketRegion.centroid.y,
+            );
+            const existingTag = taggedPocketRegions.find(
+              (item) =>
+                getRegionEdgeKey(item.edgeIds) ===
+                getRegionEdgeKey(hoveredPocketRegion.edgeIds),
+            );
+            const label = existingTag
+              ? `${existingTag.label} · click to edit`
+              : 'Click to set pocket depth';
+            const pillW = Math.max(120, label.length * 6.5 + 18);
+            const pillH = 22;
+            return (
+              <g
+                data-testid="drawing-pocket-hover-overlay"
+                pointerEvents="none"
+              >
+                <polygon
+                  points={pointsAttr}
+                  fill="rgba(224,142,69,0.18)"
+                  stroke="#E08E45"
+                  strokeWidth={2.2}
+                  strokeLinejoin="round"
+                />
+                {!existingTag && (
+                  <g transform={`translate(${cs.x}, ${cs.y})`}>
+                    <rect
+                      x={-pillW / 2}
+                      y={-pillH / 2}
+                      width={pillW}
+                      height={pillH}
+                      rx={6}
+                      fill="#20242B"
+                      fillOpacity={0.95}
+                      stroke="#E08E45"
+                      strokeWidth={1.2}
+                    />
+                    <text
+                      x={0}
+                      y={4}
+                      textAnchor="middle"
+                      fill="#FDE6C4"
+                      fontSize="10.5"
+                      fontWeight="600"
+                      fontFamily="ui-sans-serif, system-ui, sans-serif"
+                    >
+                      {label}
+                    </text>
+                  </g>
+                )}
+              </g>
+            );
+          })()}
+
           {/* Export Mode Hovered Closed Region Overlay */}
           {drawingTool === 'export' && hoveredExport && (() => {
             const { target, analysis } = hoveredExport;
@@ -5262,16 +5726,22 @@ export function DrawingView() {
               );
             }
 
-            const screenPts = target.region.polygon.map((p) =>
-              worldToScreen(p.x, p.y),
-            );
+            const overlayPoly = isValid ? analysis.polygon : target.region.polygon;
+            const screenPts = overlayPoly.map((p) => worldToScreen(p.x, p.y));
             const pointsAttr = screenPts
               .map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`)
               .join(' ');
-            const centroidScreen = worldToScreen(
-              target.region.centroid.x,
-              target.region.centroid.y,
-            );
+            const centroidWorld = (() => {
+              if (!isValid || overlayPoly.length < 3) return target.region.centroid;
+              let sx = 0;
+              let sy = 0;
+              for (const p of overlayPoly) {
+                sx += p.x;
+                sy += p.y;
+              }
+              return { x: sx / overlayPoly.length, y: sy / overlayPoly.length };
+            })();
+            const centroidScreen = worldToScreen(centroidWorld.x, centroidWorld.y);
 
             return (
               <g
@@ -6175,6 +6645,230 @@ export function DrawingView() {
           </div>
         )}
 
+        {/* Inline Popover for Pocket Cut Depth (`U`) */}
+        {pocketPopover && pocketPopoverScreenPos && (
+          <div
+            data-testid="pocket-depth-popover"
+            onPointerDown={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                setPocketPopover(null);
+              }
+            }}
+            style={{
+              left: Math.max(
+                12,
+                Math.min(
+                  viewportSize.width - 272,
+                  pocketPopoverScreenPos.x - 130,
+                ),
+              ),
+              top: Math.max(
+                12,
+                Math.min(
+                  viewportSize.height - 230,
+                  pocketPopoverScreenPos.y + 16,
+                ),
+              ),
+            }}
+            className="absolute z-30 w-64 rounded-xl border border-[#2E3440] bg-[#181B20]/98 p-3 text-xs text-[#E6E8EC] shadow-2xl backdrop-blur-xs"
+          >
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleApplyPocketPopover();
+              }}
+              className="space-y-2.5"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-[11.5px] font-semibold tracking-tight text-[#E6E8EC]">
+                  Pocket Cut Depth
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPocketPopover(null)}
+                  aria-label="Close pocket depth popover"
+                  className="flex h-5 w-5 cursor-pointer items-center justify-center rounded text-sm text-[#9AA2B1] hover:text-[#E6E8EC]"
+                >
+                  ×
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1 rounded-md border border-[#2E3440] bg-[#14171C] p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  data-testid="pocket-mode-partial"
+                  aria-pressed={pocketPopover.mode === 'partial'}
+                  onClick={() =>
+                    setPocketPopover((prev) =>
+                      prev ? { ...prev, mode: 'partial', error: null } : null,
+                    )
+                  }
+                  className={`cursor-pointer rounded py-1 font-medium transition-colors ${
+                    pocketPopover.mode === 'partial'
+                      ? 'bg-[#E08E45] text-[#181B20]'
+                      : 'text-[#9AA2B1] hover:text-[#E6E8EC]'
+                  }`}
+                >
+                  Partial Depth
+                </button>
+                <button
+                  type="button"
+                  data-testid="pocket-mode-through"
+                  aria-pressed={pocketPopover.mode === 'through'}
+                  onClick={() =>
+                    setPocketPopover((prev) =>
+                      prev ? { ...prev, mode: 'through', error: null } : null,
+                    )
+                  }
+                  className={`cursor-pointer rounded py-1 font-medium transition-colors ${
+                    pocketPopover.mode === 'through'
+                      ? 'bg-[#38BDF8] text-[#0E1722]'
+                      : 'text-[#9AA2B1] hover:text-[#E6E8EC]'
+                  }`}
+                >
+                  Through
+                </button>
+              </div>
+
+              {pocketPopover.mode === 'partial' ? (
+                <div className="space-y-2">
+                  <div>
+                    <label
+                      htmlFor="pocket-depth-input"
+                      className="block text-[10.5px] font-medium text-[#9AA2B1]"
+                    >
+                      Depth (inches)
+                    </label>
+                    <input
+                      ref={pocketInputRef}
+                      id="pocket-depth-input"
+                      type="text"
+                      data-testid="pocket-depth-input"
+                      aria-label="Pocket depth in inches"
+                      value={pocketPopover.depthDraft}
+                      onChange={(e) =>
+                        setPocketPopover((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                depthDraft: e.target.value,
+                                varName: '',
+                                error: null,
+                              }
+                            : null,
+                        )
+                      }
+                      placeholder='e.g. 3/8" or 3/4"'
+                      className={`mt-1 w-full rounded-md border bg-[#14171C] px-2.5 py-1 font-mono text-xs text-[#E6E8EC] focus:outline-none ${
+                        pocketPopover.error
+                          ? 'border-rose-500'
+                          : 'border-[#2E3440] focus:border-[#E08E45]'
+                      }`}
+                    />
+                  </div>
+
+                  {lengthDrawingVariables.length > 0 && (
+                    <div>
+                      <label
+                        htmlFor="pocket-var-select"
+                        className="block text-[10.5px] font-medium text-[#9AA2B1]"
+                      >
+                        Or bind Drawing variable
+                      </label>
+                      <select
+                        id="pocket-var-select"
+                        data-testid="pocket-var-select"
+                        aria-label="Bind Drawing variable to pocket depth"
+                        value={pocketPopover.varName}
+                        onChange={(e) => {
+                          const nextVar = e.target.value;
+                          const liveVal = nextVar
+                            ? lengthVarValueByName.get(nextVar)
+                            : undefined;
+                          setPocketPopover((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  varName: nextVar,
+                                  depthDraft:
+                                    liveVal !== undefined
+                                      ? isExactFractionInch(liveVal, 16)
+                                        ? formatInches(liveVal, 16)
+                                        : formatDecimalInches(liveVal, 3)
+                                      : prev.depthDraft,
+                                  error: null,
+                                }
+                              : null,
+                          );
+                        }}
+                        className="mt-1 w-full cursor-pointer rounded-md border border-[#2E3440] bg-[#14171C] px-2 py-1 font-mono text-[11px] text-[#E6E8EC] focus:border-[#E08E45] focus:outline-none"
+                      >
+                        <option value="">Custom depth</option>
+                        {lengthDrawingVariables.map((v) => (
+                          <option key={v.name} value={v.name}>
+                            {v.name} ({formatInches(v.value, 16)})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {pocketPopover.error && (
+                    <p
+                      role="alert"
+                      data-testid="pocket-depth-error"
+                      className="text-[10.5px] font-medium text-rose-400"
+                    >
+                      {pocketPopover.error}
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <p className="rounded-md border border-[#38BDF8]/30 bg-[#0E2433]/60 px-2.5 py-1.5 text-[11px] text-[#BAE6FD]">
+                  Full-thickness cutout through the entire board.
+                </p>
+              )}
+
+              <div className="flex items-center justify-between gap-1.5 pt-1">
+                {pocketPopover.existingId ? (
+                  <button
+                    type="button"
+                    data-testid="pocket-depth-remove"
+                    onClick={handleRemovePocketPopover}
+                    className="cursor-pointer rounded-md border border-rose-500/40 bg-rose-500/15 px-2 py-1 text-[11px] font-medium text-rose-300 transition-colors hover:bg-rose-500/25"
+                  >
+                    Remove Tag
+                  </button>
+                ) : (
+                  <span />
+                )}
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="pocket-depth-cancel"
+                    onClick={() => setPocketPopover(null)}
+                    className="cursor-pointer rounded-md border border-[#2E3440] bg-[#262B34] px-2.5 py-1 text-[11px] font-medium text-[#CBD5E1] transition-colors hover:bg-[#2F3642]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    data-testid="pocket-depth-apply"
+                    className="cursor-pointer rounded-md bg-[#E08E45] px-2.5 py-1 text-[11px] font-semibold text-[#181B20] transition-colors hover:bg-[#EA9E59]"
+                  >
+                    Apply
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        )}
+
         {/* Top-Left Contextual Hint Pill + Grid/Cursor Readout */}
         <div className="pointer-events-none absolute top-3 left-3 z-20 flex flex-col items-start gap-2">
           <div className="flex items-center gap-2 rounded-lg border border-[#2E3440] bg-[#20242B]/90 px-2.5 py-1 font-mono text-[11px] text-[#9AA2B1] backdrop-blur-xs">
@@ -6417,6 +7111,34 @@ export function DrawingView() {
 
                 <button
                   type="button"
+                  data-testid="drawing-tool-pocket"
+                  aria-pressed={drawingTool === 'pocket'}
+                  title="Pocket Depth — tag partial or through cut depth on closed regions (U)"
+                  onClick={() =>
+                    activateDrawTool(
+                      drawingTool === 'pocket' ? 'select' : 'pocket',
+                    )
+                  }
+                  className={`flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                    drawingTool === 'pocket'
+                      ? 'bg-[#E08E45] text-[#181B20] shadow-xs'
+                      : 'bg-[#181B20] text-[#E6E8EC] ring-1 ring-[#2E3440] hover:bg-[#262B34]'
+                  }`}
+                >
+                  <span>Pocket</span>
+                  <kbd
+                    className={`inline-flex translate-y-[1px] items-center justify-center rounded px-1 py-[2px] font-mono text-[10px] leading-none font-semibold ${
+                      drawingTool === 'pocket'
+                        ? 'bg-[#181B20]/15 text-[#181B20]'
+                        : 'bg-[#262B34] text-[#9AA2B1]'
+                    }`}
+                  >
+                    U
+                  </kbd>
+                </button>
+
+                <button
+                  type="button"
                   data-testid="drawing-tool-export"
                   aria-pressed={drawingTool === 'export'}
                   title="Export closed shape to Cut Editor (X)"
@@ -6507,6 +7229,8 @@ export function DrawingView() {
       <DrawingExportModal
         analysis={exportModalAnalysis}
         existingCutScript={cutScript}
+        exportOptions={exportOptions}
+        onChangeOptions={handleChangeExportOptions}
         onClose={closeExportModal}
         onExport={handleConfirmExport}
       />

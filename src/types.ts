@@ -211,6 +211,16 @@ export interface DrawingVariable {
   driven: boolean;
 }
 
+export interface DrawingRegionDepth {
+  id: string;
+  /** Canonical sorted DrawingLine IDs forming the closed loop */
+  edgeIds: string[];
+  /** Partial pocket depth in inches, or 'through' for a full-thickness cutout */
+  depth: number | 'through';
+  /** Optional named Drawing variable driving the depth */
+  varName?: string;
+}
+
 export interface DrawingDocument {
   points: DrawingPoint[];
   lines: DrawingLine[];
@@ -218,6 +228,7 @@ export interface DrawingDocument {
   texts: DrawingText[];
   constraints: DrawingConstraint[];
   gridSnap: GridSnapSettings;
+  regionDepths?: DrawingRegionDepth[];
 }
 
 export type DrawingTool =
@@ -229,6 +240,7 @@ export type DrawingTool =
   | 'text'
   | 'dimension'
   | 'measure'
+  | 'pocket'
   | 'export'
   | DrawingConstraintKind;
 

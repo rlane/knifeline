@@ -29,11 +29,14 @@ import {
   isExactFractionInch,
   parseLength,
 } from '../dsl/units.ts';
+import { computePartVolume } from '../geometry/halfSpace.ts';
 import {
+  canonicalizeRegionEdgeIds,
   cloneDrawingDocument,
   evaluateConstraintValue,
   extractDrawingVariables,
   generateDrawingId,
+  getRegionEdgeKey,
   projectPointOntoLine,
 } from './geometry.ts';
 import { solveDrawing } from './solver.ts';
@@ -47,6 +50,15 @@ export interface Point2D {
   y: number;
 }
 
+export type StockThicknessFamily = '2x' | '1x';
+export type ExportOrientation = 'flat' | 'on-edge';
+
+export interface DrawingExportOptions {
+  thicknessFamily?: StockThicknessFamily;
+  orientation?: ExportOrientation;
+  onEdgeStockLabel?: string;
+}
+
 export interface PlanarRegion {
   /** Simplified CCW vertices in drawing world coordinates */
   polygon: Point2D[];
@@ -56,6 +68,12 @@ export interface PlanarRegion {
   centroid: Point2D;
   /** True if another bounded face or disconnected non-construction line lies strictly inside */
   hasHole: boolean;
+  /** Canonical sorted original DrawingLine IDs forming the face boundary */
+  edgeIds: string[];
+  /** Optional interior closed-face polygons strictly inside this face */
+  interiorHoles?: Point2D[][];
+  /** True if an open dangling/bridge slit line lies strictly inside this face */
+  hasDisconnectedSlit?: boolean;
 }
 
 export type ExportHitTarget =
@@ -86,9 +104,9 @@ export interface DrawingExportPlan {
 
 export interface DrawingExportSuccess {
   ok: true;
-  /** Original world CCW polygon vertices */
+  /** Original world CCW polygon vertices (outer board boundary after pocket merging) */
   polygon: Point2D[];
-  /** Smallest 2x2..2x12 nominal lumber label that fits */
+  /** Smallest nominal lumber label that fits (or selected on-edge stock) */
   stockLabel: string;
   /** Purchased standard board length in inches (96, 120, 144, 168, 192) */
   stockLengthInches: number;
@@ -98,8 +116,16 @@ export interface DrawingExportSuccess {
   partLength: number;
   /** Board width across grain in inches */
   partWidth: number;
-  /** Board thickness in inches (1.5 for 2x dimensional lumber) */
+  /** Board thickness in inches (1.5 for 2x, 0.75 for 1x dimensional lumber) */
   partThickness: number;
+  /** Selected nominal stock thickness family ('2x' | '1x') */
+  thicknessFamily: StockThicknessFamily;
+  /** Selected export orientation ('flat' | 'on-edge') */
+  orientation: ExportOrientation;
+  /** True when the drawn profile width matches the stock thickness family within 0.02" */
+  canExportOnEdge: boolean;
+  /** Available target stock widths for On Edge export */
+  availableOnEdgeStocks: string[];
   /** True if the board must be ripped narrower than raw stock width */
   needsRip: boolean;
   /** Largest absolute miter angle in degrees across all cuts */
@@ -143,20 +169,39 @@ const ZERO_MITER_DEG = 0.05;
 const MAX_MITER_DEG = 84;
 const MAX_STOCK_WIDTH = 11.25;
 const MAX_STOCK_LENGTH = 192;
-const PART_THICKNESS = 1.5;
+const ON_EDGE_THICKNESS_TOL = 0.02;
 
 const CIRCLE_UNSUPPORTED_REASON =
   'Curved shapes (circles) are not supported in the Cut DSL yet.';
 
-const EXPORT_STOCK_LABELS = [
-  '2x2',
-  '2x3',
-  '2x4',
-  '2x6',
-  '2x8',
-  '2x10',
-  '2x12',
-] as const;
+const EXPORT_STOCK_LABELS_BY_FAMILY: Readonly<
+  Record<StockThicknessFamily, readonly string[]>
+> = {
+  '2x': ['2x2', '2x3', '2x4', '2x6', '2x8', '2x10', '2x12'],
+  '1x': ['1x2', '1x3', '1x4', '1x6', '1x8', '1x10', '1x12'],
+};
+
+const ON_EDGE_STOCK_LABELS_BY_FAMILY: Readonly<
+  Record<StockThicknessFamily, readonly string[]>
+> = {
+  '2x': ['2x4', '2x6', '2x8', '2x10', '2x12'],
+  '1x': ['1x4', '1x6', '1x8', '1x10', '1x12'],
+};
+
+const DEFAULT_ON_EDGE_STOCK_BY_FAMILY: Readonly<
+  Record<StockThicknessFamily, string>
+> = {
+  '2x': '2x4',
+  '1x': '1x6',
+};
+
+function getFamilyThickness(family: StockThicknessFamily): number {
+  return family === '1x' ? 0.75 : 1.5;
+}
+
+function getFamilyMaxStockLabel(family: StockThicknessFamily): string {
+  return family === '1x' ? '1x12' : '2x12';
+}
 
 const STANDARD_STOCK_LENGTHS: ReadonlyArray<{ inches: number; label: string }> = [
   { inches: 96, label: "8'" },
@@ -173,10 +218,16 @@ const RESERVED_DSL_KEYWORDS = new Set([
   'trim',
   'crosscut',
   'rip',
+  'dado',
+  'groove',
+  'cutout',
   'from',
   'miter',
   'bevel',
   'as',
+  'width',
+  'depth',
+  'size',
 ]);
 
 const VALID_PART_NAME_RE = /^[A-Za-z][A-Za-z0-9_]*$/;
@@ -388,6 +439,7 @@ function simplifyCollinearVertices(rawPoly: readonly Point2D[]): Point2D[] {
 // ---------------------------------------------------------------------------
 
 interface RawSegment {
+  lineId: string;
   a: Point2D;
   b: Point2D;
   minX: number;
@@ -400,6 +452,18 @@ interface RawSegment {
 interface UndirectedEdge {
   u: number;
   v: number;
+  lineIds: string[];
+}
+
+interface InternalPlanarRegion extends PlanarRegion {
+  rawDirectedEdges: Array<[number, number]>;
+  hasBridgeSlit: boolean;
+}
+
+interface PlanarSubdivision {
+  vertices: Point2D[];
+  regions: InternalPlanarRegion[];
+  danglingEdges: UndirectedEdge[];
 }
 
 /**
@@ -459,12 +523,7 @@ class VertexDeduplicator {
   }
 }
 
-/**
- * Extracts all minimal bounded CCW planar regions formed by non-construction lines
- * in `doc`, splitting segments at pairwise intersections and T-junctions, simplifying
- * collinear consecutive vertices, and flagging faces that contain interior holes.
- */
-export function extractPlanarRegions(doc: DrawingDocument): PlanarRegion[] {
+function extractPlanarSubdivision(doc: DrawingDocument): PlanarSubdivision {
   const pointMap = new Map<string, Point2D>();
   for (const pt of doc.points) {
     pointMap.set(pt.id, { x: pt.x, y: pt.y });
@@ -480,6 +539,7 @@ export function extractPlanarRegions(doc: DrawingDocument): PlanarRegion[] {
     const len = dist2D(p1, p2);
     if (len <= SNAP_EPS) continue;
     segments.push({
+      lineId: line.id,
       a: p1,
       b: p2,
       minX: Math.min(p1.x, p2.x),
@@ -491,7 +551,7 @@ export function extractPlanarRegions(doc: DrawingDocument): PlanarRegion[] {
   }
 
   if (segments.length < 3) {
-    return [];
+    return { vertices: [], regions: [], danglingEdges: [] };
   }
 
   // 2. Pairwise splitting at intersections, T-junctions, and collinear overlaps
@@ -562,9 +622,9 @@ export function extractPlanarRegions(doc: DrawingDocument): PlanarRegion[] {
     }
   }
 
-  // 3. Deduplicate vertices and build unique elementary edges
+  // 3. Deduplicate vertices and build unique elementary edges with source DrawingLine IDs
   const dedup = new VertexDeduplicator(SNAP_EPS);
-  const edgeKeys = new Set<string>();
+  const edgeIndexByKey = new Map<string, number>();
   const allEdges: UndirectedEdge[] = [];
 
   for (let i = 0; i < segments.length; i++) {
@@ -595,20 +655,23 @@ export function extractPlanarRegions(doc: DrawingDocument): PlanarRegion[] {
       const lo = Math.min(u, v);
       const hi = Math.max(u, v);
       const key = `${lo}:${hi}`;
-      if (!edgeKeys.has(key)) {
-        edgeKeys.add(key);
-        allEdges.push({ u: lo, v: hi });
+      const existingIdx = edgeIndexByKey.get(key);
+      if (existingIdx === undefined) {
+        edgeIndexByKey.set(key, allEdges.length);
+        allEdges.push({ u: lo, v: hi, lineIds: [seg.lineId] });
+      } else if (!allEdges[existingIdx].lineIds.includes(seg.lineId)) {
+        allEdges[existingIdx].lineIds.push(seg.lineId);
       }
     }
   }
 
   const vertices = dedup.vertices;
   if (allEdges.length < 3) {
-    return [];
+    return { vertices, regions: [], danglingEdges: allEdges };
   }
 
   // 4. Iteratively prune degree-1 dangling edges for clean face tracing
-  //    (keep `allEdges` intact for interior disconnected-line hole detection!)
+  //    (keep `danglingEdges` for interior disconnected-line slit detection!)
   const adj = new Map<number, Set<number>>();
   for (const e of allEdges) {
     if (!adj.has(e.u)) adj.set(e.u, new Set());
@@ -636,14 +699,17 @@ export function extractPlanarRegions(doc: DrawingDocument): PlanarRegion[] {
   }
 
   const cycleEdges: UndirectedEdge[] = [];
+  const danglingEdges: UndirectedEdge[] = [];
   for (const e of allEdges) {
     if (adj.get(e.u)?.has(e.v)) {
       cycleEdges.push(e);
+    } else {
+      danglingEdges.push(e);
     }
   }
 
   if (cycleEdges.length < 3) {
-    return [];
+    return { vertices, regions: [], danglingEdges };
   }
 
   // 5. Build directed half-edges sorted CCW around each vertex
@@ -700,7 +766,7 @@ export function extractPlanarRegions(doc: DrawingDocument): PlanarRegion[] {
 
   // 6. Trace all minimal bounded CCW cycles (keep face interior on left -> previous CCW edge from twin)
   const visited = new Uint8Array(halfEdges.length);
-  const regions: PlanarRegion[] = [];
+  const regions: InternalPlanarRegion[] = [];
 
   for (let startId = 0; startId < halfEdges.length; startId++) {
     if (visited[startId]) continue;
@@ -753,22 +819,35 @@ export function extractPlanarRegions(doc: DrawingDocument): PlanarRegion[] {
     const area = signedPolygonArea(simplified);
     if (area <= MIN_FACE_AREA) continue;
 
+    const edgeIdSet = new Set<string>();
+    const rawDirectedEdges: Array<[number, number]> = [];
+    for (const he of cycleHalfEdges) {
+      rawDirectedEdges.push([he.from, he.to]);
+      for (const lid of cycleEdges[he.undirectedIdx].lineIds) {
+        edgeIdSet.add(lid);
+      }
+    }
+    const edgeIds = canonicalizeRegionEdgeIds(Array.from(edgeIdSet));
+
     regions.push({
       polygon: simplified,
       area,
       centroid: polygonCentroid(simplified),
       hasHole: hasBridgeSlit,
+      edgeIds,
+      rawDirectedEdges,
+      hasBridgeSlit,
+      hasDisconnectedSlit: hasBridgeSlit,
     });
   }
 
-  // 7. Detect interior holes:
-  //    (a) another bounded face strictly inside F, OR
-  //    (b) any non-construction elementary edge whose midpoint lies strictly inside F
+  // 7. Detect interior holes & dangling slits:
+  //    (a) another bounded face strictly inside F -> record in `interiorHoles` & set `hasHole = true`
+  //    (b) any dangling non-construction edge whose midpoint lies strictly inside F -> `hasDisconnectedSlit = true`
   for (let i = 0; i < regions.length; i++) {
     const face = regions[i];
-    if (face.hasHole) continue;
+    const containedRegions: InternalPlanarRegion[] = [];
 
-    // Check against other smaller bounded faces
     for (let j = 0; j < regions.length; j++) {
       if (i === j) continue;
       const other = regions[j];
@@ -791,19 +870,34 @@ export function extractPlanarRegions(doc: DrawingDocument): PlanarRegion[] {
       }
       if (inside) {
         face.hasHole = true;
-        break;
+        containedRegions.push(other);
       }
     }
 
-    if (face.hasHole) continue;
+    if (containedRegions.length > 0) {
+      // Keep top-level interior faces (not nested inside another interior face of `face`)
+      const topLevel = containedRegions.filter(
+        (cand) =>
+          !containedRegions.some(
+            (parent) =>
+              parent !== cand &&
+              parent.area > cand.area + MIN_FACE_AREA &&
+              pointStrictlyInsidePolygon(cand.centroid, parent.polygon),
+          ),
+      );
+      face.interiorHoles = topLevel.map((r) =>
+        r.polygon.map((p) => ({ x: p.x, y: p.y })),
+      );
+    }
 
-    // Check against all elementary non-construction edges (catches disconnected lines/slits inside F)
-    for (const e of allEdges) {
+    // Check against dangling (non-cycle) elementary edges strictly inside F
+    for (const e of danglingEdges) {
       const pu = vertices[e.u];
       const pv = vertices[e.v];
       const mid: Point2D = { x: (pu.x + pv.x) * 0.5, y: (pu.y + pv.y) * 0.5 };
       if (pointStrictlyInsidePolygon(mid, face.polygon)) {
         face.hasHole = true;
+        face.hasDisconnectedSlit = true;
         break;
       }
     }
@@ -811,7 +905,53 @@ export function extractPlanarRegions(doc: DrawingDocument): PlanarRegion[] {
 
   // Sort smallest area first for deterministic ordering
   regions.sort((a, b) => a.area - b.area);
-  return regions;
+  return { vertices, regions, danglingEdges };
+}
+
+/**
+ * Extracts all minimal bounded CCW planar regions formed by non-construction lines
+ * in `doc`, splitting segments at pairwise intersections and T-junctions, simplifying
+ * collinear consecutive vertices, recording canonical sorted `edgeIds`, and flagging
+ * faces that contain interior holes or disconnected slits.
+ */
+export function extractPlanarRegions(doc: DrawingDocument): PlanarRegion[] {
+  const { regions } = extractPlanarSubdivision(doc);
+  return regions.map((r) => {
+    const out: PlanarRegion = {
+      polygon: r.polygon,
+      area: r.area,
+      centroid: r.centroid,
+      hasHole: r.hasHole,
+      edgeIds: r.edgeIds,
+    };
+    if (r.interiorHoles && r.interiorHoles.length > 0) {
+      out.interiorHoles = r.interiorHoles;
+    }
+    if (r.hasDisconnectedSlit) {
+      out.hasDisconnectedSlit = true;
+    }
+    return out;
+  });
+}
+
+/**
+ * Finds the smallest-area closed planar region containing `(worldX, worldY)`.
+ */
+export function findPlanarRegionAtPoint(
+  regions: readonly PlanarRegion[],
+  worldX: number,
+  worldY: number,
+): PlanarRegion | null {
+  const pt: Point2D = { x: worldX, y: worldY };
+  let best: PlanarRegion | null = null;
+  for (const region of regions) {
+    if (pointInPolygonInclusive(pt, region.polygon, SNAP_EPS)) {
+      if (!best || region.area < best.area) {
+        best = region;
+      }
+    }
+  }
+  return best;
 }
 
 /**
@@ -1069,7 +1209,49 @@ type SynthesizedCutCommand =
       miterStr: string | null;
       selectAfter: boolean;
       polyEdgeIndex: number | null;
+    }
+  | {
+      kind: 'roll';
+      deg: number;
+    }
+  | {
+      kind: 'dado';
+      posStr: string;
+      widthStr: string;
+      depthStr: string;
+      from: 'left' | 'right';
+    }
+  | {
+      kind: 'groove';
+      posStr: string;
+      widthStr: string;
+      depthStr: string;
+      from: 'back' | 'front';
+    }
+  | {
+      kind: 'cutout';
+      xStr: string;
+      zStr: string;
+      dxStr: string;
+      dzStr: string;
+      depthStr?: string;
     };
+
+interface PartialPocketInput {
+  poly: Point2D[];
+  depth: number;
+  varName?: string;
+}
+
+interface ResolvedBoardShape {
+  outerPoly: Point2D[];
+  outerArea: number;
+  throughHolePolys: Point2D[][];
+  partialPocketPolys: PartialPocketInput[];
+  hasUnsupportedSlit: boolean;
+  intersectsCircle: boolean;
+  externalVars: Map<string, ExternalVariable>;
+}
 
 interface OrientationCandidate {
   polygon: Point2D[];
@@ -1091,6 +1273,12 @@ interface OrientationCandidate {
   stockNeedsName: boolean;
   partLength: number;
   partWidth: number;
+  partThickness: number;
+  drawnWidth: number;
+  thicknessFamily: StockThicknessFamily;
+  orientation: ExportOrientation;
+  hasJoinery: boolean;
+  expectedVolume: number;
   needsRip: boolean;
   maxMiterDeg: number;
   cutCommandCount: number;
@@ -1128,13 +1316,15 @@ function isConvexCCWPolygon(poly: readonly Point2D[]): boolean {
 }
 
 /**
- * Picks the smallest 2x2..2x12 nominal lumber size that can produce width `W`
- * (either directly with no rip within `NO_RIP_TOL`, or ripped with `DEFAULT_KERF` clearance).
+ * Picks the smallest nominal lumber size in `thicknessFamily` (`2x2..2x12` or `1x2..1x12`)
+ * that can produce width `W` (either directly within `NO_RIP_TOL`, or ripped with `DEFAULT_KERF`).
  */
 function selectStockProfileForWidth(
   W: number,
+  thicknessFamily: StockThicknessFamily = '2x',
 ): { label: string; width: number; needsRip: boolean } | null {
-  for (const label of EXPORT_STOCK_LABELS) {
+  const labels = EXPORT_STOCK_LABELS_BY_FAMILY[thicknessFamily];
+  for (const label of labels) {
     const dims = NOMINAL_LUMBER_TABLE[label];
     if (!dims) continue;
     const sw = dims.width;
@@ -1149,6 +1339,99 @@ function selectStockProfileForWidth(
     }
   }
   return null;
+}
+
+function renderDslFromCommands(
+  partName: string,
+  stockLabel: string,
+  stockLenSuffix: string,
+  stockNeedsName: boolean,
+  commands: readonly SynthesizedCutCommand[],
+  overrides?: {
+    partLength: number;
+    lengthVarName: string | null;
+    ripWidthVarName: string | null;
+    cmdAngleVar: ReadonlyMap<number, { varName: string; sign: 1 | -1 }>;
+  },
+): string {
+  const lines: string[] = [`# Exported from Drawing: ${partName}`];
+  lines.push(
+    stockNeedsName
+      ? `stock ${stockLabel}${stockLenSuffix} as ${partName}`
+      : `stock ${stockLabel}${stockLenSuffix}`,
+  );
+
+  for (let ci = 0; ci < commands.length; ci++) {
+    const cmd = commands[ci];
+    switch (cmd.kind) {
+      case 'rip': {
+        const outName = cmd.target === 'strip' ? '_strip' : partName;
+        const widthExpr = overrides?.ripWidthVarName ?? cmd.widthStr;
+        lines.push(`rip ${widthExpr} from back as ${outName}`);
+        if (cmd.selectAfter) {
+          lines.push(`select ${outName}`);
+        }
+        break;
+      }
+      case 'trim': {
+        const distExpr =
+          overrides && Math.abs(cmd.distValue) < 5e-4 ? '0"' : cmd.distStr;
+        const angBinding = overrides?.cmdAngleVar.get(ci);
+        const miterExpr = angBinding
+          ? angBinding.sign < 0
+            ? `-${angBinding.varName}`
+            : angBinding.varName
+          : cmd.miterStr;
+        const miterClause = miterExpr ? ` miter ${miterExpr}` : '';
+        lines.push(`trim ${cmd.end} ${distExpr}${miterClause}`);
+        break;
+      }
+      case 'crosscut': {
+        const distExpr =
+          overrides?.lengthVarName &&
+          Math.abs(cmd.distValue - overrides.partLength) <= 0.01
+            ? overrides.lengthVarName
+            : cmd.distStr;
+        const angBinding = overrides?.cmdAngleVar.get(ci);
+        const miterExpr = angBinding
+          ? angBinding.sign < 0
+            ? `-${angBinding.varName}`
+            : angBinding.varName
+          : cmd.miterStr;
+        const miterClause = miterExpr ? ` miter ${miterExpr}` : '';
+        lines.push(`crosscut ${distExpr}${miterClause} as ${partName}`);
+        if (cmd.selectAfter) {
+          lines.push(`select ${partName}`);
+        }
+        break;
+      }
+      case 'roll': {
+        lines.push(`roll ${cmd.deg}`);
+        break;
+      }
+      case 'dado': {
+        const fromClause = cmd.from === 'right' ? ' from right' : '';
+        lines.push(
+          `dado ${cmd.posStr} width ${cmd.widthStr} depth ${cmd.depthStr}${fromClause}`,
+        );
+        break;
+      }
+      case 'groove': {
+        lines.push(
+          `groove ${cmd.posStr} width ${cmd.widthStr} depth ${cmd.depthStr} from ${cmd.from}`,
+        );
+        break;
+      }
+      case 'cutout': {
+        const depthClause = cmd.depthStr ? ` depth ${cmd.depthStr}` : '';
+        lines.push(
+          `cutout x ${cmd.xStr} z ${cmd.zStr} size ${cmd.dxStr} ${cmd.dzStr}${depthClause}`,
+        );
+        break;
+      }
+    }
+  }
+  return lines.join('\n');
 }
 
 function selectStandardLength(
@@ -1219,18 +1502,617 @@ function polygonsMatchInStockSpace(
   return true;
 }
 
+// ---------------------------------------------------------------------------
+// 4a. Board Merging (Partial Pockets) & Orthogonal Joinery Helpers
+// ---------------------------------------------------------------------------
+
+function dedupSortedCoords(raw: readonly number[], eps: number = 1e-4): number[] {
+  const sorted = [...raw].sort((a, b) => a - b);
+  const out: number[] = [];
+  for (const v of sorted) {
+    if (out.length === 0 || v - out[out.length - 1] > eps) {
+      out.push(v);
+    }
+  }
+  return out;
+}
+
+function isAxisAlignedEdge(dx: number, dz: number, len: number): boolean {
+  if (len <= 1e-7) return true;
+  const tol = Math.max(1e-4, len * 2e-3);
+  return Math.abs(dx) <= tol || Math.abs(dz) <= tol;
+}
+
+function isPolygonOrthogonalInStockSpace(poly: readonly StockPoint2D[]): boolean {
+  const n = poly.length;
+  if (n < 3) return false;
+  for (let i = 0; i < n; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % n];
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    const len = Math.hypot(dx, dz);
+    if (!isAxisAlignedEdge(dx, dz, len)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function regionsShareElementaryEdge(
+  a: InternalPlanarRegion,
+  b: InternalPlanarRegion,
+): Array<[number, number]> {
+  const bSet = new Set<string>();
+  for (const [u, v] of b.rawDirectedEdges) {
+    bSet.add(`${u}:${v}`);
+  }
+  const shared: Array<[number, number]> = [];
+  for (const [u, v] of a.rawDirectedEdges) {
+    if (bSet.has(`${v}:${u}`)) {
+      shared.push([u, v]);
+    }
+  }
+  return shared;
+}
+
+function regionsShareCollinearContinuation(
+  a: InternalPlanarRegion,
+  b: InternalPlanarRegion,
+  sharedEdges: ReadonlyArray<[number, number]>,
+  vertices: readonly Point2D[],
+): boolean {
+  if (sharedEdges.length === 0) return false;
+
+  // Check if shared edges span >= 2 non-parallel directions (e.g., corner/stopped pocket)
+  const firstDir = (() => {
+    const [u, v] = sharedEdges[0];
+    const dx = vertices[v].x - vertices[u].x;
+    const dy = vertices[v].y - vertices[u].y;
+    const len = Math.hypot(dx, dy);
+    return len > 1e-9 ? { x: dx / len, y: dy / len } : { x: 1, y: 0 };
+  })();
+
+  for (let i = 1; i < sharedEdges.length; i++) {
+    const [u, v] = sharedEdges[i];
+    const dx = vertices[v].x - vertices[u].x;
+    const dy = vertices[v].y - vertices[u].y;
+    const len = Math.hypot(dx, dy);
+    if (len <= 1e-9) continue;
+    const cross = Math.abs((dx / len) * firstDir.y - (dy / len) * firstDir.x);
+    if (cross > 0.05) {
+      return true;
+    }
+  }
+
+  // Otherwise shared edges lie on one line direction `firstDir`.
+  // Check if any non-shared-direction edge of `a.polygon` is collinear with an edge of `b.polygon`.
+  const nonSharedEdges = (poly: readonly Point2D[]) => {
+    const list: Array<{ p1: Point2D; p2: Point2D; ux: number; uy: number }> = [];
+    for (let i = 0; i < poly.length; i++) {
+      const p1 = poly[i];
+      const p2 = poly[(i + 1) % poly.length];
+      const dx = p2.x - p1.x;
+      const dy = p2.y - p1.y;
+      const len = Math.hypot(dx, dy);
+      if (len <= 1e-7) continue;
+      const ux = dx / len;
+      const uy = dy / len;
+      const crossShared = Math.abs(ux * firstDir.y - uy * firstDir.x);
+      if (crossShared > 0.05) {
+        list.push({ p1, p2, ux, uy });
+      }
+    }
+    return list;
+  };
+
+  const aEdges = nonSharedEdges(a.polygon);
+  const bEdges = nonSharedEdges(b.polygon);
+  for (const ea of aEdges) {
+    for (const eb of bEdges) {
+      const cross = Math.abs(ea.ux * eb.uy - ea.uy * eb.ux);
+      if (cross > 2e-3) continue;
+      if (
+        pointToInfiniteLineDistance(eb.p1, ea.p1, ea.p2) <= 2e-3 &&
+        pointToInfiniteLineDistance(eb.p2, ea.p1, ea.p2) <= 2e-3
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function computeUnionOuterPolygon(
+  regions: readonly InternalPlanarRegion[],
+  vertices: readonly Point2D[],
+): Point2D[] | null {
+  if (regions.length === 0) return null;
+  if (regions.length === 1) {
+    return regions[0].polygon.map((p) => ({ x: p.x, y: p.y }));
+  }
+
+  const edgeSet = new Map<string, [number, number]>();
+  for (const r of regions) {
+    for (const [u, v] of r.rawDirectedEdges) {
+      const twinKey = `${v}:${u}`;
+      if (edgeSet.has(twinKey)) {
+        edgeSet.delete(twinKey);
+      } else {
+        edgeSet.set(`${u}:${v}`, [u, v]);
+      }
+    }
+  }
+
+  if (edgeSet.size < 3) return null;
+
+  const outgoing = new Map<number, number[]>();
+  for (const [u, v] of edgeSet.values()) {
+    const list = outgoing.get(u);
+    if (list) list.push(v);
+    else outgoing.set(u, [v]);
+  }
+
+  const used = new Set<string>();
+  const positiveLoops: Point2D[][] = [];
+
+  for (const [startU, startV] of edgeSet.values()) {
+    const firstKey = `${startU}:${startV}`;
+    if (used.has(firstKey)) continue;
+
+    const loopIdx: number[] = [startU];
+    used.add(firstKey);
+    let prev = startU;
+    let curr = startV;
+    let closed = false;
+
+    for (let step = 0; step <= edgeSet.size + 1; step++) {
+      if (curr === startU) {
+        closed = true;
+        break;
+      }
+      loopIdx.push(curr);
+      const nexts = outgoing.get(curr);
+      if (!nexts || nexts.length === 0) break;
+
+      // Pick next unused edge (if vertex has >1 outgoing boundary edges, pick sharpest right/CCW exterior turn)
+      let chosen: number | null = null;
+      if (nexts.length === 1) {
+        const cand = nexts[0];
+        if (!used.has(`${curr}:${cand}`)) chosen = cand;
+      } else {
+        const inAng = Math.atan2(
+          vertices[prev].y - vertices[curr].y,
+          vertices[prev].x - vertices[curr].x,
+        );
+        let bestTurn = Infinity;
+        for (const cand of nexts) {
+          if (used.has(`${curr}:${cand}`)) continue;
+          const outAng = Math.atan2(
+            vertices[cand].y - vertices[curr].y,
+            vertices[cand].x - vertices[curr].x,
+          );
+          let turn = inAng - outAng;
+          while (turn <= 0) turn += 2 * Math.PI;
+          if (turn < bestTurn) {
+            bestTurn = turn;
+            chosen = cand;
+          }
+        }
+      }
+
+      if (chosen === null) break;
+      used.add(`${curr}:${chosen}`);
+      prev = curr;
+      curr = chosen;
+    }
+
+    if (!closed || loopIdx.length < 3) continue;
+    const rawPoly = loopIdx.map((idx) => ({ ...vertices[idx] }));
+    const area = signedPolygonArea(rawPoly);
+    if (area > MIN_FACE_AREA) {
+      const simplified = simplifyCollinearVertices(rawPoly);
+      if (simplified.length >= 3 && signedPolygonArea(simplified) > MIN_FACE_AREA) {
+        positiveLoops.push(simplified);
+      }
+    }
+  }
+
+  if (positiveLoops.length !== 1) {
+    return null;
+  }
+  return positiveLoops[0];
+}
+
+function resolveBoardShapeForExport(
+  clickedRegion: PlanarRegion,
+  doc?: DrawingDocument,
+): ResolvedBoardShape {
+  if (!doc) {
+    const holes = (clickedRegion.interiorHoles ?? []).map((h) =>
+      h.map((p) => ({ x: p.x, y: p.y })),
+    );
+    const hasUnsupportedSlit =
+      Boolean(clickedRegion.hasDisconnectedSlit) ||
+      (clickedRegion.hasHole && holes.length === 0);
+    return {
+      outerPoly: clickedRegion.polygon.map((p) => ({ x: p.x, y: p.y })),
+      outerArea: clickedRegion.area,
+      throughHolePolys: holes,
+      partialPocketPolys: [],
+      hasUnsupportedSlit,
+      intersectsCircle: false,
+      externalVars: new Map(),
+    };
+  }
+
+  const sub = extractPlanarSubdivision(doc);
+  const drawingVars = extractDrawingVariables(doc);
+  const externalVars = new Map<string, ExternalVariable>();
+  for (const v of drawingVars) {
+    externalVars.set(v.name, { value: v.value, unit: v.unit });
+  }
+
+  interface ResolvedDepthTag {
+    depth: number | 'through';
+    varName?: string;
+  }
+  const depthByKey = new Map<string, ResolvedDepthTag>();
+  let hasAnyPartialPocket = false;
+  for (const rd of doc.regionDepths ?? []) {
+    const key = getRegionEdgeKey(rd.edgeIds);
+    if (rd.depth === 'through') {
+      depthByKey.set(key, { depth: 'through' });
+    } else {
+      let resolvedDepth = rd.depth;
+      let validVarName: string | undefined;
+      if (rd.varName) {
+        const liveVar = externalVars.get(rd.varName);
+        if (liveVar && liveVar.unit === 'length' && liveVar.value > 0) {
+          resolvedDepth = liveVar.value;
+          validVarName = rd.varName;
+        }
+      }
+      if (resolvedDepth > 0) {
+        hasAnyPartialPocket = true;
+        depthByKey.set(key, {
+          depth: resolvedDepth,
+          ...(validVarName ? { varName: validVarName } : {}),
+        });
+      }
+    }
+  }
+
+  const getTag = (r: InternalPlanarRegion): ResolvedDepthTag | undefined =>
+    depthByKey.get(getRegionEdgeKey(r.edgeIds));
+  const isPartial = (r: InternalPlanarRegion): boolean => {
+    const t = getTag(r);
+    return t !== undefined && typeof t.depth === 'number';
+  };
+  const isThrough = (r: InternalPlanarRegion): boolean => {
+    const t = getTag(r);
+    return t !== undefined && t.depth === 'through';
+  };
+
+  // Match `clickedRegion` to its `InternalPlanarRegion`
+  const clickedKey = getRegionEdgeKey(clickedRegion.edgeIds ?? []);
+  let clickedInternal: InternalPlanarRegion | null = null;
+  let bestScore = Infinity;
+  for (const r of sub.regions) {
+    const sameKey = clickedKey.length > 0 && getRegionEdgeKey(r.edgeIds) === clickedKey;
+    const dCentroid = dist2D(r.centroid, clickedRegion.centroid);
+    const dArea = Math.abs(r.area - clickedRegion.area);
+    const score = (sameKey ? 0 : 1000) + dCentroid + dArea;
+    if (score < bestScore) {
+      bestScore = score;
+      clickedInternal = r;
+    }
+  }
+
+  if (!clickedInternal || bestScore > 1) {
+    const holes = (clickedRegion.interiorHoles ?? []).map((h) =>
+      h.map((p) => ({ x: p.x, y: p.y })),
+    );
+    return {
+      outerPoly: clickedRegion.polygon.map((p) => ({ x: p.x, y: p.y })),
+      outerArea: clickedRegion.area,
+      throughHolePolys: holes,
+      partialPocketPolys: [],
+      hasUnsupportedSlit:
+        Boolean(clickedRegion.hasDisconnectedSlit) ||
+        (clickedRegion.hasHole && holes.length === 0),
+      intersectsCircle: false,
+      externalVars,
+    };
+  }
+
+  // Merge adjacent partial-depth pocket sub-regions belonging to the same board
+  let seed = clickedInternal;
+  if (isPartial(seed)) {
+    // If the user clicked an enclosed interior partial pocket, promote seed to its smallest enclosing face
+    let smallestParent: InternalPlanarRegion | null = null;
+    for (const cand of sub.regions) {
+      if (cand === seed || isPartial(cand) || cand.area <= seed.area + MIN_FACE_AREA) {
+        continue;
+      }
+      if (pointStrictlyInsidePolygon(seed.centroid, cand.polygon)) {
+        if (!smallestParent || cand.area < smallestParent.area) {
+          smallestParent = cand;
+        }
+      }
+    }
+    if (smallestParent) {
+      seed = smallestParent;
+    }
+  }
+
+  const mergedRegions: InternalPlanarRegion[] = [seed];
+  const mergedSet = new Set<InternalPlanarRegion>([seed]);
+
+  if (hasAnyPartialPocket) {
+    // Exclude any untagged solid region directly touching an already-included untagged solid region
+    const directSolidExclusions = new Set<InternalPlanarRegion>();
+    const markDirectSolidNeighbors = (solidRegion: InternalPlanarRegion): void => {
+      for (const other of sub.regions) {
+        if (mergedSet.has(other) || isPartial(other) || isThrough(other)) continue;
+        if (regionsShareElementaryEdge(solidRegion, other).length > 0) {
+          directSolidExclusions.add(other);
+        }
+      }
+    };
+
+    if (!isPartial(seed)) {
+      markDirectSolidNeighbors(seed);
+    }
+
+    const queue: InternalPlanarRegion[] = [seed];
+    while (queue.length > 0) {
+      const curr = queue.shift()!;
+      const currIsPartial = isPartial(curr);
+
+      for (const nbr of sub.regions) {
+        if (mergedSet.has(nbr)) continue;
+        if (isThrough(nbr)) continue;
+
+        const nbrIsPartial = isPartial(nbr);
+        if (!currIsPartial && !nbrIsPartial) continue;
+
+        const shared = regionsShareElementaryEdge(curr, nbr);
+        if (shared.length === 0) continue;
+
+        if (!nbrIsPartial) {
+          if (directSolidExclusions.has(nbr)) continue;
+          // Ensure `nbr` does not directly touch any already-included untagged solid region
+          let touchesIncludedSolid = false;
+          for (const inc of mergedRegions) {
+            if (!isPartial(inc) && regionsShareElementaryEdge(inc, nbr).length > 0) {
+              touchesIncludedSolid = true;
+              break;
+            }
+          }
+          if (touchesIncludedSolid) continue;
+        }
+
+        if (
+          !(currIsPartial && nbrIsPartial) &&
+          !regionsShareCollinearContinuation(curr, nbr, shared, sub.vertices)
+        ) {
+          continue;
+        }
+
+        mergedSet.add(nbr);
+        mergedRegions.push(nbr);
+        queue.push(nbr);
+        if (!nbrIsPartial) {
+          markDirectSolidNeighbors(nbr);
+        }
+      }
+    }
+  }
+
+  let outerPoly = computeUnionOuterPolygon(mergedRegions, sub.vertices);
+  let effectiveMerged = mergedRegions;
+  if (!outerPoly) {
+    effectiveMerged = [seed];
+    outerPoly = seed.polygon.map((p) => ({ x: p.x, y: p.y }));
+  }
+  const effectiveMergedSet = new Set(effectiveMerged);
+  const outerArea = Math.abs(signedPolygonArea(outerPoly));
+
+  // Collect all interior closed faces strictly inside `outerPoly` that were not merged
+  const interiorCandidates: InternalPlanarRegion[] = [];
+  for (const r of sub.regions) {
+    if (effectiveMergedSet.has(r)) continue;
+    if (r.area >= outerArea - MIN_FACE_AREA) continue;
+    let inside = false;
+    for (let k = 0; k < r.polygon.length; k++) {
+      const v0 = r.polygon[k];
+      const v1 = r.polygon[(k + 1) % r.polygon.length];
+      if (
+        pointStrictlyInsidePolygon(v0, outerPoly) ||
+        pointStrictlyInsidePolygon(
+          { x: (v0.x + v1.x) * 0.5, y: (v0.y + v1.y) * 0.5 },
+          outerPoly,
+        )
+      ) {
+        inside = true;
+        break;
+      }
+    }
+    if (inside) {
+      interiorCandidates.push(r);
+    }
+  }
+
+  const topLevelInterior = interiorCandidates.filter(
+    (cand) =>
+      !interiorCandidates.some(
+        (parent) =>
+          parent !== cand &&
+          parent.area > cand.area + MIN_FACE_AREA &&
+          pointStrictlyInsidePolygon(cand.centroid, parent.polygon),
+      ),
+  );
+
+  const partialPocketPolys: PartialPocketInput[] = [];
+  const throughHolePolys: Point2D[][] = [];
+
+  for (const r of effectiveMerged) {
+    const tag = getTag(r);
+    if (tag && typeof tag.depth === 'number') {
+      partialPocketPolys.push({
+        poly: r.polygon.map((p) => ({ x: p.x, y: p.y })),
+        depth: tag.depth,
+        ...(tag.varName ? { varName: tag.varName } : {}),
+      });
+    }
+  }
+
+  for (const h of topLevelInterior) {
+    const tag = getTag(h);
+    if (tag && typeof tag.depth === 'number') {
+      partialPocketPolys.push({
+        poly: h.polygon.map((p) => ({ x: p.x, y: p.y })),
+        depth: tag.depth,
+        ...(tag.varName ? { varName: tag.varName } : {}),
+      });
+    } else {
+      throughHolePolys.push(h.polygon.map((p) => ({ x: p.x, y: p.y })));
+    }
+  }
+
+  // Check dangling open slits strictly inside `outerPoly`
+  let hasUnsupportedSlit = effectiveMerged.some((r) => r.hasBridgeSlit);
+  if (!hasUnsupportedSlit) {
+    for (const e of sub.danglingEdges) {
+      const pu = sub.vertices[e.u];
+      const pv = sub.vertices[e.v];
+      const mid: Point2D = { x: (pu.x + pv.x) * 0.5, y: (pu.y + pv.y) * 0.5 };
+      if (pointStrictlyInsidePolygon(mid, outerPoly)) {
+        hasUnsupportedSlit = true;
+        break;
+      }
+    }
+  }
+
+  // Check non-construction circles intersecting interior of `outerPoly`
+  const pointMap = new Map<string, Point2D>();
+  for (const p of doc.points) pointMap.set(p.id, { x: p.x, y: p.y });
+  let intersectsCircle = false;
+  for (const c of doc.circles) {
+    if (c.construction) continue;
+    const center = pointMap.get(c.centerId);
+    if (!center || !Number.isFinite(c.radius) || c.radius <= SNAP_EPS) continue;
+    if (circleBoundaryIntersectsPolygonInterior(center, c.radius, outerPoly)) {
+      intersectsCircle = true;
+      break;
+    }
+  }
+
+  return {
+    outerPoly,
+    outerArea,
+    throughHolePolys,
+    partialPocketPolys,
+    hasUnsupportedSlit,
+    intersectsCircle,
+    externalVars,
+  };
+}
+
+interface GridRect {
+  x0: number;
+  x1: number;
+  z0: number;
+  z1: number;
+}
+
+function decomposeBooleanGridToRectangles(
+  nx: number,
+  nz: number,
+  xs: readonly number[],
+  zs: readonly number[],
+  target: boolean[][],
+  covered: boolean[][],
+): GridRect[] {
+  const rects: GridRect[] = [];
+
+  for (let ix0 = 0; ix0 < nx; ix0++) {
+    for (let iz0 = 0; iz0 < nz; iz0++) {
+      if (!target[ix0][iz0] || covered[ix0][iz0]) continue;
+
+      // Option A: expand X first, then Z
+      let ax1 = ix0;
+      while (ax1 + 1 < nx && target[ax1 + 1][iz0] && !covered[ax1 + 1][iz0]) {
+        ax1++;
+      }
+      let az1 = iz0;
+      outerA: while (az1 + 1 < nz) {
+        for (let ix = ix0; ix <= ax1; ix++) {
+          if (!target[ix][az1 + 1] || covered[ix][az1 + 1]) break outerA;
+        }
+        az1++;
+      }
+      const areaA = (xs[ax1 + 1] - xs[ix0]) * (zs[az1 + 1] - zs[iz0]);
+
+      // Option B: expand Z first, then X
+      let bz1 = iz0;
+      while (bz1 + 1 < nz && target[ix0][bz1 + 1] && !covered[ix0][bz1 + 1]) {
+        bz1++;
+      }
+      let bx1 = ix0;
+      outerB: while (bx1 + 1 < nx) {
+        for (let iz = iz0; iz <= bz1; iz++) {
+          if (!target[bx1 + 1][iz] || covered[bx1 + 1][iz]) break outerB;
+        }
+        bx1++;
+      }
+      const areaB = (xs[bx1 + 1] - xs[ix0]) * (zs[bz1 + 1] - zs[iz0]);
+
+      const ix1 = areaA >= areaB ? ax1 : bx1;
+      const iz1 = areaA >= areaB ? az1 : bz1;
+
+      for (let ix = ix0; ix <= ix1; ix++) {
+        for (let iz = iz0; iz <= iz1; iz++) {
+          covered[ix][iz] = true;
+        }
+      }
+
+      rects.push({
+        x0: xs[ix0],
+        x1: xs[ix1 + 1],
+        z0: zs[iz0],
+        z1: zs[iz1 + 1],
+      });
+    }
+  }
+
+  return rects;
+}
+
 /**
- * Synthesizes a candidate Cut DSL plan for a given grain direction `u` (unit vector in drawing space).
+ * Synthesizes a candidate Cut DSL plan for a given grain direction `u` (unit vector in drawing space),
+ * supporting convex boards, concave orthogonal notches, interior rectangular holes, depth-tagged
+ * partial pockets, `2x`/`1x` stock thickness families, and `flat`/`on-edge` orientations.
  */
 function evaluateOrientationCandidate(
-  polygon: readonly Point2D[],
+  shape: ResolvedBoardShape,
   u: Point2D,
+  options: {
+    thicknessFamily: StockThicknessFamily;
+    orientation: ExportOrientation;
+    onEdgeStockLabel?: string;
+  },
 ): {
   W: number;
   L: number;
   maxMiterDeg: number;
+  nonOrthogonalConcave: boolean;
   candidate: OrientationCandidate | null;
 } {
+  const { thicknessFamily, orientation } = options;
+  const familyThickness = getFamilyThickness(thicknessFamily);
+  const polygon = shape.outerPoly;
   // v = +90° CCW from u in drawing space -> z = maxV - dot(p, v) preserves visual orientation
   const v: Point2D = { x: -u.y, y: u.x };
 
@@ -1255,16 +2137,137 @@ function evaluateOrientationCandidate(
   const L = maxU - minU;
   const W = maxV - minV;
 
-  const mappedPoly: StockPoint2D[] = new Array(polygon.length);
+  const mapPointToStock = (p: Point2D): StockPoint2D => ({
+    x: p.x * u.x + p.y * u.y - minU,
+    z: maxV - (p.x * v.x + p.y * v.y),
+  });
+
+  const mappedOuterPoly: StockPoint2D[] = new Array(polygon.length);
   for (let i = 0; i < polygon.length; i++) {
-    mappedPoly[i] = {
+    mappedOuterPoly[i] = {
       x: uCoords[i] - minU,
       z: maxV - vCoords[i],
     };
   }
 
-  // Classify every edge in stock (x, z) space
-  // For CCW drawing vertices mapped to (x, z) with z inverted, outward normal of q_i -> q_{i+1} is (-dz, +dx) / len
+  const isStrictlyConvexOuter = isConvexCCWPolygon(polygon);
+  const hasJoineryInput =
+    !isStrictlyConvexOuter ||
+    shape.throughHolePolys.length > 0 ||
+    shape.partialPocketPolys.length > 0;
+
+  // Validate hard dimension limits early
+  if (W < MIN_DIM_INCHES || L < MIN_DIM_INCHES) {
+    return { W, L, maxMiterDeg: 0, nonOrthogonalConcave: false, candidate: null };
+  }
+
+  // If concave or containing holes/pockets, verify all reflex corners, holes, and pockets are orthogonal in (x, z)
+  let basePolyStock: StockPoint2D[] = mappedOuterPoly;
+  const nonAxisOuterPlanes: Array<{ nx: number; nz: number; d: number }> = [];
+  const mappedHoles: StockPoint2D[][] = [];
+  const mappedPockets: Array<{ poly: StockPoint2D[]; depth: number; varName?: string }> = [];
+
+  if (hasJoineryInput || orientation === 'on-edge') {
+    const n = polygon.length;
+    const isReflexVertex = new Array<boolean>(n).fill(false);
+    for (let i = 0; i < n; i++) {
+      const prev = polygon[(i - 1 + n) % n];
+      const curr = polygon[i];
+      const next = polygon[(i + 1) % n];
+      const e1x = curr.x - prev.x;
+      const e1y = curr.y - prev.y;
+      const e2x = next.x - curr.x;
+      const e2y = next.y - curr.y;
+      const cross = e1x * e2y - e1y * e2x;
+      const lenProd = Math.hypot(e1x, e1y) * Math.hypot(e2x, e2y);
+      if (cross < -CONCAVE_CROSS_EPS || (lenProd > 1e-12 && cross / lenProd < -1e-4)) {
+        isReflexVertex[i] = true;
+      }
+    }
+
+    for (let i = 0; i < n; i++) {
+      if (!isReflexVertex[i]) continue;
+      const pPrev = mappedOuterPoly[(i - 1 + n) % n];
+      const pCurr = mappedOuterPoly[i];
+      const pNext = mappedOuterPoly[(i + 1) % n];
+      const ok1 = isAxisAlignedEdge(
+        pCurr.x - pPrev.x,
+        pCurr.z - pPrev.z,
+        Math.hypot(pCurr.x - pPrev.x, pCurr.z - pPrev.z),
+      );
+      const ok2 = isAxisAlignedEdge(
+        pNext.x - pCurr.x,
+        pNext.z - pCurr.z,
+        Math.hypot(pNext.x - pCurr.x, pNext.z - pCurr.z),
+      );
+      if (!ok1 || !ok2) {
+        return { W, L, maxMiterDeg: 0, nonOrthogonalConcave: true, candidate: null };
+      }
+    }
+
+    for (const h of shape.throughHolePolys) {
+      const mh = h.map(mapPointToStock);
+      if (!isPolygonOrthogonalInStockSpace(mh)) {
+        return { W, L, maxMiterDeg: 0, nonOrthogonalConcave: true, candidate: null };
+      }
+      mappedHoles.push(mh);
+    }
+
+    for (const p of shape.partialPocketPolys) {
+      const mp = p.poly.map(mapPointToStock);
+      if (!isPolygonOrthogonalInStockSpace(mp)) {
+        return { W, L, maxMiterDeg: 0, nonOrthogonalConcave: true, candidate: null };
+      }
+      mappedPockets.push({
+        poly: mp,
+        depth: p.depth,
+        ...(p.varName ? { varName: p.varName } : {}),
+      });
+    }
+
+    // Build convex `basePolyStock` by starting with [0, L] x [0, W] and clipping by outer non-axis-aligned edges
+    let base: StockPoint2D[] = [
+      { x: 0, z: 0 },
+      { x: 0, z: W },
+      { x: L, z: W },
+      { x: L, z: 0 },
+    ];
+    let hasNonAxisOuterEdge = false;
+    for (let i = 0; i < n; i++) {
+      const a = mappedOuterPoly[i];
+      const b = mappedOuterPoly[(i + 1) % n];
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const len = Math.hypot(dx, dz);
+      if (len <= 1e-7) continue;
+      if (isAxisAlignedEdge(dx, dz, len)) continue;
+
+      hasNonAxisOuterEdge = true;
+      if (isReflexVertex[i] || isReflexVertex[(i + 1) % n]) {
+        return { W, L, maxMiterDeg: 0, nonOrthogonalConcave: true, candidate: null };
+      }
+      const nx = -dz / len;
+      const nz = dx / len;
+      const d = nx * a.x + nz * a.z;
+      // Verify all outer vertices lie on the inside of this outer miter plane
+      for (const q of mappedOuterPoly) {
+        if (nx * q.x + nz * q.z > d + 2e-3) {
+          return { W, L, maxMiterDeg: 0, nonOrthogonalConcave: true, candidate: null };
+        }
+      }
+      nonAxisOuterPlanes.push({ nx, nz, d });
+      base = clipStockPolyByHalfSpace(base, nx, nz, d);
+    }
+
+    if (orientation === 'on-edge' && hasNonAxisOuterEdge) {
+      // On-edge side elevation requires square ends along thickness
+      return { W, L, maxMiterDeg: 0, nonOrthogonalConcave: false, candidate: null };
+    }
+
+    basePolyStock = hasNonAxisOuterEdge ? base : base;
+  }
+
+  // Classify outer edges of `basePolyStock` in stock (x, z) space
   const leftEdges: ClassifiedEdge[] = [];
   const rightEdges: ClassifiedEdge[] = [];
   const backGrainEdgeIndices: number[] = [];
@@ -1273,9 +2276,31 @@ function evaluateOrientationCandidate(
   let alignedEdgeLength = 0;
   let backEdgeLength = 0;
 
-  for (let i = 0; i < mappedPoly.length; i++) {
-    const a = mappedPoly[i];
-    const b = mappedPoly[(i + 1) % mappedPoly.length];
+  // Measure grain alignment from `mappedOuterPoly` for ranking & parametric anchoring
+  for (let i = 0; i < mappedOuterPoly.length; i++) {
+    const a = mappedOuterPoly[i];
+    const b = mappedOuterPoly[(i + 1) % mappedOuterPoly.length];
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    const len = Math.hypot(dx, dz);
+    if (len <= 1e-7) continue;
+    const nx = -dz / len;
+    const nz = dx / len;
+    if (Math.abs(nx) <= GRAIN_PARALLEL_EPS) {
+      alignedEdgeLength += len;
+      if (nz < 0 && Math.abs(a.z) <= 1e-2) {
+        backEdgeLength += len;
+        backGrainEdgeIndices.push(i);
+      } else if (nz > 0 && Math.abs(a.z - W) <= 1e-2) {
+        frontGrainEdgeIndices.push(i);
+      }
+    }
+  }
+
+  const edgePolyForOuterCuts = hasJoineryInput ? basePolyStock : mappedOuterPoly;
+  for (let i = 0; i < edgePolyForOuterCuts.length; i++) {
+    const a = edgePolyForOuterCuts[i];
+    const b = edgePolyForOuterCuts[(i + 1) % edgePolyForOuterCuts.length];
     const dx = b.x - a.x;
     const dz = b.z - a.z;
     const len = Math.hypot(dx, dz);
@@ -1286,51 +2311,586 @@ function evaluateOrientationCandidate(
     const d = nx * a.x + nz * a.z;
 
     if (Math.abs(nx) <= GRAIN_PARALLEL_EPS) {
-      alignedEdgeLength += len;
-      if (nz < 0) {
-        backEdgeLength += len;
-        backGrainEdgeIndices.push(i);
-      } else {
-        frontGrainEdgeIndices.push(i);
-      }
       continue;
     }
 
     const midX = (a.x + b.x) * 0.5;
     const midZ = (a.z + b.z) * 0.5;
+    // Match `polyEdgeIndex` into `mappedOuterPoly` when possible (exact for convex; matched by midpoint for joinery)
+    let matchedOuterEdgeIdx = hasJoineryInput ? -1 : i;
+    if (hasJoineryInput) {
+      for (let oi = 0; oi < mappedOuterPoly.length; oi++) {
+        const oa = mappedOuterPoly[oi];
+        const ob = mappedOuterPoly[(oi + 1) % mappedOuterPoly.length];
+        const omx = (oa.x + ob.x) * 0.5;
+        const omy = (oa.z + ob.z) * 0.5;
+        if (Math.hypot(omx - midX, omy - midZ) < 1e-2) {
+          matchedOuterEdgeIdx = oi;
+          break;
+        }
+      }
+    }
 
     if (nx < 0) {
       const miterDeg = (Math.atan2(nz, -nx) * 180) / Math.PI;
       if (Math.abs(miterDeg) > maxMiterDeg) maxMiterDeg = Math.abs(miterDeg);
       const targetX = (d - Math.min(0, nz * W)) / nx;
-      leftEdges.push({ polyEdgeIndex: i, side: 'left', nx, nz, d, midX, midZ, miterDeg, targetX });
+      leftEdges.push({
+        polyEdgeIndex: matchedOuterEdgeIdx,
+        side: 'left',
+        nx,
+        nz,
+        d,
+        midX,
+        midZ,
+        miterDeg,
+        targetX,
+      });
     } else {
       const miterDeg = (Math.atan2(-nz, nx) * 180) / Math.PI;
       if (Math.abs(miterDeg) > maxMiterDeg) maxMiterDeg = Math.abs(miterDeg);
       const targetX = (d - Math.min(0, nz * W)) / nx;
-      rightEdges.push({ polyEdgeIndex: i, side: 'right', nx, nz, d, midX, midZ, miterDeg, targetX });
+      rightEdges.push({
+        polyEdgeIndex: matchedOuterEdgeIdx,
+        side: 'right',
+        nx,
+        nz,
+        d,
+        midX,
+        midZ,
+        miterDeg,
+        targetX,
+      });
     }
   }
 
-  // Validate hard limits for this orientation
-  if (
-    W < MIN_DIM_INCHES ||
-    L < MIN_DIM_INCHES ||
+  // Validate orientation-specific size & miter limits
+  if (orientation === 'on-edge') {
+    if (
+      Math.abs(W - familyThickness) > ON_EDGE_THICKNESS_TOL ||
+      L > MAX_STOCK_LENGTH + 1e-3 ||
+      maxMiterDeg > ZERO_MITER_DEG
+    ) {
+      return { W, L, maxMiterDeg, nonOrthogonalConcave: false, candidate: null };
+    }
+  } else if (
     W > MAX_STOCK_WIDTH + 1e-3 ||
     L > MAX_STOCK_LENGTH + 1e-3 ||
     maxMiterDeg > MAX_MITER_DEG + 1e-6
   ) {
-    return { W, L, maxMiterDeg, candidate: null };
+    return { W, L, maxMiterDeg, nonOrthogonalConcave: false, candidate: null };
   }
 
-  const stockChoice = selectStockProfileForWidth(W);
+  let stockChoice: { label: string; width: number; needsRip: boolean } | null = null;
+  if (orientation === 'on-edge') {
+    const allowed = ON_EDGE_STOCK_LABELS_BY_FAMILY[thicknessFamily];
+    const desired =
+      options.onEdgeStockLabel && allowed.includes(options.onEdgeStockLabel)
+        ? options.onEdgeStockLabel
+        : DEFAULT_ON_EDGE_STOCK_BY_FAMILY[thicknessFamily];
+    const dims = NOMINAL_LUMBER_TABLE[desired];
+    if (!dims) {
+      return { W, L, maxMiterDeg, nonOrthogonalConcave: false, candidate: null };
+    }
+    stockChoice = { label: desired, width: dims.width, needsRip: false };
+  } else {
+    stockChoice = selectStockProfileForWidth(W, thicknessFamily);
+  }
+
   if (!stockChoice) {
-    return { W, L, maxMiterDeg, candidate: null };
+    return { W, L, maxMiterDeg, nonOrthogonalConcave: false, candidate: null };
   }
 
   const initialLenChoice = selectStandardLength(L);
   if (!initialLenChoice) {
-    return { W, L, maxMiterDeg, candidate: null };
+    return { W, L, maxMiterDeg, nonOrthogonalConcave: false, candidate: null };
+  }
+
+  // Synthesize joinery commands BEFORE finalizing outer `selectAfter` flags
+  const joineryCommands: SynthesizedCutCommand[] = [];
+  let expectedVolume = shape.outerArea * familyThickness;
+
+  if (hasJoineryInput || orientation === 'on-edge') {
+    const allXs: number[] = [0, L];
+    const allZs: number[] = [0, W];
+    for (const p of mappedOuterPoly) {
+      allXs.push(clamp(p.x, 0, L));
+      allZs.push(clamp(p.z, 0, W));
+    }
+    for (const h of mappedHoles) {
+      for (const p of h) {
+        allXs.push(clamp(p.x, 0, L));
+        allZs.push(clamp(p.z, 0, W));
+      }
+    }
+    for (const pk of mappedPockets) {
+      for (const p of pk.poly) {
+        allXs.push(clamp(p.x, 0, L));
+        allZs.push(clamp(p.z, 0, W));
+      }
+    }
+
+    const xs = dedupSortedCoords(allXs, 1e-3);
+    const zs = dedupSortedCoords(allZs, 1e-3);
+    const nx = xs.length - 1;
+    const nz = zs.length - 1;
+    if (nx <= 0 || nz <= 0) {
+      return { W, L, maxMiterDeg, nonOrthogonalConcave: false, candidate: null };
+    }
+
+    const basePoly2D: Point2D[] = basePolyStock.map((p) => ({ x: p.x, y: p.z }));
+    const outerPoly2D: Point2D[] = mappedOuterPoly.map((p) => ({ x: p.x, y: p.z }));
+    const holePolys2D: Point2D[][] = mappedHoles.map((h) =>
+      h.map((p) => ({ x: p.x, y: p.z })),
+    );
+    const pocketPolys2D = mappedPockets.map((pk) => ({
+      poly: pk.poly.map((p) => ({ x: p.x, y: p.z })),
+      depth: pk.depth,
+      varName: pk.varName,
+    }));
+
+    type CellState =
+      | { kind: 'outside' }
+      | { kind: 'solid' }
+      | { kind: 'through' }
+      | { kind: 'partial'; depth: number; varName?: string };
+
+    const grid: CellState[][] = Array.from({ length: nx }, () =>
+      new Array<CellState>(nz),
+    );
+    let solidCellCount = 0;
+    let volSum = 0;
+    const depthSpan = orientation === 'on-edge' ? stockChoice.width : familyThickness;
+
+    for (let ix = 0; ix < nx; ix++) {
+      const x0 = xs[ix];
+      const x1 = xs[ix + 1];
+      const cx = (x0 + x1) * 0.5;
+      const dxCell = x1 - x0;
+      for (let iz = 0; iz < nz; iz++) {
+        const z0 = zs[iz];
+        const z1 = zs[iz + 1];
+        const cz = (z0 + z1) * 0.5;
+        const dzCell = z1 - z0;
+        let cellArea = dxCell * dzCell;
+        let pt: Point2D = { x: cx, y: cz };
+
+        if (nonAxisOuterPlanes.length > 0) {
+          let cellPoly: StockPoint2D[] = [
+            { x: x0, z: z0 },
+            { x: x0, z: z1 },
+            { x: x1, z: z1 },
+            { x: x1, z: z0 },
+          ];
+          for (const plane of nonAxisOuterPlanes) {
+            cellPoly = clipStockPolyByHalfSpace(
+              cellPoly,
+              plane.nx,
+              plane.nz,
+              plane.d,
+            );
+            if (cellPoly.length < 3) break;
+          }
+          if (cellPoly.length < 3) {
+            grid[ix][iz] = { kind: 'outside' };
+            continue;
+          }
+          const cellPts2D: Point2D[] = cellPoly.map((p) => ({ x: p.x, y: p.z }));
+          const clippedArea = Math.abs(signedPolygonArea(cellPts2D));
+          if (clippedArea <= 1e-6) {
+            grid[ix][iz] = { kind: 'outside' };
+            continue;
+          }
+          cellArea = clippedArea;
+          pt = polygonCentroid(cellPts2D);
+        } else if (!pointInPolygonRayCast(pt, basePoly2D)) {
+          grid[ix][iz] = { kind: 'outside' };
+          continue;
+        }
+        if (!pointInPolygonRayCast(pt, outerPoly2D)) {
+          grid[ix][iz] = { kind: 'through' };
+          continue;
+        }
+        let inHole = false;
+        for (const hp of holePolys2D) {
+          if (pointInPolygonRayCast(pt, hp)) {
+            inHole = true;
+            break;
+          }
+        }
+        if (inHole) {
+          grid[ix][iz] = { kind: 'through' };
+          continue;
+        }
+
+        let matchedPocket: { depth: number; varName?: string } | null = null;
+        for (const pk of pocketPolys2D) {
+          if (pointInPolygonRayCast(pt, pk.poly)) {
+            if (!matchedPocket || pk.depth > matchedPocket.depth) {
+              matchedPocket = { depth: pk.depth, varName: pk.varName };
+            }
+          }
+        }
+
+        if (matchedPocket) {
+          if (matchedPocket.depth >= depthSpan - 1e-4) {
+            grid[ix][iz] = { kind: 'through' };
+          } else {
+            grid[ix][iz] = {
+              kind: 'partial',
+              depth: matchedPocket.depth,
+              varName: matchedPocket.varName,
+            };
+            solidCellCount++;
+            volSum += cellArea * (depthSpan - matchedPocket.depth);
+          }
+          continue;
+        }
+
+        grid[ix][iz] = { kind: 'solid' };
+        solidCellCount++;
+        volSum += cellArea * depthSpan;
+      }
+    }
+
+    if (solidCellCount === 0 || volSum <= 1e-4) {
+      return { W, L, maxMiterDeg, nonOrthogonalConcave: false, candidate: null };
+    }
+    expectedVolume = volSum;
+
+    if (orientation === 'on-edge') {
+      let currentRoll = 0;
+      const emitRollTo = (targetRoll: number): void => {
+        const normTarget = ((targetRoll % 360) + 360) % 360;
+        if (normTarget === currentRoll) return;
+        const delta = ((normTarget - currentRoll) % 360 + 360) % 360;
+        const signedDelta = delta === 270 ? -90 : delta;
+        joineryCommands.push({ kind: 'roll', deg: signedDelta });
+        currentRoll = normTarget;
+      };
+
+      const throughCovered: boolean[][] = Array.from({ length: nx }, () =>
+        new Array<boolean>(nz).fill(false),
+      );
+
+      // 1. Top-edge notches (z = 0 -> roll 0 full-width dados)
+      const topNotchDepth = new Array<number>(nx).fill(0);
+      const topNotchEndIz = new Array<number>(nx).fill(0);
+      for (let ix = 0; ix < nx; ix++) {
+        let iz = 0;
+        while (iz < nz && grid[ix][iz].kind === 'through') {
+          iz++;
+        }
+        if (iz > 0 && iz < nz) {
+          topNotchDepth[ix] = zs[iz];
+          topNotchEndIz[ix] = iz;
+        }
+      }
+      for (let ix = 0; ix < nx; ) {
+        if (topNotchDepth[ix] <= 1e-4) {
+          ix++;
+          continue;
+        }
+        const d = topNotchDepth[ix];
+        const endIz = topNotchEndIz[ix];
+        let ix1 = ix;
+        while (ix1 + 1 < nx && Math.abs(topNotchDepth[ix1 + 1] - d) <= 1e-4) {
+          ix1++;
+        }
+        emitRollTo(0);
+        joineryCommands.push({
+          kind: 'dado',
+          posStr: formatDslLength(xs[ix]),
+          widthStr: formatDslLength(xs[ix1 + 1] - xs[ix]),
+          depthStr: formatDslLength(d),
+          from: 'left',
+        });
+        for (let cx = ix; cx <= ix1; cx++) {
+          for (let cz = 0; cz < endIz; cz++) {
+            throughCovered[cx][cz] = true;
+          }
+        }
+        ix = ix1 + 1;
+      }
+
+      // 2. Bottom-edge notches (z = T -> roll 180 full-width dados)
+      const botNotchDepth = new Array<number>(nx).fill(0);
+      const botNotchStartIz = new Array<number>(nx).fill(nz);
+      for (let ix = 0; ix < nx; ix++) {
+        let iz = nz - 1;
+        while (iz >= 0 && grid[ix][iz].kind === 'through' && !throughCovered[ix][iz]) {
+          iz--;
+        }
+        const startIz = iz + 1;
+        if (startIz < nz && startIz > 0) {
+          botNotchDepth[ix] = W - zs[startIz];
+          botNotchStartIz[ix] = startIz;
+        }
+      }
+      for (let ix = 0; ix < nx; ) {
+        if (botNotchDepth[ix] <= 1e-4) {
+          ix++;
+          continue;
+        }
+        const d = botNotchDepth[ix];
+        const startIz = botNotchStartIz[ix];
+        let ix1 = ix;
+        while (ix1 + 1 < nx && Math.abs(botNotchDepth[ix1 + 1] - d) <= 1e-4) {
+          ix1++;
+        }
+        emitRollTo(180);
+        joineryCommands.push({
+          kind: 'dado',
+          posStr: formatDslLength(xs[ix]),
+          widthStr: formatDslLength(xs[ix1 + 1] - xs[ix]),
+          depthStr: formatDslLength(d),
+          from: 'left',
+        });
+        for (let cx = ix; cx <= ix1; cx++) {
+          for (let cz = startIz; cz < nz; cz++) {
+            throughCovered[cx][cz] = true;
+          }
+        }
+        ix = ix1 + 1;
+      }
+
+      // 3. Remaining interior through-slots in side profile -> roll 90 + cutout
+      const remThroughTarget: boolean[][] = Array.from({ length: nx }, (_, ix) =>
+        Array.from({ length: nz }, (_, iz) => grid[ix][iz].kind === 'through'),
+      );
+      const throughRects = decomposeBooleanGridToRectangles(
+        nx,
+        nz,
+        xs,
+        zs,
+        remThroughTarget,
+        throughCovered,
+      );
+      for (const r of throughRects) {
+        emitRollTo(90);
+        // Under roll 90, saw Z maps from board bottom (z_2d = W) to board top (z_2d = 0)
+        const sawZ = Math.max(0, W - r.z1);
+        joineryCommands.push({
+          kind: 'cutout',
+          xStr: formatDslLength(r.x0),
+          zStr: formatDslLength(sawZ),
+          dxStr: formatDslLength(r.x1 - r.x0),
+          dzStr: formatDslLength(r.z1 - r.z0),
+        });
+      }
+
+      // 4. Optional partial-depth pockets in side profile -> roll 90 + cutout depth
+      const partialGroups = new Map<
+        string,
+        { depth: number; varName?: string; target: boolean[][] }
+      >();
+      for (let ix = 0; ix < nx; ix++) {
+        for (let iz = 0; iz < nz; iz++) {
+          const cell = grid[ix][iz];
+          if (cell.kind !== 'partial') continue;
+          const gKey = `${cell.depth.toFixed(4)}|${cell.varName ?? ''}`;
+          let group = partialGroups.get(gKey);
+          if (!group) {
+            group = {
+              depth: cell.depth,
+              varName: cell.varName,
+              target: Array.from({ length: nx }, () => new Array<boolean>(nz).fill(false)),
+            };
+            partialGroups.set(gKey, group);
+          }
+          group.target[ix][iz] = true;
+        }
+      }
+      for (const group of partialGroups.values()) {
+        const covered = Array.from({ length: nx }, () => new Array<boolean>(nz).fill(false));
+        const rects = decomposeBooleanGridToRectangles(
+          nx,
+          nz,
+          xs,
+          zs,
+          group.target,
+          covered,
+        );
+        const depthStr = group.varName ?? formatDslLength(group.depth);
+        for (const r of rects) {
+          emitRollTo(90);
+          const sawZ = Math.max(0, W - r.z1);
+          joineryCommands.push({
+            kind: 'cutout',
+            xStr: formatDslLength(r.x0),
+            zStr: formatDslLength(sawZ),
+            dxStr: formatDslLength(r.x1 - r.x0),
+            dzStr: formatDslLength(r.z1 - r.z0),
+            depthStr,
+          });
+        }
+      }
+    } else {
+      // Flat orientation joinery synthesis:
+      // A. Through-cutouts (concave perimeter notches & untagged/through interior holes)
+      const throughTarget: boolean[][] = Array.from({ length: nx }, (_, ix) =>
+        Array.from({ length: nz }, (_, iz) => grid[ix][iz].kind === 'through'),
+      );
+      const throughCovered: boolean[][] = Array.from({ length: nx }, () =>
+        new Array<boolean>(nz).fill(false),
+      );
+      const throughRects = decomposeBooleanGridToRectangles(
+        nx,
+        nz,
+        xs,
+        zs,
+        throughTarget,
+        throughCovered,
+      );
+      for (const r of throughRects) {
+        joineryCommands.push({
+          kind: 'cutout',
+          xStr: formatDslLength(r.x0),
+          zStr: formatDslLength(r.z0),
+          dxStr: formatDslLength(r.x1 - r.x0),
+          dzStr: formatDslLength(r.z1 - r.z0),
+        });
+      }
+
+      // B. Partial-depth pockets grouped by (depth, varName):
+      //    Pass 1: full-width strips -> `dado`
+      //    Pass 2: full-length strips -> `groove`
+      //    Pass 3: remaining bounded pockets -> `cutout ... depth ...`
+      const partialGroups = new Map<
+        string,
+        { depth: number; varName?: string; target: boolean[][] }
+      >();
+      for (let ix = 0; ix < nx; ix++) {
+        for (let iz = 0; iz < nz; iz++) {
+          const cell = grid[ix][iz];
+          if (cell.kind !== 'partial') continue;
+          const gKey = `${cell.depth.toFixed(4)}|${cell.varName ?? ''}`;
+          let group = partialGroups.get(gKey);
+          if (!group) {
+            group = {
+              depth: cell.depth,
+              varName: cell.varName,
+              target: Array.from({ length: nx }, () => new Array<boolean>(nz).fill(false)),
+            };
+            partialGroups.set(gKey, group);
+          }
+          group.target[ix][iz] = true;
+        }
+      }
+
+      for (const group of partialGroups.values()) {
+        const covered: boolean[][] = Array.from({ length: nx }, () =>
+          new Array<boolean>(nz).fill(false),
+        );
+        const depthStr = group.varName ?? formatDslLength(group.depth);
+
+        // Pass 1: full-width dado runs across all `iz` (every non-outside cell in column is target)
+        const isFullWidthCol = (ix: number): boolean => {
+          let anyTarget = false;
+          for (let iz = 0; iz < nz; iz++) {
+            if (grid[ix][iz].kind === 'outside') continue;
+            if (!group.target[ix][iz]) return false;
+            anyTarget = true;
+          }
+          return anyTarget;
+        };
+
+        for (let ix = 0; ix < nx; ) {
+          if (!isFullWidthCol(ix)) {
+            ix++;
+            continue;
+          }
+          let ix1 = ix;
+          while (ix1 + 1 < nx && isFullWidthCol(ix1 + 1)) {
+            ix1++;
+          }
+          joineryCommands.push({
+            kind: 'dado',
+            posStr: formatDslLength(xs[ix]),
+            widthStr: formatDslLength(xs[ix1 + 1] - xs[ix]),
+            depthStr,
+            from: 'left',
+          });
+          for (let cx = ix; cx <= ix1; cx++) {
+            for (let cz = 0; cz < nz; cz++) {
+              if (group.target[cx][cz]) covered[cx][cz] = true;
+            }
+          }
+          ix = ix1 + 1;
+        }
+
+        // Pass 2: full-length groove runs across all `ix` (every non-outside cell in row is target, with >=1 uncovered cell)
+        const isFullLengthRow = (iz: number): boolean => {
+          let anyTarget = false;
+          for (let ix = 0; ix < nx; ix++) {
+            if (grid[ix][iz].kind === 'outside') continue;
+            if (!group.target[ix][iz]) return false;
+            anyTarget = true;
+          }
+          return anyTarget;
+        };
+
+        for (let iz = 0; iz < nz; ) {
+          if (!isFullLengthRow(iz)) {
+            iz++;
+            continue;
+          }
+          let iz1 = iz;
+          while (iz1 + 1 < nz && isFullLengthRow(iz1 + 1)) {
+            iz1++;
+          }
+          let hasUncovered = false;
+          for (let ix = 0; ix < nx && !hasUncovered; ix++) {
+            for (let cz = iz; cz <= iz1; cz++) {
+              if (group.target[ix][cz] && !covered[ix][cz]) {
+                hasUncovered = true;
+                break;
+              }
+            }
+          }
+          if (hasUncovered) {
+            const z0 = zs[iz];
+            const z1 = zs[iz1 + 1];
+            const distFromBack = z0;
+            const distFromFront = Math.max(0, W - z1);
+            const useFront = distFromFront + 1e-4 < distFromBack;
+            joineryCommands.push({
+              kind: 'groove',
+              posStr: formatDslLength(useFront ? distFromFront : distFromBack),
+              widthStr: formatDslLength(z1 - z0),
+              depthStr,
+              from: useFront ? 'front' : 'back',
+            });
+            for (let ix = 0; ix < nx; ix++) {
+              for (let cz = iz; cz <= iz1; cz++) {
+                if (group.target[ix][cz]) covered[ix][cz] = true;
+              }
+            }
+          }
+          iz = iz1 + 1;
+        }
+
+        // Pass 3: remaining bounded partial pockets -> `cutout ... depth ...`
+        const remRects = decomposeBooleanGridToRectangles(
+          nx,
+          nz,
+          xs,
+          zs,
+          group.target,
+          covered,
+        );
+        for (const r of remRects) {
+          joineryCommands.push({
+            kind: 'cutout',
+            xStr: formatDslLength(r.x0),
+            zStr: formatDslLength(r.z0),
+            dxStr: formatDslLength(r.x1 - r.x0),
+            dzStr: formatDslLength(r.z1 - r.z0),
+            depthStr,
+          });
+        }
+      }
+    }
   }
 
   // Effective board width in evaluator (matches raw stock width if no rip, or parsed rip width)
@@ -1407,7 +2967,10 @@ function evaluateOrientationCandidate(
       : rightCuts;
 
   const hasPostRipCuts =
-    leftCuts.length > 0 || !useFullStock || rightTrimsToEmit.length > 0;
+    leftCuts.length > 0 ||
+    !useFullStock ||
+    rightTrimsToEmit.length > 0 ||
+    joineryCommands.length > 0;
 
   if (stockChoice.needsRip) {
     commands.push({
@@ -1429,12 +2992,10 @@ function evaluateOrientationCandidate(
     const nx = -Math.cos(usedAngleRad);
     const nz = Math.sin(usedAngleRad);
 
-    // Anchor the rounded normal at the edge midpoint so rounding error never scales with board length
     const dRounded = nx * edge.midX + nz * edge.midZ;
     const targetX = (dRounded - Math.min(nz * bbox.minZ, nz * bbox.maxZ)) / nx;
     let dist = targetX - bbox.minX;
     if (Math.abs(dist) < 5e-4) dist = 0;
-    // Parser forbids negative trim distance without a miter angle
     if (dist < 0 && !miterStr) dist = 0;
 
     const distStr = formatDslLength(dist);
@@ -1491,14 +3052,14 @@ function evaluateOrientationCandidate(
   for (const lc of leftCuts) {
     applyLeftTrim(lc);
     if (currentPoly.length < 3) {
-      return { W, L, maxMiterDeg, candidate: null };
+      return { W, L, maxMiterDeg, nonOrthogonalConcave: false, candidate: null };
     }
   }
 
   // 2. Apply crosscut (when not using full stock)
   if (!useFullStock) {
     const bbox = computeStockBbox(currentPoly);
-    const selectAfter = rightTrimsToEmit.length > 0;
+    const selectAfter = rightTrimsToEmit.length > 0 || joineryCommands.length > 0;
 
     if (primaryRightIsCrosscut) {
       const primary = rightCuts[0];
@@ -1525,10 +3086,10 @@ function evaluateOrientationCandidate(
         miterDeg: primary.miterDeg,
         miterStr,
         selectAfter,
-        polyEdgeIndex: primary.polyEdgeIndex,
+        polyEdgeIndex: primary.polyEdgeIndex >= 0 ? primary.polyEdgeIndex : null,
       });
     } else {
-      // Square crosscut at L first, followed by right trims
+      // Square crosscut at L first, followed by right trims / joinery
       const dist = L - bbox.minX;
       const distStr = formatDslLength(dist);
       const parsedDist = parseLength(distStr);
@@ -1546,7 +3107,7 @@ function evaluateOrientationCandidate(
       });
     }
     if (currentPoly.length < 3) {
-      return { W, L, maxMiterDeg, candidate: null };
+      return { W, L, maxMiterDeg, nonOrthogonalConcave: false, candidate: null };
     }
   }
 
@@ -1554,53 +3115,34 @@ function evaluateOrientationCandidate(
   for (const rc of rightTrimsToEmit) {
     applyRightTrim(rc);
     if (currentPoly.length < 3) {
-      return { W, L, maxMiterDeg, candidate: null };
+      return { W, L, maxMiterDeg, nonOrthogonalConcave: false, candidate: null };
     }
+  }
+
+  // 4. Append joinery commands (roll, dado, groove, cutout)
+  for (const jCmd of joineryCommands) {
+    commands.push(jCmd);
   }
 
   const stockLenSuffix = S === 96 ? '' : ` ${lenChoice.label}`;
   const stockNeedsName = useFullStock && !stockChoice.needsRip;
 
-  const buildDsl = (partName: string): string => {
-    const lines: string[] = [`# Exported from Drawing: ${partName}`];
-    lines.push(
-      stockNeedsName
-        ? `stock ${stockChoice.label}${stockLenSuffix} as ${partName}`
-        : `stock ${stockChoice.label}${stockLenSuffix}`,
+  const buildDsl = (partName: string): string =>
+    renderDslFromCommands(
+      partName,
+      stockChoice.label,
+      stockLenSuffix,
+      stockNeedsName,
+      commands,
     );
 
-    for (const cmd of commands) {
-      switch (cmd.kind) {
-        case 'rip': {
-          const outName = cmd.target === 'strip' ? '_strip' : partName;
-          lines.push(`rip ${cmd.widthStr} from back as ${outName}`);
-          if (cmd.selectAfter) {
-            lines.push(`select ${outName}`);
-          }
-          break;
-        }
-        case 'trim': {
-          const miterClause = cmd.miterStr ? ` miter ${cmd.miterStr}` : '';
-          lines.push(`trim ${cmd.end} ${cmd.distStr}${miterClause}`);
-          break;
-        }
-        case 'crosscut': {
-          const miterClause = cmd.miterStr ? ` miter ${cmd.miterStr}` : '';
-          lines.push(`crosscut ${cmd.distStr}${miterClause} as ${partName}`);
-          if (cmd.selectAfter) {
-            lines.push(`select ${partName}`);
-          }
-          break;
-        }
-      }
-    }
-    return lines.join('\n');
-  };
+  const partWidth = orientation === 'on-edge' ? stockChoice.width : W;
 
   return {
     W,
     L,
     maxMiterDeg,
+    nonOrthogonalConcave: false,
     candidate: {
       polygon: polygon.map((p) => ({ x: p.x, y: p.y })),
       u,
@@ -1620,13 +3162,19 @@ function evaluateOrientationCandidate(
       stockLenSuffix,
       stockNeedsName,
       partLength: L,
-      partWidth: W,
+      partWidth,
+      partThickness: familyThickness,
+      drawnWidth: W,
+      thicknessFamily,
+      orientation,
+      hasJoinery: joineryCommands.length > 0,
+      expectedVolume,
       needsRip: stockChoice.needsRip,
       maxMiterDeg,
       cutCommandCount: commands.length,
       alignedEdgeLength,
       backEdgeLength,
-      mappedPoly,
+      mappedPoly: mappedOuterPoly,
       commands,
       buildDsl,
     },
@@ -1657,23 +3205,35 @@ function verifyDslMatchesCandidate(
   if (
     Math.abs(part.dimensions.length - candidate.partLength) > 0.02 ||
     Math.abs(part.dimensions.width - candidate.partWidth) > 0.02 ||
-    Math.abs(part.dimensions.thickness - PART_THICKNESS) > 0.02
+    Math.abs(part.dimensions.thickness - candidate.partThickness) > 0.02
   ) {
     return false;
   }
 
-  const topDown = extractPartTopDownPolygon(part);
-  if (!topDown) {
+  // Exact 3D volume verification for all parts (convex & non-convex joinery)
+  const actualVolume = computePartVolume(part);
+  const relVolErr =
+    Math.abs(actualVolume - candidate.expectedVolume) /
+    Math.max(candidate.expectedVolume, 1e-6);
+  if (relVolErr > 0.01) {
     return false;
   }
 
-  const relAreaErr = Math.abs(topDown.area - inputArea) / Math.max(inputArea, 1e-6);
-  if (relAreaErr > 0.01) {
-    return false;
-  }
+  // For flat pure-convex shapes, also verify exact un-mirrored 2D top-down polygon correspondence
+  if (!candidate.hasJoinery && candidate.orientation === 'flat') {
+    const topDown = extractPartTopDownPolygon(part);
+    if (!topDown) {
+      return false;
+    }
 
-  if (!polygonsMatchInStockSpace(candidate.mappedPoly, topDown.poly, 0.025)) {
-    return false;
+    const relAreaErr = Math.abs(topDown.area - inputArea) / Math.max(inputArea, 1e-6);
+    if (relAreaErr > 0.01) {
+      return false;
+    }
+
+    if (!polygonsMatchInStockSpace(candidate.mappedPoly, topDown.poly, 0.025)) {
+      return false;
+    }
   }
 
   return true;
@@ -1681,15 +3241,16 @@ function verifyDslMatchesCandidate(
 
 /**
  * Self-verifies a candidate by evaluating its generated Cut DSL through `evaluateCutScript`
- * and confirming 0 diagnostics, matching dimensions (`<= 0.02"`), matching top-down area
- * (`<= 1%`), and exact un-mirrored 2D top-down polygon correspondence.
+ * and confirming 0 diagnostics, matching dimensions (`<= 0.02"`), exact 3D volume match (`<= 1%`),
+ * and (for flat convex shapes) exact un-mirrored 2D top-down polygon correspondence.
  */
 function selfVerifyCandidate(
   candidate: OrientationCandidate,
   inputArea: number,
+  externalVars?: ReadonlyMap<string, ExternalVariable>,
 ): boolean {
   const dsl = candidate.buildDsl('export_verify_part');
-  return verifyDslMatchesCandidate(dsl, candidate, inputArea);
+  return verifyDslMatchesCandidate(dsl, candidate, inputArea, externalVars);
 }
 
 // ---------------------------------------------------------------------------
@@ -2221,9 +3782,9 @@ function buildParametricExportPlanInternal(
 
   for (let ci = 0; ci < candidate.commands.length; ci++) {
     const cmd = candidate.commands[ci];
-    if (cmd.kind === 'rip') continue;
+    if (cmd.kind !== 'trim' && cmd.kind !== 'crosscut') continue;
     if (!cmd.miterStr || Math.abs(cmd.miterDeg) < ZERO_MITER_DEG) continue;
-    if (cmd.polyEdgeIndex === null) continue;
+    if (cmd.polyEdgeIndex === null || cmd.polyEdgeIndex < 0) continue;
 
     const absDeg = Math.abs(cmd.miterDeg);
     const sign: 1 | -1 = cmd.miterDeg < 0 ? -1 : 1;
@@ -2398,60 +3959,20 @@ function buildParametricExportPlanInternal(
     });
   }
 
-  const buildParametricDsl = (partName: string): string => {
-    const lines: string[] = [`# Exported from Drawing: ${partName}`];
-    lines.push(
-      candidate.stockNeedsName
-        ? `stock ${candidate.stockLabel}${candidate.stockLenSuffix} as ${partName}`
-        : `stock ${candidate.stockLabel}${candidate.stockLenSuffix}`,
+  const buildParametricDsl = (partName: string): string =>
+    renderDslFromCommands(
+      partName,
+      candidate.stockLabel,
+      candidate.stockLenSuffix,
+      candidate.stockNeedsName,
+      candidate.commands,
+      {
+        partLength: candidate.partLength,
+        lengthVarName,
+        ripWidthVarName,
+        cmdAngleVar,
+      },
     );
-
-    for (let ci = 0; ci < candidate.commands.length; ci++) {
-      const cmd = candidate.commands[ci];
-      switch (cmd.kind) {
-        case 'rip': {
-          const outName = cmd.target === 'strip' ? '_strip' : partName;
-          const widthExpr = ripWidthVarName ?? cmd.widthStr;
-          lines.push(`rip ${widthExpr} from back as ${outName}`);
-          if (cmd.selectAfter) {
-            lines.push(`select ${outName}`);
-          }
-          break;
-        }
-        case 'trim': {
-          const distExpr = Math.abs(cmd.distValue) < 5e-4 ? '0"' : cmd.distStr;
-          const angBinding = cmdAngleVar.get(ci);
-          const miterExpr = angBinding
-            ? angBinding.sign < 0
-              ? `-${angBinding.varName}`
-              : angBinding.varName
-            : cmd.miterStr;
-          const miterClause = miterExpr ? ` miter ${miterExpr}` : '';
-          lines.push(`trim ${cmd.end} ${distExpr}${miterClause}`);
-          break;
-        }
-        case 'crosscut': {
-          const distExpr =
-            lengthVarName && Math.abs(cmd.distValue - candidate.partLength) <= 0.01
-              ? lengthVarName
-              : cmd.distStr;
-          const angBinding = cmdAngleVar.get(ci);
-          const miterExpr = angBinding
-            ? angBinding.sign < 0
-              ? `-${angBinding.varName}`
-              : angBinding.varName
-            : cmd.miterStr;
-          const miterClause = miterExpr ? ` miter ${miterExpr}` : '';
-          lines.push(`crosscut ${distExpr}${miterClause} as ${partName}`);
-          if (cmd.selectAfter) {
-            lines.push(`select ${partName}`);
-          }
-          break;
-        }
-      }
-    }
-    return lines.join('\n');
-  };
 
   // 5. Full round-trip self-verification with external Drawing variables
   if (
@@ -2478,28 +3999,40 @@ function buildParametricExportPlanInternal(
 
 /**
  * Analyzes a bounded planar region for export to the Cut DSL, validating shape
- * constraints, choosing the optimal grain orientation and nominal `2xX` stock,
- * and self-verifying the synthesized Cut DSL against `evaluateCutScript`.
- *
- * When `doc` is provided, anchors live-linked Drawing variables (`L1`, `A1`, ...)
- * avoiding collisions with existing Drawing constraint names and `existingCutScript`
- * variables, and exposes `createdVariables`, `updatedDrawing`, and parametric `buildDsl`.
+ * constraints, choosing the optimal grain orientation and nominal `2x`/`1x` stock,
+ * handling concave orthogonal notches, interior holes, partial pockets, and
+ * `Flat` / `On Edge` side elevations, and self-verifying the synthesized Cut DSL
+ * against `evaluateCutScript` with exact 3D volume matching.
  */
 export function analyzeRegionForExport(
   region: PlanarRegion,
   doc?: DrawingDocument,
   existingCutScript: string = '',
+  exportOptions?: DrawingExportOptions,
 ): DrawingExportAnalysis {
-  const polygon = region.polygon.map((p) => ({ x: p.x, y: p.y }));
+  const thicknessFamily: StockThicknessFamily =
+    exportOptions?.thicknessFamily ?? '2x';
+  const requestedOrientation: ExportOrientation =
+    exportOptions?.orientation ?? 'flat';
+  const familyThickness = getFamilyThickness(thicknessFamily);
+  const maxStockLabel = getFamilyMaxStockLabel(thicknessFamily);
+  const availableOnEdgeStocks = [...ON_EDGE_STOCK_LABELS_BY_FAMILY[thicknessFamily]];
+
+  const shape = resolveBoardShapeForExport(region, doc);
+  const polygon = shape.outerPoly.map((p) => ({ x: p.x, y: p.y }));
   const reasons: string[] = [];
 
-  if (region.hasHole) {
+  if (shape.intersectsCircle) {
+    reasons.push(CIRCLE_UNSUPPORTED_REASON);
+  }
+
+  if (shape.hasUnsupportedSlit) {
     reasons.push(
-      'Shape contains an interior cutout or hole, which is not supported in the Cut DSL yet.',
+      'Shape contains an unsupported interior slit or non-closed cutout line.',
     );
   }
 
-  if (polygon.length < 3 || region.area < MIN_FACE_AREA) {
+  if (polygon.length < 3 || shape.outerArea < MIN_FACE_AREA) {
     reasons.push(
       'Shape is degenerate or too small to cut from dimensional lumber (minimum 0.05" width and length).',
     );
@@ -2509,12 +4042,6 @@ export function analyzeRegionForExport(
       errorTitle: 'Cannot Export Shape',
       reasons,
     };
-  }
-
-  if (!isConvexCCWPolygon(polygon)) {
-    reasons.push(
-      'Concave shapes, slots, and notches are not supported in the Cut DSL yet.',
-    );
   }
 
   if (reasons.length > 0) {
@@ -2548,90 +4075,174 @@ export function analyzeRegionForExport(
     }
   }
 
-  let minWidthAcrossAll = Infinity;
-  let minLengthAcrossAll = Infinity;
-  let minLengthAmongWidthFitting = Infinity;
-  let minMaxMiterAmongSizeFitting = Infinity;
-  let hadKerfDeadZoneOnly = false;
+  const runPass = (passOrientation: ExportOrientation) => {
+    let minWidthAcrossAll = Infinity;
+    let minLengthAcrossAll = Infinity;
+    let minLengthAmongWidthFitting = Infinity;
+    let minMaxMiterAmongSizeFitting = Infinity;
+    let hadKerfDeadZoneOnly = false;
+    let hadNonOrthogonalConcave = false;
+    let hadSizeFittingNonOrthogonalConcave = false;
+    let anyOrthogonalOrientation = false;
+    const validCandidates: OrientationCandidate[] = [];
 
-  const validCandidates: OrientationCandidate[] = [];
+    for (const u of directions) {
+      const res = evaluateOrientationCandidate(shape, u, {
+        thicknessFamily,
+        orientation: passOrientation,
+        onEdgeStockLabel: exportOptions?.onEdgeStockLabel,
+      });
 
-  for (const u of directions) {
-    const res = evaluateOrientationCandidate(polygon, u);
-    if (res.W < minWidthAcrossAll) minWidthAcrossAll = res.W;
-    if (res.L < minLengthAcrossAll) minLengthAcrossAll = res.L;
+      if (res.nonOrthogonalConcave) {
+        hadNonOrthogonalConcave = true;
+        if (
+          res.W <= MAX_STOCK_WIDTH + 1e-3 &&
+          res.L <= MAX_STOCK_LENGTH + 1e-3
+        ) {
+          hadSizeFittingNonOrthogonalConcave = true;
+        }
+      } else {
+        anyOrthogonalOrientation = true;
+        if (res.W < minWidthAcrossAll) minWidthAcrossAll = res.W;
+        if (res.L < minLengthAcrossAll) minLengthAcrossAll = res.L;
 
-    if (res.W <= MAX_STOCK_WIDTH + 1e-3) {
-      if (res.L < minLengthAmongWidthFitting) {
-        minLengthAmongWidthFitting = res.L;
+        if (res.W <= MAX_STOCK_WIDTH + 1e-3) {
+          if (res.L < minLengthAmongWidthFitting) {
+            minLengthAmongWidthFitting = res.L;
+          }
+          if (res.L <= MAX_STOCK_LENGTH + 1e-3) {
+            if (res.maxMiterDeg < minMaxMiterAmongSizeFitting) {
+              minMaxMiterAmongSizeFitting = res.maxMiterDeg;
+            }
+            if (res.maxMiterDeg <= MAX_MITER_DEG + 1e-6 && !res.candidate) {
+              hadKerfDeadZoneOnly = true;
+            }
+          }
+        }
       }
-      if (res.L <= MAX_STOCK_LENGTH + 1e-3) {
-        if (res.maxMiterDeg < minMaxMiterAmongSizeFitting) {
-          minMaxMiterAmongSizeFitting = res.maxMiterDeg;
-        }
-        if (res.maxMiterDeg <= MAX_MITER_DEG + 1e-6 && !res.candidate) {
-          hadKerfDeadZoneOnly = true;
-        }
+
+      if (res.candidate) {
+        validCandidates.push(res.candidate);
       }
     }
 
-    if (res.candidate) {
-      validCandidates.push(res.candidate);
-    }
-  }
+    // Rank candidates:
+    // 1. Smallest stock width
+    // 2. No rip needed
+    // 3. Fewest total cut commands
+    // 4. Longest edge aligned with grain (tie-break: back edge alignment, smaller max miter, upright +X orientation)
+    validCandidates.sort((a, b) => {
+      if (a.stockWidth !== b.stockWidth) return a.stockWidth - b.stockWidth;
+      if (a.needsRip !== b.needsRip) return a.needsRip ? 1 : -1;
+      if (a.cutCommandCount !== b.cutCommandCount) {
+        return a.cutCommandCount - b.cutCommandCount;
+      }
+      if (Math.abs(a.alignedEdgeLength - b.alignedEdgeLength) > 1e-4) {
+        return b.alignedEdgeLength - a.alignedEdgeLength;
+      }
+      if (Math.abs(a.backEdgeLength - b.backEdgeLength) > 1e-4) {
+        return b.backEdgeLength - a.backEdgeLength;
+      }
+      if (Math.abs(a.maxMiterDeg - b.maxMiterDeg) > 1e-4) {
+        return a.maxMiterDeg - b.maxMiterDeg;
+      }
+      // Prefer upright left-to-right drawing orientation (+X) when completely tied
+      if (Math.abs(a.u.x - b.u.x) > 1e-4) {
+        return b.u.x - a.u.x;
+      }
+      return Math.abs(a.u.y) - Math.abs(b.u.y);
+    });
 
-  if (minWidthAcrossAll < MIN_DIM_INCHES || minLengthAcrossAll < MIN_DIM_INCHES) {
     return {
-      ok: false,
-      polygon,
-      errorTitle: 'Shape Too Small',
-      reasons: [
-        'Shape is degenerate or too small to cut from dimensional lumber (minimum 0.05" width and length).',
-      ],
+      minWidthAcrossAll,
+      minLengthAcrossAll,
+      minLengthAmongWidthFitting,
+      minMaxMiterAmongSizeFitting,
+      hadKerfDeadZoneOnly,
+      hadNonOrthogonalConcave,
+      hadSizeFittingNonOrthogonalConcave,
+      anyOrthogonalOrientation,
+      validCandidates,
     };
+  };
+
+  let activeOrientation: ExportOrientation = requestedOrientation;
+  let pass = runPass(activeOrientation);
+  if (activeOrientation === 'on-edge' && pass.validCandidates.length === 0) {
+    // Fall back gracefully to flat if drawn profile does not fit On Edge for this thickness family
+    activeOrientation = 'flat';
+    pass = runPass('flat');
   }
 
-  if (validCandidates.length === 0) {
-    if (minWidthAcrossAll > MAX_STOCK_WIDTH + 1e-3) {
+  if (pass.validCandidates.length === 0) {
+    if (
+      pass.hadSizeFittingNonOrthogonalConcave ||
+      (!pass.anyOrthogonalOrientation && pass.hadNonOrthogonalConcave)
+    ) {
       return {
         ok: false,
         polygon,
-        errorTitle: 'Exceeds 2x12 Lumber Width',
+        errorTitle: 'Unsupported Shape',
         reasons: [
-          `Shape width (${formatReadableInch(minWidthAcrossAll)}) exceeds maximum 2x12 stock width (11 1/4").`,
+          'Non-orthogonal concave notches, angled slots, and non-rectangular cutouts are not supported in the Cut DSL yet.',
         ],
       };
     }
 
-    if (minLengthAmongWidthFitting > MAX_STOCK_LENGTH + 1e-3) {
+    if (
+      pass.minWidthAcrossAll < MIN_DIM_INCHES ||
+      pass.minLengthAcrossAll < MIN_DIM_INCHES
+    ) {
+      return {
+        ok: false,
+        polygon,
+        errorTitle: 'Shape Too Small',
+        reasons: [
+          'Shape is degenerate or too small to cut from dimensional lumber (minimum 0.05" width and length).',
+        ],
+      };
+    }
+
+    if (pass.minWidthAcrossAll > MAX_STOCK_WIDTH + 1e-3) {
+      return {
+        ok: false,
+        polygon,
+        errorTitle: `Exceeds ${maxStockLabel} Lumber Width`,
+        reasons: [
+          `Shape width (${formatReadableInch(pass.minWidthAcrossAll)}) exceeds maximum ${maxStockLabel} stock width (11 1/4").`,
+        ],
+      };
+    }
+
+    if (pass.minLengthAmongWidthFitting > MAX_STOCK_LENGTH + 1e-3) {
       return {
         ok: false,
         polygon,
         errorTitle: "Exceeds 16' Stock Length",
         reasons: [
-          `Shape length (${formatReadableInch(minLengthAmongWidthFitting)}) exceeds maximum 16' (192") standard stock length.`,
+          `Shape length (${formatReadableInch(pass.minLengthAmongWidthFitting)}) exceeds maximum 16' (192") standard stock length.`,
         ],
       };
     }
 
-    if (minMaxMiterAmongSizeFitting > MAX_MITER_DEG + 1e-6) {
+    if (pass.minMaxMiterAmongSizeFitting > MAX_MITER_DEG + 1e-6) {
       return {
         ok: false,
         polygon,
         errorTitle: 'Miter Angle Out of Range',
         reasons: [
-          `Required miter angle (${minMaxMiterAmongSizeFitting.toFixed(1)}°) exceeds the Cut DSL ±84° limit.`,
+          `Required miter angle (${pass.minMaxMiterAmongSizeFitting.toFixed(1)}°) exceeds the Cut DSL ±84° limit.`,
         ],
       };
     }
 
-    if (hadKerfDeadZoneOnly) {
+    if (pass.hadKerfDeadZoneOnly) {
       return {
         ok: false,
         polygon,
         errorTitle: 'Insufficient Rip Kerf Clearance',
         reasons: [
-          `Shape width (${formatReadableInch(minWidthAcrossAll)}) is too close to 2x12 stock width (11 1/4") to rip with a 1/8" saw kerf.`,
+          `Shape width (${formatReadableInch(pass.minWidthAcrossAll)}) is too close to ${maxStockLabel} stock width (11 1/4") to rip with a 1/8" saw kerf.`,
         ],
       };
     }
@@ -2644,37 +4255,23 @@ export function analyzeRegionForExport(
     };
   }
 
-  // Rank candidates:
-  // 1. Smallest 2xX stock width
-  // 2. No rip needed
-  // 3. Fewest total cut commands
-  // 4. Longest edge aligned with grain (tie-break: back edge alignment, smaller max miter)
-  validCandidates.sort((a, b) => {
-    if (a.stockWidth !== b.stockWidth) return a.stockWidth - b.stockWidth;
-    if (a.needsRip !== b.needsRip) return a.needsRip ? 1 : -1;
-    if (a.cutCommandCount !== b.cutCommandCount) {
-      return a.cutCommandCount - b.cutCommandCount;
-    }
-    if (Math.abs(a.alignedEdgeLength - b.alignedEdgeLength) > 1e-4) {
-      return b.alignedEdgeLength - a.alignedEdgeLength;
-    }
-    if (Math.abs(a.backEdgeLength - b.backEdgeLength) > 1e-4) {
-      return b.backEdgeLength - a.backEdgeLength;
-    }
-    return a.maxMiterDeg - b.maxMiterDeg;
-  });
+  const extVarsForVerify = shape.externalVars.size > 0 ? shape.externalVars : undefined;
 
   // Pick the highest-ranked candidate that passes full round-trip self-verification
-  for (const candidate of validCandidates) {
-    if (selfVerifyCandidate(candidate, region.area)) {
+  for (const candidate of pass.validCandidates) {
+    if (selfVerifyCandidate(candidate, shape.outerArea, extVarsForVerify)) {
       const precomputedPlan = doc
         ? buildParametricExportPlanInternal(
             candidate,
-            region.area,
+            shape.outerArea,
             doc,
             existingCutScript,
           )
         : null;
+
+      const canExportOnEdge =
+        Math.abs(candidate.drawnWidth - familyThickness) <= ON_EDGE_THICKNESS_TOL &&
+        candidate.maxMiterDeg <= ZERO_MITER_DEG;
 
       return {
         ok: true,
@@ -2684,7 +4281,11 @@ export function analyzeRegionForExport(
         stockLengthLabel: candidate.stockLengthLabel,
         partLength: candidate.partLength,
         partWidth: candidate.partWidth,
-        partThickness: PART_THICKNESS,
+        partThickness: candidate.partThickness,
+        thicknessFamily: candidate.thicknessFamily,
+        orientation: candidate.orientation,
+        canExportOnEdge,
+        availableOnEdgeStocks,
         needsRip: candidate.needsRip,
         maxMiterDeg: candidate.maxMiterDeg,
         createdVariables: precomputedPlan ? precomputedPlan.createdVariables : [],
@@ -2697,7 +4298,7 @@ export function analyzeRegionForExport(
         ): DrawingExportPlan => {
           const plan = buildParametricExportPlanInternal(
             candidate,
-            region.area,
+            shape.outerArea,
             targetDoc,
             cutScript,
           );
@@ -2728,6 +4329,7 @@ export function analyzeExportTarget(
   target: ExportHitTarget,
   doc?: DrawingDocument,
   existingCutScript: string = '',
+  exportOptions?: DrawingExportOptions,
 ): DrawingExportAnalysis {
   if (target.kind === 'circle') {
     return {
@@ -2736,7 +4338,7 @@ export function analyzeExportTarget(
       reasons: [target.reason],
     };
   }
-  return analyzeRegionForExport(target.region, doc, existingCutScript);
+  return analyzeRegionForExport(target.region, doc, existingCutScript, exportOptions);
 }
 
 // ---------------------------------------------------------------------------

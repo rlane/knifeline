@@ -2574,4 +2574,62 @@ crosscut L1 as collided_part
       ),
     ).toEqual([]);
   });
+
+  it('sets, deduplicates, removes, undoes/redoes, and auto-prunes drawing regionDepths on line deletion', () => {
+    const store = useProjectStore.getState();
+    store.newProject();
+
+    const rect = useProjectStore.getState().addDrawingRectangle(0, 0, 12, 4);
+    const [lBottom, lRight, lTop, lLeft] = rect.lineIds;
+    const unsortedEdges = [lLeft, lBottom, lTop, lRight];
+    const sortedEdges = [...unsortedEdges].sort();
+
+    // Set partial pocket depth (with unsorted edgeIds -> canonicalized & sorted)
+    const created = useProjectStore
+      .getState()
+      .setDrawingRegionDepth(unsortedEdges, 0.375, 'dado_d');
+    expect(created).not.toBeNull();
+    expect(created!.edgeIds).toEqual(sortedEdges);
+    expect(created!.depth).toBe(0.375);
+    expect(created!.varName).toBe('dado_d');
+    expect(useProjectStore.getState().isDirty).toBe(true);
+    expect(useProjectStore.getState().drawing.regionDepths).toHaveLength(1);
+
+    // Setting again on the same loop (different order) deduplicates in place
+    const updated = useProjectStore
+      .getState()
+      .setDrawingRegionDepth([lRight, lTop, lBottom, lLeft], 'through');
+    expect(updated).not.toBeNull();
+    expect(updated!.id).toBe(created!.id);
+    expect(updated!.depth).toBe('through');
+    expect(updated!.varName).toBeUndefined();
+    expect(useProjectStore.getState().drawing.regionDepths).toHaveLength(1);
+
+    // Undo restores partial depth 0.375 + varName; Redo restores 'through'
+    useProjectStore.getState().undoDrawing();
+    expect(useProjectStore.getState().drawing.regionDepths?.[0]).toMatchObject({
+      id: created!.id,
+      depth: 0.375,
+      varName: 'dado_d',
+    });
+    useProjectStore.getState().redoDrawing();
+    expect(useProjectStore.getState().drawing.regionDepths?.[0]).toMatchObject({
+      id: created!.id,
+      depth: 'through',
+    });
+
+    // Deleting one line in the loop auto-prunes the regionDepth (and undo restores both!)
+    useProjectStore.getState().setDrawingSelectedIds([lTop]);
+    useProjectStore.getState().deleteSelectedDrawingEntities();
+    expect(useProjectStore.getState().drawing.regionDepths).toEqual([]);
+
+    useProjectStore.getState().undoDrawing();
+    expect(useProjectStore.getState().drawing.regionDepths).toHaveLength(1);
+
+    // Explicit removeDrawingRegionDepth removes it and supports undo
+    useProjectStore.getState().removeDrawingRegionDepth(created!.id);
+    expect(useProjectStore.getState().drawing.regionDepths).toEqual([]);
+    useProjectStore.getState().undoDrawing();
+    expect(useProjectStore.getState().drawing.regionDepths).toHaveLength(1);
+  });
 });

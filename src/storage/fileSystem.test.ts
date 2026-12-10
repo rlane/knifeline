@@ -891,4 +891,84 @@ describe('File System Access API integration and fallbacks', () => {
       /localEnd.*3-tuple of finite numbers/i,
     );
   });
+
+  it('round-trips optional drawing.regionDepths cleanly and rejects malformed entries', () => {
+    const project = makeValidProject();
+    project.drawing = {
+      points: [
+        { id: 'p1', x: 0, y: 0 },
+        { id: 'p2', x: 10, y: 0 },
+        { id: 'p3', x: 10, y: 4 },
+        { id: 'p4', x: 0, y: 4 },
+      ],
+      lines: [
+        { id: 'l1', p1Id: 'p1', p2Id: 'p2' },
+        { id: 'l2', p1Id: 'p2', p2Id: 'p3' },
+        { id: 'l3', p1Id: 'p3', p2Id: 'p4' },
+        { id: 'l4', p1Id: 'p4', p2Id: 'p1' },
+      ],
+      circles: [],
+      texts: [],
+      constraints: [],
+      gridSnap: { enabled: true, step: 0.125 },
+    };
+
+    // Backwards-compatible when regionDepths is omitted
+    const parsedWithout = parseProjectFile(serializeProject(project));
+    expect(parsedWithout.drawing?.regionDepths).toBeUndefined();
+
+    // Round-trip partial depth (numeric + varName) and 'through'
+    project.drawing.regionDepths = [
+      {
+        id: 'rd-1',
+        edgeIds: ['l1', 'l2', 'l3', 'l4'],
+        depth: 0.375,
+        varName: 'dado_d',
+      },
+      {
+        id: 'rd-2',
+        edgeIds: ['l1', 'l2', 'l3', 'l4'],
+        depth: 'through',
+      },
+    ];
+    const json = serializeProject(project);
+    const parsedWith = parseProjectFile(json);
+    expect(parsedWith.drawing?.regionDepths).toEqual(project.drawing.regionDepths);
+    expect(parsedWith.drawing?.regionDepths).not.toBe(project.drawing.regionDepths);
+
+    // Reject non-array regionDepths
+    const notArray = JSON.parse(json);
+    notArray.drawing.regionDepths = {};
+    expect(() => validateProjectFile(notArray)).toThrowError(
+      /"drawing\.regionDepths"/,
+    );
+
+    // Reject unknown line ID in edgeIds
+    const badEdgeId = JSON.parse(json);
+    badEdgeId.drawing.regionDepths[0].edgeIds = ['l1', 'missing_line'];
+    expect(() => validateProjectFile(badEdgeId)).toThrowError(
+      /drawing\.regionDepths\[0\]\.edgeIds/,
+    );
+
+    // Reject non-positive depth
+    const badDepth = JSON.parse(json);
+    badDepth.drawing.regionDepths[0].depth = 0;
+    expect(() => validateProjectFile(badDepth)).toThrowError(
+      /drawing\.regionDepths\[0\]\.depth/,
+    );
+
+    // Reject invalid string depth
+    const badDepthStr = JSON.parse(json);
+    badDepthStr.drawing.regionDepths[0].depth = 'half';
+    expect(() => validateProjectFile(badDepthStr)).toThrowError(
+      /drawing\.regionDepths\[0\]\.depth/,
+    );
+
+    // Reject invalid varName identifier
+    const badVarName = JSON.parse(json);
+    badVarName.drawing.regionDepths[0].varName = '123bad';
+    expect(() => validateProjectFile(badVarName)).toThrowError(
+      /drawing\.regionDepths\[0\]\.varName/,
+    );
+  });
 });

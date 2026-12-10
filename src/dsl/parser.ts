@@ -12,9 +12,19 @@
  */
 
 import type { Diagnostic, StockProfile } from '../types.ts';
-import { evaluateNumericExpression } from './expr.ts';
+import {
+  evaluateNumericExpression,
+  evaluateNumericExpressionWithUnit,
+  type EvaluatedExpr,
+  type ExprVarValue,
+  type ExternalVariable,
+} from './expr.ts';
 import { parseStockProfile } from './lumber.ts';
 import { ANGLE_LIMIT_DEG } from './units.ts';
+
+export interface ParseCutScriptOptions {
+  externalVars?: ReadonlyMap<string, ExternalVariable>;
+}
 
 export type OutputBinding =
   | { kind: 'active'; active: true }
@@ -226,7 +236,7 @@ function consumeExpressionTokens(
 /**
  * Evaluate a miter or bevel angle expression and enforce (-ANGLE_LIMIT_DEG, +ANGLE_LIMIT_DEG).
  */
-function evaluateCutAngle(raw: string, vars: ReadonlyMap<string, number>): number {
+function evaluateCutAngle(raw: string, vars: ReadonlyMap<string, ExprVarValue>): number {
   const deg = evaluateNumericExpression(raw, vars, 'angle');
   if (deg <= -ANGLE_LIMIT_DEG || deg >= ANGLE_LIMIT_DEG) {
     throw new Error(
@@ -245,7 +255,7 @@ function consumeAngleArg(
   idx: number,
   clauseName: string,
   stopKeywords: ReadonlySet<string>,
-  vars: ReadonlyMap<string, number>,
+  vars: ReadonlyMap<string, ExprVarValue>,
 ): { deg: number; nextIdx: number } {
   const { raw, nextIdx } = consumeExpressionTokens(tokens, idx, stopKeywords);
   if (!raw) {
@@ -259,7 +269,7 @@ export const DEFAULT_STOCK_LENGTH = 96; // 8'
 function parseStockLine(
   tokens: string[],
   lineNumber: number,
-  vars: ReadonlyMap<string, number>,
+  vars: ReadonlyMap<string, ExprVarValue>,
 ): StockStatement {
   // stock <profile> [<length_expr...>] [as <name>]
   if (tokens.some((t) => t.includes('->') || t.includes('@'))) {
@@ -325,7 +335,7 @@ function parseSelectLine(tokens: string[], lineNumber: number): SelectStatement 
 function parseRollLine(
   tokens: string[],
   lineNumber: number,
-  vars: ReadonlyMap<string, number>,
+  vars: ReadonlyMap<string, ExprVarValue>,
 ): RollStatement {
   // roll [<deg_expr>]   (default 90°; accepts integer multiples of 90° with optional ° / deg suffix)
   if (tokens.length === 1) {
@@ -354,7 +364,7 @@ function parseRollLine(
 function parseTrimLine(
   tokens: string[],
   lineNumber: number,
-  vars: ReadonlyMap<string, number>,
+  vars: ReadonlyMap<string, ExprVarValue>,
 ): TrimStatement {
   // trim <left|right> <dist_expr...> [miter <deg_expr>] [bevel <deg_expr>]
   if (tokens.length < 3) {
@@ -414,7 +424,7 @@ function parseTrimLine(
 function parseCrosscutLine(
   rawLine: string,
   lineNumber: number,
-  vars: ReadonlyMap<string, number>,
+  vars: ReadonlyMap<string, ExprVarValue>,
 ): CrosscutStatement {
   const { lhs, asRhs } = splitAsClause(rawLine);
   const lhsTokens = lhs.split(/\s+/).filter(Boolean);
@@ -481,7 +491,7 @@ function parseCrosscutLine(
 function parseRipLine(
   rawLine: string,
   lineNumber: number,
-  vars: ReadonlyMap<string, number>,
+  vars: ReadonlyMap<string, ExprVarValue>,
 ): RipStatement {
   const { lhs, asRhs } = splitAsClause(rawLine);
   const lhsTokens = lhs.split(/\s+/).filter(Boolean);
@@ -542,11 +552,22 @@ function parseRipLine(
  * - Selecting an unknown or already-consumed piece
  * - Duplicate surviving non-`_` part names
  */
-export function parseCutScript(script: string): ParseScriptResult {
+export function parseCutScript(
+  script: string,
+  options?: ParseCutScriptOptions,
+): ParseScriptResult {
   const lines = script.split(/\r?\n/);
   const parsedStatements: DslStatement[] = [];
   const diagnostics: Diagnostic[] = [];
-  const vars = new Map<string, number>();
+  const vars = new Map<string, EvaluatedExpr>();
+  const externalVarNames = new Set<string>();
+
+  if (options?.externalVars) {
+    for (const [name, ev] of options.externalVars.entries()) {
+      vars.set(name, { value: ev.value, unit: ev.unit });
+      externalVarNames.add(name);
+    }
+  }
 
   // Pass 1: Line-by-line syntax parsing & sequential variable evaluation (mid-edit resilient)
   for (let i = 0; i < lines.length; i++) {
@@ -560,11 +581,16 @@ export function parseCutScript(script: string): ParseScriptResult {
         const lhs = cleaned.slice(0, eqIdx).trim();
         const rhs = cleaned.slice(eqIdx + 1).trim();
         const varName = validateVariableName(lhs);
+        if (externalVarNames.has(varName)) {
+          throw new Error(
+            `Variable "${varName}" collides with a Drawing variable; rename either the Drawing variable or the script variable`,
+          );
+        }
         if (!rhs) {
           throw new Error(`Missing expression in variable assignment for "${varName}"`);
         }
-        const value = evaluateNumericExpression(rhs, vars, 'any');
-        vars.set(varName, value);
+        const evaluated = evaluateNumericExpressionWithUnit(rhs, vars, 'any');
+        vars.set(varName, evaluated);
         continue;
       }
 
@@ -773,9 +799,14 @@ export function parseCutScript(script: string): ParseScriptResult {
     }
   }
 
+  const numericVariables: Record<string, number> = {};
+  for (const [k, v] of vars.entries()) {
+    numericVariables[k] = v.value;
+  }
+
   return {
     statements: validStatements,
     diagnostics,
-    variables: Object.fromEntries(vars),
+    variables: numericVariables,
   };
 }

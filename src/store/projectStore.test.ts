@@ -1,6 +1,12 @@
 import { Quaternion, Vector3 } from 'three';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { optimizeCutList } from '../cutlist/optimizer';
+import {
+  analyzeExportTarget,
+  hitTestDrawingExportTarget,
+} from '../drawing/exportToCutDsl';
+import { createEmptyDrawing, createParametricRectangle } from '../drawing/geometry';
+import { solveDrawing } from '../drawing/solver';
 import { extractPartEdges, getWorldEdgeFrame, getWorldFaceFrame } from '../geometry/alignment';
 import { computeAssemblyInterferences } from '../geometry/interference';
 import {
@@ -1786,5 +1792,196 @@ describe('projectStore 2D parametric drawing mode', () => {
     );
     expect(afterEmpty.mode).toBe('cut-editor');
     expect(afterEmpty.drawingTool).toBe('select');
+  });
+
+  it('exposes named Drawing constraints to Cut Editor and updates evaluation.parts live on Drawing edits', () => {
+    const store = useProjectStore.getState();
+    store.newProject();
+
+    // Draw a parametric 24" x 3.5" rectangle and constrain its length
+    const rect = useProjectStore.getState().addDrawingRectangle(0, 0, 24, 3.5);
+    const [pBL] = rect.pointIds;
+    const [bottomLine] = rect.lineIds;
+    useProjectStore.getState().addDrawingConstraint({
+      kind: 'fix',
+      entityIds: [pBL],
+      x: 0,
+      y: 0,
+    });
+    const lenConstraint = useProjectStore.getState().addDrawingConstraint({
+      kind: 'length',
+      entityIds: [bottomLine],
+      value: 24,
+    })!;
+
+    // Track selectedDrawingConstraintId
+    useProjectStore.getState().setSelectedDrawingConstraintId(lenConstraint.id);
+    expect(useProjectStore.getState().selectedDrawingConstraintId).toBe(lenConstraint.id);
+
+    // Reject invalid and reserved names
+    expect(
+      useProjectStore.getState().setDrawingConstraintName(lenConstraint.id, 'stock').ok,
+    ).toBe(false);
+    expect(
+      useProjectStore.getState().setDrawingConstraintName(lenConstraint.id, '1bad').ok,
+    ).toBe(false);
+
+    // Name the constraint `beam_len`
+    const named = useProjectStore
+      .getState()
+      .setDrawingConstraintName(lenConstraint.id, 'beam_len');
+    expect(named).toEqual({ ok: true });
+    expect(useProjectStore.getState().drawingVariables).toEqual([
+      expect.objectContaining({
+        name: 'beam_len',
+        value: expect.closeTo(24, 5),
+        unit: 'length',
+        constraintId: lenConstraint.id,
+        driven: false,
+      }),
+    ]);
+
+    // Reference `beam_len` in Cut Editor
+    useProjectStore
+      .getState()
+      .setCutScript('stock 2x4 8\'\ncrosscut beam_len as main_beam\n');
+    expect(useProjectStore.getState().evaluation.diagnostics).toEqual([]);
+    expect(
+      useProjectStore.getState().evaluation.parts.get('main_beam')!.dimensions.length,
+    ).toBeCloseTo(24, 4);
+
+    // Edit the Drawing constraint value 24" -> 36" -> evaluation.parts updates automatically!
+    useProjectStore
+      .getState()
+      .updateDrawingConstraintValue(lenConstraint.id, 36);
+    expect(useProjectStore.getState().drawingVariables[0].value).toBeCloseTo(36, 4);
+    expect(useProjectStore.getState().evaluation.diagnostics).toEqual([]);
+    expect(
+      useProjectStore.getState().evaluation.parts.get('main_beam')!.dimensions.length,
+    ).toBeCloseTo(36, 4);
+
+    // Undo restores 24" in both Drawing and Cut Editor parts
+    useProjectStore.getState().undoDrawing();
+    expect(
+      useProjectStore.getState().evaluation.parts.get('main_beam')!.dimensions.length,
+    ).toBeCloseTo(24, 4);
+
+    // Redo restores 36"
+    useProjectStore.getState().redoDrawing();
+    expect(
+      useProjectStore.getState().evaluation.parts.get('main_beam')!.dimensions.length,
+    ).toBeCloseTo(36, 4);
+
+    // Clearing the name removes the Drawing variable and surfaces Undefined variable in Cut Editor
+    const cleared = useProjectStore
+      .getState()
+      .setDrawingConstraintName(lenConstraint.id, '');
+    expect(cleared).toEqual({ ok: true });
+    expect(useProjectStore.getState().drawingVariables).toEqual([]);
+    expect(useProjectStore.getState().evaluation.diagnostics).toHaveLength(1);
+    expect(useProjectStore.getState().evaluation.diagnostics[0].message).toContain(
+      'Undefined variable "beam_len"',
+    );
+  });
+
+  it('emits an error diagnostic when a Cut Script variable collides with a Drawing variable', () => {
+    useProjectStore.getState().newProject();
+    const rect = useProjectStore.getState().addDrawingRectangle(0, 0, 28, 3.5);
+    const [bottomLine] = rect.lineIds;
+    useProjectStore.getState().addDrawingConstraint({
+      kind: 'length',
+      entityIds: [bottomLine],
+      value: 28,
+      name: 'L1',
+    });
+
+    useProjectStore.getState().setCutScript(`
+L1 = 10"
+stock 2x4 8'
+crosscut L1 as collided_part
+`);
+
+    const state = useProjectStore.getState();
+    expect(state.evaluation.diagnostics).toHaveLength(1);
+    expect(state.evaluation.diagnostics[0]).toMatchObject({
+      lineNumber: 2,
+      severity: 'error',
+      message:
+        'Variable "L1" collides with a Drawing variable; rename either the Drawing variable or the script variable',
+    });
+    // External Drawing value (28") is preserved and not overwritten by the colliding script line
+    expect(
+      state.evaluation.parts.get('collided_part')!.dimensions.length,
+    ).toBeCloseTo(28, 4);
+  });
+
+  it('appendCutScriptBlock atomically commits updatedDrawing with L1/A1 and re-evaluates cleanly on subsequent Drawing edits', () => {
+    useProjectStore.getState().newProject();
+    useProjectStore.getState().setCutScript('');
+
+    // Build diagonal 2x4 brace in a 32" x 20" opening
+    const rect = createParametricRectangle(createEmptyDrawing(), 0, 0, 32, 20);
+    const doc = rect.doc;
+    const [pBL, , pTR] = rect.pointIds;
+    const [bottomLine, , topLine, leftLine] = rect.lineIds;
+    doc.points.push({ id: 'pB1', x: 6, y: 0 }, { id: 'pT1', x: 26, y: 20 });
+    doc.lines.push(
+      { id: 'brace-bot', p1Id: pBL, p2Id: 'pB1' },
+      { id: 'brace-right', p1Id: 'pB1', p2Id: pTR },
+      { id: 'brace-top', p1Id: pTR, p2Id: 'pT1' },
+      { id: 'brace-left', p1Id: 'pT1', p2Id: pBL },
+    );
+    doc.constraints.push(
+      { id: 'fix-bl', kind: 'fix', entityIds: [pBL], x: 0, y: 0 },
+      { id: 'open-w', kind: 'length', entityIds: [bottomLine], value: 32 },
+      { id: 'open-h', kind: 'length', entityIds: [leftLine], value: 20 },
+      { id: 'pol-b1', kind: 'point-on-line', entityIds: ['pB1', bottomLine] },
+      { id: 'pol-t1', kind: 'point-on-line', entityIds: ['pT1', topLine] },
+      { id: 'brace-width', kind: 'distance', entityIds: ['brace-left', 'brace-right'], value: 3.5 },
+    );
+    const solved = solveDrawing(doc);
+    expect(solved.status).toBe('solved');
+
+    const hit = hitTestDrawingExportTarget(solved.doc, 16, 10);
+    expect(hit?.kind).toBe('polygon');
+    const analysis = analyzeExportTarget(hit!, solved.doc, '');
+    expect(analysis.ok).toBe(true);
+    if (!analysis.ok) return;
+
+    const dsl = analysis.buildDsl('diag_brace');
+    useProjectStore
+      .getState()
+      .appendCutScriptBlock(dsl, analysis.updatedDrawing);
+
+    const afterExport = useProjectStore.getState();
+    expect(afterExport.mode).toBe('cut-editor');
+    expect(afterExport.drawingTool).toBe('select');
+    expect(afterExport.drawingPast.length).toBe(1);
+    expect(afterExport.drawingVariables.map((v) => v.name)).toEqual(['L1', 'A1']);
+    expect(afterExport.evaluation.diagnostics).toEqual([]);
+    const expectedL32 = Math.sqrt(32 * 32 + 20 * 20 - 3.5 * 3.5);
+    expect(
+      afterExport.evaluation.parts.get('diag_brace')!.dimensions.length,
+    ).toBeCloseTo(expectedL32, 2);
+
+    // Edit opening width 32" -> 40" in the store -> diag_brace updates live!
+    useProjectStore.getState().updateDrawingConstraintValue('open-w', 40);
+    const afterEdit = useProjectStore.getState();
+    expect(afterEdit.evaluation.diagnostics).toEqual([]);
+    const expectedL40 = Math.sqrt(40 * 40 + 20 * 20 - 3.5 * 3.5);
+    expect(
+      afterEdit.evaluation.parts.get('diag_brace')!.dimensions.length,
+    ).toBeCloseTo(expectedL40, 2);
+
+    // Round-trip through getProjectFile -> loadProjectFile preserves Drawing variables and evaluates cleanly
+    const saved = afterEdit.getProjectFile();
+    useProjectStore.getState().newProject();
+    useProjectStore.getState().loadProjectFile(saved, 'brace.knifeline.json', null);
+    const reloaded = useProjectStore.getState();
+    expect(reloaded.evaluation.diagnostics).toEqual([]);
+    expect(reloaded.drawingVariables.map((v) => v.name)).toEqual(['L1', 'A1']);
+    expect(
+      reloaded.evaluation.parts.get('diag_brace')!.dimensions.length,
+    ).toBeCloseTo(expectedL40, 2);
   });
 });

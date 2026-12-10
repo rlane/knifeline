@@ -12,8 +12,15 @@
  *    `src/dsl/evaluator.ts`, with built-in round-trip evaluation self-verification.
  */
 
-import type { ConvexPart, DrawingDocument } from '../types.ts';
+import type {
+  ConvexPart,
+  DrawingConstraint,
+  DrawingDocument,
+  DrawingLine,
+  DrawingPoint,
+} from '../types.ts';
 import { DEFAULT_KERF, evaluateCutScript } from '../dsl/evaluator.ts';
+import type { ExternalVariable } from '../dsl/expr.ts';
 import { NOMINAL_LUMBER_TABLE } from '../dsl/lumber.ts';
 import { parseCutScript } from '../dsl/parser.ts';
 import {
@@ -22,6 +29,14 @@ import {
   isExactFractionInch,
   parseLength,
 } from '../dsl/units.ts';
+import {
+  cloneDrawingDocument,
+  evaluateConstraintValue,
+  extractDrawingVariables,
+  generateDrawingId,
+  projectPointOntoLine,
+} from './geometry.ts';
+import { solveDrawing } from './solver.ts';
 
 // ---------------------------------------------------------------------------
 // Public Types
@@ -56,6 +71,19 @@ export type ExportHitTarget =
       reason: string;
     };
 
+export interface CreatedDrawingVariable {
+  name: string;
+  value: number;
+  unit: 'length' | 'angle';
+  description: string;
+}
+
+export interface DrawingExportPlan {
+  dsl: string;
+  updatedDrawing: DrawingDocument;
+  createdVariables: CreatedDrawingVariable[];
+}
+
 export interface DrawingExportSuccess {
   ok: true;
   /** Original world CCW polygon vertices */
@@ -76,8 +104,18 @@ export interface DrawingExportSuccess {
   needsRip: boolean;
   /** Largest absolute miter angle in degrees across all cuts */
   maxMiterDeg: number;
-  /** Generates clean, idiomatic Cut DSL for the given valid identifier `partName` */
+  /** Live-linked Drawing variables (L1, A1, ...) created when analyzed with a DrawingDocument */
+  createdVariables: CreatedDrawingVariable[];
+  /** Updated DrawingDocument with anchored L#/A# measurements (present when analyzed with a doc) */
+  updatedDrawing?: DrawingDocument;
+  /** Generates clean, idiomatic Cut DSL for `partName` (parametric when analyzed with doc) */
   buildDsl: (partName: string) => string;
+  /** Builds a complete parametric export plan (DSL + updatedDrawing + createdVariables) */
+  buildExportPlan: (
+    partName: string,
+    existingCutScript: string,
+    doc: DrawingDocument,
+  ) => DrawingExportPlan;
 }
 
 export interface DrawingExportError {
@@ -995,6 +1033,7 @@ function anchorCutPlane2D(
 // ---------------------------------------------------------------------------
 
 interface ClassifiedEdge {
+  polyEdgeIndex: number;
   side: 'left' | 'right';
   nx: number;
   nz: number;
@@ -1005,11 +1044,51 @@ interface ClassifiedEdge {
   targetX: number;
 }
 
+type SynthesizedCutCommand =
+  | {
+      kind: 'rip';
+      widthValue: number;
+      widthStr: string;
+      target: 'strip' | 'part';
+      selectAfter: boolean;
+    }
+  | {
+      kind: 'trim';
+      end: 'left' | 'right';
+      distValue: number;
+      distStr: string;
+      miterDeg: number;
+      miterStr: string | null;
+      polyEdgeIndex: number;
+    }
+  | {
+      kind: 'crosscut';
+      distValue: number;
+      distStr: string;
+      miterDeg: number;
+      miterStr: string | null;
+      selectAfter: boolean;
+      polyEdgeIndex: number | null;
+    };
+
 interface OrientationCandidate {
+  polygon: Point2D[];
+  u: Point2D;
+  v: Point2D;
+  uCoords: number[];
+  vCoords: number[];
+  minU: number;
+  maxU: number;
+  minV: number;
+  maxV: number;
+  backGrainEdgeIndices: number[];
+  frontGrainEdgeIndices: number[];
   stockLabel: string;
   stockWidth: number;
   stockLengthInches: number;
   stockLengthLabel: string;
+  stockLenSuffix: string;
+  stockNeedsName: boolean;
   partLength: number;
   partWidth: number;
   needsRip: boolean;
@@ -1018,6 +1097,7 @@ interface OrientationCandidate {
   alignedEdgeLength: number;
   backEdgeLength: number;
   mappedPoly: StockPoint2D[];
+  commands: SynthesizedCutCommand[];
   buildDsl: (partName: string) => string;
 }
 
@@ -1187,6 +1267,8 @@ function evaluateOrientationCandidate(
   // For CCW drawing vertices mapped to (x, z) with z inverted, outward normal of q_i -> q_{i+1} is (-dz, +dx) / len
   const leftEdges: ClassifiedEdge[] = [];
   const rightEdges: ClassifiedEdge[] = [];
+  const backGrainEdgeIndices: number[] = [];
+  const frontGrainEdgeIndices: number[] = [];
   let maxMiterDeg = 0;
   let alignedEdgeLength = 0;
   let backEdgeLength = 0;
@@ -1207,6 +1289,9 @@ function evaluateOrientationCandidate(
       alignedEdgeLength += len;
       if (nz < 0) {
         backEdgeLength += len;
+        backGrainEdgeIndices.push(i);
+      } else {
+        frontGrainEdgeIndices.push(i);
       }
       continue;
     }
@@ -1218,12 +1303,12 @@ function evaluateOrientationCandidate(
       const miterDeg = (Math.atan2(nz, -nx) * 180) / Math.PI;
       if (Math.abs(miterDeg) > maxMiterDeg) maxMiterDeg = Math.abs(miterDeg);
       const targetX = (d - Math.min(0, nz * W)) / nx;
-      leftEdges.push({ side: 'left', nx, nz, d, midX, midZ, miterDeg, targetX });
+      leftEdges.push({ polyEdgeIndex: i, side: 'left', nx, nz, d, midX, midZ, miterDeg, targetX });
     } else {
       const miterDeg = (Math.atan2(-nz, nx) * 180) / Math.PI;
       if (Math.abs(miterDeg) > maxMiterDeg) maxMiterDeg = Math.abs(miterDeg);
       const targetX = (d - Math.min(0, nz * W)) / nx;
-      rightEdges.push({ side: 'right', nx, nz, d, midX, midZ, miterDeg, targetX });
+      rightEdges.push({ polyEdgeIndex: i, side: 'right', nx, nz, d, midX, midZ, miterDeg, targetX });
     }
   }
 
@@ -1302,12 +1387,7 @@ function evaluateOrientationCandidate(
 
   // Synthesize command sequence while tracking running 2D polygon bbox
   // so multi-cut dog-ears have exact evaluator-matched trim offsets!
-  type CutCommand =
-    | { kind: 'rip'; widthStr: string; target: 'strip' | 'part'; selectAfter: boolean }
-    | { kind: 'trim'; end: 'left' | 'right'; distStr: string; miterStr: string | null }
-    | { kind: 'crosscut'; distStr: string; miterStr: string | null; selectAfter: boolean };
-
-  const commands: CutCommand[] = [];
+  const commands: SynthesizedCutCommand[] = [];
 
   // Start with the 2D top-down stock rectangle [0, S] x [0, effectiveW]
   let currentPoly: StockPoint2D[] = [
@@ -1332,6 +1412,7 @@ function evaluateOrientationCandidate(
   if (stockChoice.needsRip) {
     commands.push({
       kind: 'rip',
+      widthValue: W,
       widthStr: ripWidthStr,
       target: useFullStock ? 'part' : 'strip',
       selectAfter: hasPostRipCuts,
@@ -1362,7 +1443,15 @@ function evaluateOrientationCandidate(
     const dKeep = anchorCutPlane2D(bbox, nx, nz, evalTargetX);
     currentPoly = clipStockPolyByHalfSpace(currentPoly, nx, nz, dKeep);
 
-    commands.push({ kind: 'trim', end: 'left', distStr, miterStr });
+    commands.push({
+      kind: 'trim',
+      end: 'left',
+      distValue: dist,
+      distStr,
+      miterDeg: edge.miterDeg,
+      miterStr,
+      polyEdgeIndex: edge.polyEdgeIndex,
+    });
   };
 
   const applyRightTrim = (edge: ClassifiedEdge): void => {
@@ -1387,7 +1476,15 @@ function evaluateOrientationCandidate(
     const dKeep = anchorCutPlane2D(bbox, nx, nz, evalTargetX);
     currentPoly = clipStockPolyByHalfSpace(currentPoly, nx, nz, dKeep);
 
-    commands.push({ kind: 'trim', end: 'right', distStr, miterStr });
+    commands.push({
+      kind: 'trim',
+      end: 'right',
+      distValue: dist,
+      distStr,
+      miterDeg: edge.miterDeg,
+      miterStr,
+      polyEdgeIndex: edge.polyEdgeIndex,
+    });
   };
 
   // 1. Apply left trims
@@ -1421,7 +1518,15 @@ function evaluateOrientationCandidate(
       const dCut = anchorCutPlane2D(bbox, nx, nz, evalTargetX);
       currentPoly = clipStockPolyByHalfSpace(currentPoly, nx, nz, dCut);
 
-      commands.push({ kind: 'crosscut', distStr, miterStr, selectAfter });
+      commands.push({
+        kind: 'crosscut',
+        distValue: dist,
+        distStr,
+        miterDeg: primary.miterDeg,
+        miterStr,
+        selectAfter,
+        polyEdgeIndex: primary.polyEdgeIndex,
+      });
     } else {
       // Square crosscut at L first, followed by right trims
       const dist = L - bbox.minX;
@@ -1430,7 +1535,15 @@ function evaluateOrientationCandidate(
       const evalTargetX = bbox.minX + parsedDist;
       currentPoly = clipStockPolyByHalfSpace(currentPoly, 1, 0, evalTargetX);
 
-      commands.push({ kind: 'crosscut', distStr, miterStr: null, selectAfter });
+      commands.push({
+        kind: 'crosscut',
+        distValue: dist,
+        distStr,
+        miterDeg: 0,
+        miterStr: null,
+        selectAfter,
+        polyEdgeIndex: null,
+      });
     }
     if (currentPoly.length < 3) {
       return { W, L, maxMiterDeg, candidate: null };
@@ -1489,10 +1602,23 @@ function evaluateOrientationCandidate(
     L,
     maxMiterDeg,
     candidate: {
+      polygon: polygon.map((p) => ({ x: p.x, y: p.y })),
+      u,
+      v,
+      uCoords,
+      vCoords,
+      minU,
+      maxU,
+      minV,
+      maxV,
+      backGrainEdgeIndices,
+      frontGrainEdgeIndices,
       stockLabel: stockChoice.label,
       stockWidth: stockChoice.width,
       stockLengthInches: S,
       stockLengthLabel: lenChoice.label,
+      stockLenSuffix,
+      stockNeedsName,
       partLength: L,
       partWidth: W,
       needsRip: stockChoice.needsRip,
@@ -1501,24 +1627,24 @@ function evaluateOrientationCandidate(
       alignedEdgeLength,
       backEdgeLength,
       mappedPoly,
+      commands,
       buildDsl,
     },
   };
 }
 
-/**
- * Self-verifies a candidate by evaluating its generated Cut DSL through `evaluateCutScript`
- * and confirming 0 diagnostics, matching dimensions (`<= 0.02"`), matching top-down area
- * (`<= 1%`), and exact un-mirrored 2D top-down polygon correspondence.
- */
-function selfVerifyCandidate(
+function verifyDslMatchesCandidate(
+  dsl: string,
   candidate: OrientationCandidate,
   inputArea: number,
+  externalVars?: ReadonlyMap<string, ExternalVariable>,
 ): boolean {
   const verifyName = 'export_verify_part';
-
-  const dsl = candidate.buildDsl(verifyName);
-  const evalRes = evaluateCutScript(dsl);
+  const evalRes = evaluateCutScript(
+    dsl,
+    DEFAULT_KERF,
+    externalVars ? { externalVars } : undefined,
+  );
   if (evalRes.diagnostics.length > 0) {
     return false;
   }
@@ -1553,6 +1679,805 @@ function selfVerifyCandidate(
   return true;
 }
 
+/**
+ * Self-verifies a candidate by evaluating its generated Cut DSL through `evaluateCutScript`
+ * and confirming 0 diagnostics, matching dimensions (`<= 0.02"`), matching top-down area
+ * (`<= 1%`), and exact un-mirrored 2D top-down polygon correspondence.
+ */
+function selfVerifyCandidate(
+  candidate: OrientationCandidate,
+  inputArea: number,
+): boolean {
+  const dsl = candidate.buildDsl('export_verify_part');
+  return verifyDslMatchesCandidate(dsl, candidate, inputArea);
+}
+
+// ---------------------------------------------------------------------------
+// 4b. Parametric Drawing Variable Anchoring (L1, L2, ..., A1, A2, ...)
+// ---------------------------------------------------------------------------
+
+const VERTEX_MATCH_TOL = 1e-3;
+
+function collectUsedVariableNames(
+  doc: DrawingDocument,
+  existingCutScript: string,
+): Set<string> {
+  const used = new Set<string>();
+
+  for (const c of doc.constraints) {
+    const trimmed = c.name?.trim();
+    if (trimmed) used.add(trimmed);
+  }
+
+  if (existingCutScript.trim()) {
+    const parsed = parseCutScript(existingCutScript);
+    for (const k of Object.keys(parsed.variables)) {
+      used.add(k);
+    }
+
+    for (const rawLine of existingCutScript.split(/\r?\n/)) {
+      const hashIdx = rawLine.indexOf('#');
+      const cleaned = (hashIdx === -1 ? rawLine : rawLine.slice(0, hashIdx)).trim();
+      if (!cleaned) continue;
+      const m = /^([A-Za-z_][A-Za-z0-9_]*)\s*=/.exec(cleaned);
+      if (m) used.add(m[1]);
+    }
+  }
+
+  return used;
+}
+
+function pointToInfiniteLineDistance(p: Point2D, a: Point2D, b: Point2D): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len = Math.hypot(dx, dy);
+  if (len <= 1e-12) return dist2D(p, a);
+  return Math.abs(dx * (p.y - a.y) - dy * (p.x - a.x)) / len;
+}
+
+function getLineUnitDir(doc: DrawingDocument, lineId: string): Point2D | null {
+  const line = doc.lines.find((l) => l.id === lineId);
+  if (!line) return null;
+  const p1 = doc.points.find((p) => p.id === line.p1Id);
+  const p2 = doc.points.find((p) => p.id === line.p2Id);
+  if (!p1 || !p2) return null;
+  const dx = p2.x - p1.x;
+  const dy = p2.y - p1.y;
+  const len = Math.hypot(dx, dy);
+  if (len <= 1e-12) return null;
+  return { x: dx / len, y: dy / len };
+}
+
+function sameEntityPair(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  if (a.length === 1) return a[0] === b[0];
+  if (a.length === 2) {
+    return (a[0] === b[0] && a[1] === b[1]) || (a[0] === b[1] && a[1] === b[0]);
+  }
+  return false;
+}
+
+function addOrReuseDrivenMeasurement(
+  doc: DrawingDocument,
+  kind: 'length' | 'distance' | 'angle',
+  entityIds: string[],
+  varName: string,
+): number | null {
+  const existing = doc.constraints.find(
+    (c) =>
+      c.kind === kind &&
+      Boolean(c.driven) &&
+      (!c.name || c.name.trim().length === 0) &&
+      sameEntityPair(c.entityIds, entityIds),
+  );
+  if (existing) {
+    const val = evaluateConstraintValue(doc, existing);
+    if (val !== null && Number.isFinite(val)) {
+      existing.name = varName;
+      existing.value = val;
+      return val;
+    }
+  }
+
+  const constraint: DrawingConstraint = {
+    id: generateDrawingId('cn'),
+    kind,
+    entityIds: [...entityIds],
+    driven: true,
+    name: varName,
+  };
+  const val = evaluateConstraintValue(doc, constraint);
+  if (val === null || !Number.isFinite(val)) {
+    return null;
+  }
+  constraint.value = val;
+  doc.constraints.push(constraint);
+  return val;
+}
+
+function resolvePolygonVerticesAndEdges(
+  doc: DrawingDocument,
+  polygon: readonly Point2D[],
+): { polyPointIds: string[]; polyLineIds: string[] } {
+  const pointById = new Map<string, DrawingPoint>();
+  for (const p of doc.points) pointById.set(p.id, p);
+
+  const nonConstructionLines = doc.lines.filter((l) => !l.construction);
+
+  // 1. Resolve each polygon vertex to an existing DrawingPoint or create an intersection point
+  const polyPointIds: string[] = [];
+  for (const vtx of polygon) {
+    let bestPtId: string | null = null;
+    let bestDist = VERTEX_MATCH_TOL;
+    for (const pt of doc.points) {
+      const d = dist2D(pt, vtx);
+      if (d <= bestDist) {
+        bestDist = d;
+        bestPtId = pt.id;
+      }
+    }
+
+    if (bestPtId !== null) {
+      polyPointIds.push(bestPtId);
+      continue;
+    }
+
+    // Pure X-crossing with no explicit DrawingPoint: create point + 2 point-on-line constraints
+    const newPt: DrawingPoint = {
+      id: generateDrawingId('pt'),
+      x: vtx.x,
+      y: vtx.y,
+    };
+    doc.points.push(newPt);
+    pointById.set(newPt.id, newPt);
+
+    const passingLines: Array<{ id: string; ux: number; uy: number }> = [];
+    for (const ln of nonConstructionLines) {
+      const a = pointById.get(ln.p1Id);
+      const b = pointById.get(ln.p2Id);
+      if (!a || !b) continue;
+      if (pointToSegmentDistance(vtx, a, b) <= VERTEX_MATCH_TOL) {
+        const len = dist2D(a, b);
+        if (len > 1e-9) {
+          passingLines.push({
+            id: ln.id,
+            ux: (b.x - a.x) / len,
+            uy: (b.y - a.y) / len,
+          });
+        }
+      }
+    }
+
+    if (passingLines.length > 0) {
+      const first = passingLines[0];
+      doc.constraints.push({
+        id: generateDrawingId('cn'),
+        kind: 'point-on-line',
+        entityIds: [newPt.id, first.id],
+      });
+      // Pick a second non-parallel line so the intersection point has 0 net DOF
+      const second = passingLines.find(
+        (cand) => Math.abs(first.ux * cand.uy - first.uy * cand.ux) > 1e-3,
+      );
+      if (second) {
+        doc.constraints.push({
+          id: generateDrawingId('cn'),
+          kind: 'point-on-line',
+          entityIds: [newPt.id, second.id],
+        });
+      }
+    }
+
+    polyPointIds.push(newPt.id);
+  }
+
+  // 2. Resolve each polygon edge to an existing line (exact or collinear) or create a construction line
+  const polyLineIds: string[] = [];
+  const n = polygon.length;
+  for (let i = 0; i < n; i++) {
+    const pAId = polyPointIds[i];
+    const pBId = polyPointIds[(i + 1) % n];
+    const pA = polygon[i];
+    const pB = polygon[(i + 1) % n];
+    const edgeLen = dist2D(pA, pB);
+    const ex = edgeLen > 1e-9 ? (pB.x - pA.x) / edgeLen : 1;
+    const ey = edgeLen > 1e-9 ? (pB.y - pA.y) / edgeLen : 0;
+
+    // Exact endpoint match (prefer non-construction)
+    let matchedLine = doc.lines.find(
+      (l) =>
+        !l.construction &&
+        ((l.p1Id === pAId && l.p2Id === pBId) || (l.p1Id === pBId && l.p2Id === pAId)),
+    );
+    if (!matchedLine) {
+      matchedLine = doc.lines.find(
+        (l) =>
+          (l.p1Id === pAId && l.p2Id === pBId) || (l.p1Id === pBId && l.p2Id === pAId),
+      );
+    }
+
+    // Collinear non-construction line covering both endpoints
+    if (!matchedLine) {
+      let bestCollinear: DrawingLine | null = null;
+      let bestLen = Infinity;
+      for (const l of doc.lines) {
+        if (l.construction) continue;
+        const la = pointById.get(l.p1Id);
+        const lb = pointById.get(l.p2Id);
+        if (!la || !lb) continue;
+        const lLen = dist2D(la, lb);
+        if (lLen <= 1e-9) continue;
+        const lx = (lb.x - la.x) / lLen;
+        const ly = (lb.y - la.y) / lLen;
+        if (Math.abs(lx * ex + ly * ey) < 1 - 1e-4) continue;
+        if (
+          pointToInfiniteLineDistance(pA, la, lb) <= VERTEX_MATCH_TOL &&
+          pointToInfiniteLineDistance(pB, la, lb) <= VERTEX_MATCH_TOL
+        ) {
+          if (lLen < bestLen) {
+            bestLen = lLen;
+            bestCollinear = l;
+          }
+        }
+      }
+      if (bestCollinear) {
+        matchedLine = bestCollinear;
+      }
+    }
+
+    if (matchedLine) {
+      polyLineIds.push(matchedLine.id);
+    } else {
+      const constrLine: DrawingLine = {
+        id: generateDrawingId('ln'),
+        p1Id: pAId,
+        p2Id: pBId,
+        construction: true,
+      };
+      doc.lines.push(constrLine);
+      polyLineIds.push(constrLine.id);
+    }
+  }
+
+  return { polyPointIds, polyLineIds };
+}
+
+function ensurePerpendicularProjection(
+  doc: DrawingDocument,
+  sourcePtId: string,
+  grainLineId: string,
+): { footPtId: string; perpLineId: string | null; isNewPerpLine: boolean } {
+  const sourcePt = doc.points.find((p) => p.id === sourcePtId)!;
+  const grainLine = doc.lines.find((l) => l.id === grainLineId)!;
+  const ga = doc.points.find((p) => p.id === grainLine.p1Id)!;
+  const gb = doc.points.find((p) => p.id === grainLine.p2Id)!;
+
+  const proj = projectPointOntoLine(sourcePt, ga, gb);
+  if (dist2D(sourcePt, proj) <= VERTEX_MATCH_TOL) {
+    return { footPtId: sourcePtId, perpLineId: null, isNewPerpLine: false };
+  }
+
+  // Reuse an existing perpendicular construction helper from `sourcePtId` onto `grainLineId` if present
+  for (const ln of doc.lines) {
+    if (!ln.construction) continue;
+    let otherPtId: string | null = null;
+    if (ln.p1Id === sourcePtId) otherPtId = ln.p2Id;
+    else if (ln.p2Id === sourcePtId) otherPtId = ln.p1Id;
+    if (!otherPtId) continue;
+
+    const otherPt = doc.points.find((p) => p.id === otherPtId);
+    if (!otherPt || dist2D(otherPt, proj) > 1e-2) continue;
+
+    const hasPerp = doc.constraints.some(
+      (c) =>
+        c.kind === 'perpendicular' &&
+        !c.driven &&
+        sameEntityPair(c.entityIds, [ln.id, grainLineId]),
+    );
+    const hasPol = doc.constraints.some(
+      (c) =>
+        c.kind === 'point-on-line' &&
+        !c.driven &&
+        sameEntityPair(c.entityIds, [otherPtId, grainLineId]),
+    );
+    if (hasPerp && hasPol) {
+      return { footPtId: otherPtId, perpLineId: ln.id, isNewPerpLine: false };
+    }
+  }
+
+  const footPt: DrawingPoint = {
+    id: generateDrawingId('pt'),
+    x: proj.x,
+    y: proj.y,
+  };
+  const perpLine: DrawingLine = {
+    id: generateDrawingId('ln'),
+    p1Id: sourcePtId,
+    p2Id: footPt.id,
+    construction: true,
+  };
+  doc.points.push(footPt);
+  doc.lines.push(perpLine);
+  doc.constraints.push(
+    {
+      id: generateDrawingId('cn'),
+      kind: 'perpendicular',
+      entityIds: [perpLine.id, grainLineId],
+    },
+    {
+      id: generateDrawingId('cn'),
+      kind: 'point-on-line',
+      entityIds: [footPt.id, grainLineId],
+    },
+  );
+
+  return { footPtId: footPt.id, perpLineId: perpLine.id, isNewPerpLine: true };
+}
+
+interface InternalParametricPlan {
+  updatedDrawing: DrawingDocument;
+  createdVariables: CreatedDrawingVariable[];
+  buildDsl: (partName: string) => string;
+}
+
+function buildParametricExportPlanInternal(
+  candidate: OrientationCandidate,
+  inputArea: number,
+  doc: DrawingDocument,
+  existingCutScript: string,
+): InternalParametricPlan {
+  const fallback = (): InternalParametricPlan => ({
+    updatedDrawing: cloneDrawingDocument(doc),
+    createdVariables: [],
+    buildDsl: candidate.buildDsl,
+  });
+
+  const allGrainEdges = [
+    ...candidate.backGrainEdgeIndices,
+    ...candidate.frontGrainEdgeIndices,
+  ];
+  if (allGrainEdges.length === 0) {
+    return fallback();
+  }
+
+  const updatedDoc = cloneDrawingDocument(doc);
+  const usedVarNames = collectUsedVariableNames(updatedDoc, existingCutScript);
+
+  let nextL = 1;
+  const allocLengthVar = (): string => {
+    while (usedVarNames.has(`L${nextL}`)) nextL++;
+    const name = `L${nextL}`;
+    usedVarNames.add(name);
+    nextL++;
+    return name;
+  };
+
+  let nextA = 1;
+  const allocAngleVar = (): string => {
+    while (usedVarNames.has(`A${nextA}`)) nextA++;
+    const name = `A${nextA}`;
+    usedVarNames.add(name);
+    nextA++;
+    return name;
+  };
+
+  const { polyPointIds, polyLineIds } = resolvePolygonVerticesAndEdges(
+    updatedDoc,
+    candidate.polygon,
+  );
+  const n = candidate.polygon.length;
+
+  // Identify extreme minU and maxU polygon vertices
+  let minUIdx = 0;
+  let maxUIdx = 0;
+  for (let i = 1; i < n; i++) {
+    if (candidate.uCoords[i] < candidate.uCoords[minUIdx] - 1e-6) {
+      minUIdx = i;
+    }
+    if (candidate.uCoords[i] > candidate.uCoords[maxUIdx] + 1e-6) {
+      maxUIdx = i;
+    }
+  }
+
+  // Pick primary grain edge: prefer a grain edge incident to P_minX (so P_minX needs no projection),
+  // tie-breaking by longest back-grain edge, then longest front-grain edge.
+  const edgeLen = (edgeIdx: number): number =>
+    dist2D(candidate.polygon[edgeIdx], candidate.polygon[(edgeIdx + 1) % n]);
+
+  const edgeContainsVertex = (edgeIdx: number, vtxIdx: number): boolean =>
+    edgeIdx === vtxIdx || (edgeIdx + 1) % n === vtxIdx;
+
+  let primaryGrainEdgeIdx = allGrainEdges[0];
+  let bestScore = -Infinity;
+  for (const edgeIdx of allGrainEdges) {
+    const isBack = candidate.backGrainEdgeIndices.includes(edgeIdx);
+    const hasMinU = edgeContainsVertex(edgeIdx, minUIdx);
+    const score = (hasMinU ? 1000 : 0) + (isBack ? 10 : 0) + edgeLen(edgeIdx) * 1e-3;
+    if (score > bestScore) {
+      bestScore = score;
+      primaryGrainEdgeIdx = edgeIdx;
+    }
+  }
+  const primaryGrainLineId = polyLineIds[primaryGrainEdgeIdx];
+
+  const createdVars: CreatedDrawingVariable[] = [];
+  const availablePerpLines: Array<{ lineId: string; mutable: boolean }> = [];
+
+  // 1. Primary length variable L# (if crosscut matches partLength)
+  let lengthVarName: string | null = null;
+  const hasPrimaryLengthCrosscut = candidate.commands.some(
+    (cmd) =>
+      cmd.kind === 'crosscut' &&
+      Math.abs(cmd.distValue - candidate.partLength) <= 0.01,
+  );
+
+  if (hasPrimaryLengthCrosscut) {
+    const varName = allocLengthVar();
+    const projMin = ensurePerpendicularProjection(
+      updatedDoc,
+      polyPointIds[minUIdx],
+      primaryGrainLineId,
+    );
+    const projMax = ensurePerpendicularProjection(
+      updatedDoc,
+      polyPointIds[maxUIdx],
+      primaryGrainLineId,
+    );
+
+    if (projMax.perpLineId) {
+      availablePerpLines.push({
+        lineId: projMax.perpLineId,
+        mutable: projMax.isNewPerpLine,
+      });
+    }
+    if (projMin.perpLineId) {
+      availablePerpLines.push({
+        lineId: projMin.perpLineId,
+        mutable: projMin.isNewPerpLine,
+      });
+    }
+
+    const grainLine = updatedDoc.lines.find((l) => l.id === primaryGrainLineId)!;
+    const isExactGrainLineEndpoints =
+      (projMin.footPtId === grainLine.p1Id && projMax.footPtId === grainLine.p2Id) ||
+      (projMin.footPtId === grainLine.p2Id && projMax.footPtId === grainLine.p1Id);
+
+    const measured = isExactGrainLineEndpoints
+      ? addOrReuseDrivenMeasurement(updatedDoc, 'length', [primaryGrainLineId], varName)
+      : addOrReuseDrivenMeasurement(
+          updatedDoc,
+          'distance',
+          [projMin.footPtId, projMax.footPtId],
+          varName,
+        );
+
+    if (measured === null || Math.abs(measured - candidate.partLength) > 0.02) {
+      return fallback();
+    }
+
+    lengthVarName = varName;
+    createdVars.push({
+      name: varName,
+      value: measured,
+      unit: 'length',
+      description:
+        candidate.maxMiterDeg >= ZERO_MITER_DEG ? 'Long-point length' : 'Part length',
+    });
+  }
+
+  // 2. Rip width variable L# (when needsRip)
+  let ripWidthVarName: string | null = null;
+  if (candidate.needsRip) {
+    const varName = allocLengthVar();
+    let measured: number | null = null;
+
+    if (
+      candidate.backGrainEdgeIndices.length > 0 &&
+      candidate.frontGrainEdgeIndices.length > 0
+    ) {
+      const bestBack = [...candidate.backGrainEdgeIndices].sort(
+        (a, b) => edgeLen(b) - edgeLen(a),
+      )[0];
+      const bestFront = [...candidate.frontGrainEdgeIndices].sort(
+        (a, b) => edgeLen(b) - edgeLen(a),
+      )[0];
+      measured = addOrReuseDrivenMeasurement(
+        updatedDoc,
+        'distance',
+        [polyLineIds[bestBack], polyLineIds[bestFront]],
+        varName,
+      );
+    } else {
+      // Single grain edge (e.g., triangle): measure from farthest opposite vertex to grain edge
+      const grainLine = updatedDoc.lines.find((l) => l.id === primaryGrainLineId)!;
+      const ga = updatedDoc.points.find((p) => p.id === grainLine.p1Id)!;
+      const gb = updatedDoc.points.find((p) => p.id === grainLine.p2Id)!;
+      let oppPtId = polyPointIds[0];
+      let maxD = -1;
+      for (let i = 0; i < n; i++) {
+        const d = pointToInfiniteLineDistance(candidate.polygon[i], ga, gb);
+        if (d > maxD) {
+          maxD = d;
+          oppPtId = polyPointIds[i];
+        }
+      }
+      measured = addOrReuseDrivenMeasurement(
+        updatedDoc,
+        'distance',
+        [oppPtId, primaryGrainLineId],
+        varName,
+      );
+    }
+
+    if (measured === null || Math.abs(measured - candidate.partWidth) > 0.02) {
+      return fallback();
+    }
+
+    ripWidthVarName = varName;
+    createdVars.push({
+      name: varName,
+      value: measured,
+      unit: 'length',
+      description: 'Rip width',
+    });
+  }
+
+  // 3. Deduplicated miter angle variables A1, A2, ...
+  interface AngleGroup {
+    absDeg: number;
+    varName: string;
+    edgeLineIds: string[];
+    edgeIndices: number[];
+  }
+  const angleGroups: AngleGroup[] = [];
+  const cmdAngleVar = new Map<number, { varName: string; sign: 1 | -1 }>();
+
+  for (let ci = 0; ci < candidate.commands.length; ci++) {
+    const cmd = candidate.commands[ci];
+    if (cmd.kind === 'rip') continue;
+    if (!cmd.miterStr || Math.abs(cmd.miterDeg) < ZERO_MITER_DEG) continue;
+    if (cmd.polyEdgeIndex === null) continue;
+
+    const absDeg = Math.abs(cmd.miterDeg);
+    const sign: 1 | -1 = cmd.miterDeg < 0 ? -1 : 1;
+    const edgeLineId = polyLineIds[cmd.polyEdgeIndex];
+
+    let group = angleGroups.find((g) => Math.abs(g.absDeg - absDeg) < ZERO_MITER_DEG);
+    if (!group) {
+      group = {
+        absDeg,
+        varName: allocAngleVar(),
+        edgeLineIds: [edgeLineId],
+        edgeIndices: [cmd.polyEdgeIndex],
+      };
+      angleGroups.push(group);
+    } else if (!group.edgeLineIds.includes(edgeLineId)) {
+      group.edgeLineIds.push(edgeLineId);
+      group.edgeIndices.push(cmd.polyEdgeIndex);
+    }
+
+    cmdAngleVar.set(ci, { varName: group.varName, sign });
+  }
+
+  for (const group of angleGroups) {
+    // Ensure at least one perpendicular reference construction line exists
+    if (availablePerpLines.length === 0) {
+      const grainLine = updatedDoc.lines.find((l) => l.id === primaryGrainLineId)!;
+      const ga = updatedDoc.points.find((p) => p.id === grainLine.p1Id)!;
+      const gb = updatedDoc.points.find((p) => p.id === grainLine.p2Id)!;
+
+      // Prefer an endpoint of the mitered edge farthest from the grain line so the angle badge sits on the corner
+      const candidateVerts = new Set<number>();
+      for (const eIdx of group.edgeIndices) {
+        candidateVerts.add(eIdx);
+        candidateVerts.add((eIdx + 1) % n);
+      }
+      let bestVertIdx = 0;
+      let maxD = -1;
+      for (const vi of candidateVerts) {
+        const d = pointToInfiniteLineDistance(candidate.polygon[vi], ga, gb);
+        if (d > maxD) {
+          maxD = d;
+          bestVertIdx = vi;
+        }
+      }
+      if (maxD <= VERTEX_MATCH_TOL) {
+        for (let i = 0; i < n; i++) {
+          const d = pointToInfiniteLineDistance(candidate.polygon[i], ga, gb);
+          if (d > maxD) {
+            maxD = d;
+            bestVertIdx = i;
+          }
+        }
+      }
+
+      const proj = ensurePerpendicularProjection(
+        updatedDoc,
+        polyPointIds[bestVertIdx],
+        primaryGrainLineId,
+      );
+      if (!proj.perpLineId) {
+        return fallback();
+      }
+      availablePerpLines.push({
+        lineId: proj.perpLineId,
+        mutable: proj.isNewPerpLine,
+      });
+    }
+
+    // Choose (perpLineId, edgeLineId) with positive dot product so angle is strictly ACUTE (< 90°)
+    let chosenPerpIdx = -1;
+    let chosenEdgeLineId: string | null = null;
+
+    outer: for (let pi = 0; pi < availablePerpLines.length; pi++) {
+      const uPerp = getLineUnitDir(updatedDoc, availablePerpLines[pi].lineId);
+      if (!uPerp) continue;
+      for (const edgeLineId of group.edgeLineIds) {
+        const uEdge = getLineUnitDir(updatedDoc, edgeLineId);
+        if (!uEdge) continue;
+        if (uPerp.x * uEdge.x + uPerp.y * uEdge.y > 0) {
+          chosenPerpIdx = pi;
+          chosenEdgeLineId = edgeLineId;
+          break outer;
+        }
+      }
+    }
+
+    if (chosenPerpIdx === -1) {
+      // Try flipping an unused newly-created perpendicular construction line
+      const mutableIdx = availablePerpLines.findIndex((p) => p.mutable);
+      if (mutableIdx !== -1) {
+        const lineObj = updatedDoc.lines.find(
+          (l) => l.id === availablePerpLines[mutableIdx].lineId,
+        )!;
+        const tmp = lineObj.p1Id;
+        lineObj.p1Id = lineObj.p2Id;
+        lineObj.p2Id = tmp;
+        chosenPerpIdx = mutableIdx;
+        chosenEdgeLineId = group.edgeLineIds[0];
+      } else {
+        // All existing perp lines are immutable (user's own or already committed to another angle).
+        // Create a reversed construction line sharing the exact same endpoints (0 new points/constraints).
+        const base = updatedDoc.lines.find(
+          (l) => l.id === availablePerpLines[0].lineId,
+        )!;
+        const reversedLine: DrawingLine = {
+          id: generateDrawingId('ln'),
+          p1Id: base.p2Id,
+          p2Id: base.p1Id,
+          construction: true,
+        };
+        updatedDoc.lines.push(reversedLine);
+        availablePerpLines.push({ lineId: reversedLine.id, mutable: false });
+        chosenPerpIdx = availablePerpLines.length - 1;
+        chosenEdgeLineId = group.edgeLineIds[0];
+      }
+    }
+
+    // Lock this perp line orientation so later angle groups won't flip it
+    availablePerpLines[chosenPerpIdx].mutable = false;
+    const chosenPerpLineId = availablePerpLines[chosenPerpIdx].lineId;
+
+    const measuredAngle = addOrReuseDrivenMeasurement(
+      updatedDoc,
+      'angle',
+      [chosenPerpLineId, chosenEdgeLineId!],
+      group.varName,
+    );
+    if (
+      measuredAngle === null ||
+      measuredAngle >= 90 ||
+      Math.abs(measuredAngle - group.absDeg) > 0.2
+    ) {
+      return fallback();
+    }
+
+    createdVars.push({
+      name: group.varName,
+      value: measuredAngle,
+      unit: 'angle',
+      description: 'Miter angle',
+    });
+  }
+
+  // 4. Solve updatedDrawing and verify 0 conflicts
+  const solved = solveDrawing(updatedDoc);
+  if (solved.status !== 'solved' || solved.conflictedIds.length > 0) {
+    return fallback();
+  }
+
+  // Extract live solved external variables and refresh preview values
+  const extractedVars = extractDrawingVariables(solved.doc);
+  const externalVarsMap = new Map<string, ExternalVariable>();
+  for (const ev of extractedVars) {
+    externalVarsMap.set(ev.name, { value: ev.value, unit: ev.unit });
+  }
+
+  const finalCreatedVars: CreatedDrawingVariable[] = [];
+  for (const cv of createdVars) {
+    const live = externalVarsMap.get(cv.name);
+    if (!live) return fallback();
+    if (cv.unit === 'angle' && live.value >= 90) return fallback();
+    finalCreatedVars.push({
+      ...cv,
+      value: live.value,
+    });
+  }
+
+  const buildParametricDsl = (partName: string): string => {
+    const lines: string[] = [`# Exported from Drawing: ${partName}`];
+    lines.push(
+      candidate.stockNeedsName
+        ? `stock ${candidate.stockLabel}${candidate.stockLenSuffix} as ${partName}`
+        : `stock ${candidate.stockLabel}${candidate.stockLenSuffix}`,
+    );
+
+    for (let ci = 0; ci < candidate.commands.length; ci++) {
+      const cmd = candidate.commands[ci];
+      switch (cmd.kind) {
+        case 'rip': {
+          const outName = cmd.target === 'strip' ? '_strip' : partName;
+          const widthExpr = ripWidthVarName ?? cmd.widthStr;
+          lines.push(`rip ${widthExpr} from back as ${outName}`);
+          if (cmd.selectAfter) {
+            lines.push(`select ${outName}`);
+          }
+          break;
+        }
+        case 'trim': {
+          const distExpr = Math.abs(cmd.distValue) < 5e-4 ? '0"' : cmd.distStr;
+          const angBinding = cmdAngleVar.get(ci);
+          const miterExpr = angBinding
+            ? angBinding.sign < 0
+              ? `-${angBinding.varName}`
+              : angBinding.varName
+            : cmd.miterStr;
+          const miterClause = miterExpr ? ` miter ${miterExpr}` : '';
+          lines.push(`trim ${cmd.end} ${distExpr}${miterClause}`);
+          break;
+        }
+        case 'crosscut': {
+          const distExpr =
+            lengthVarName && Math.abs(cmd.distValue - candidate.partLength) <= 0.01
+              ? lengthVarName
+              : cmd.distStr;
+          const angBinding = cmdAngleVar.get(ci);
+          const miterExpr = angBinding
+            ? angBinding.sign < 0
+              ? `-${angBinding.varName}`
+              : angBinding.varName
+            : cmd.miterStr;
+          const miterClause = miterExpr ? ` miter ${miterExpr}` : '';
+          lines.push(`crosscut ${distExpr}${miterClause} as ${partName}`);
+          if (cmd.selectAfter) {
+            lines.push(`select ${partName}`);
+          }
+          break;
+        }
+      }
+    }
+    return lines.join('\n');
+  };
+
+  // 5. Full round-trip self-verification with external Drawing variables
+  if (
+    !verifyDslMatchesCandidate(
+      buildParametricDsl('export_verify_part'),
+      candidate,
+      inputArea,
+      externalVarsMap,
+    )
+  ) {
+    return fallback();
+  }
+
+  return {
+    updatedDrawing: solved.doc,
+    createdVariables: finalCreatedVars,
+    buildDsl: buildParametricDsl,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // 5. Public Analysis Entry Points
 // ---------------------------------------------------------------------------
@@ -1561,8 +2486,16 @@ function selfVerifyCandidate(
  * Analyzes a bounded planar region for export to the Cut DSL, validating shape
  * constraints, choosing the optimal grain orientation and nominal `2xX` stock,
  * and self-verifying the synthesized Cut DSL against `evaluateCutScript`.
+ *
+ * When `doc` is provided, anchors live-linked Drawing variables (`L1`, `A1`, ...)
+ * avoiding collisions with existing Drawing constraint names and `existingCutScript`
+ * variables, and exposes `createdVariables`, `updatedDrawing`, and parametric `buildDsl`.
  */
-export function analyzeRegionForExport(region: PlanarRegion): DrawingExportAnalysis {
+export function analyzeRegionForExport(
+  region: PlanarRegion,
+  doc?: DrawingDocument,
+  existingCutScript: string = '',
+): DrawingExportAnalysis {
   const polygon = region.polygon.map((p) => ({ x: p.x, y: p.y }));
   const reasons: string[] = [];
 
@@ -1740,6 +2673,15 @@ export function analyzeRegionForExport(region: PlanarRegion): DrawingExportAnaly
   // Pick the highest-ranked candidate that passes full round-trip self-verification
   for (const candidate of validCandidates) {
     if (selfVerifyCandidate(candidate, region.area)) {
+      const precomputedPlan = doc
+        ? buildParametricExportPlanInternal(
+            candidate,
+            region.area,
+            doc,
+            existingCutScript,
+          )
+        : null;
+
       return {
         ok: true,
         polygon,
@@ -1751,7 +2693,26 @@ export function analyzeRegionForExport(region: PlanarRegion): DrawingExportAnaly
         partThickness: PART_THICKNESS,
         needsRip: candidate.needsRip,
         maxMiterDeg: candidate.maxMiterDeg,
-        buildDsl: candidate.buildDsl,
+        createdVariables: precomputedPlan ? precomputedPlan.createdVariables : [],
+        updatedDrawing: precomputedPlan ? precomputedPlan.updatedDrawing : undefined,
+        buildDsl: precomputedPlan ? precomputedPlan.buildDsl : candidate.buildDsl,
+        buildExportPlan: (
+          partName: string,
+          cutScript: string,
+          targetDoc: DrawingDocument,
+        ): DrawingExportPlan => {
+          const plan = buildParametricExportPlanInternal(
+            candidate,
+            region.area,
+            targetDoc,
+            cutScript,
+          );
+          return {
+            dsl: plan.buildDsl(partName),
+            updatedDrawing: plan.updatedDrawing,
+            createdVariables: plan.createdVariables,
+          };
+        },
       };
     }
   }
@@ -1769,7 +2730,11 @@ export function analyzeRegionForExport(region: PlanarRegion): DrawingExportAnaly
 /**
  * Analyzes any `ExportHitTarget` (polygon face or circle) returned by `hitTestDrawingExportTarget`.
  */
-export function analyzeExportTarget(target: ExportHitTarget): DrawingExportAnalysis {
+export function analyzeExportTarget(
+  target: ExportHitTarget,
+  doc?: DrawingDocument,
+  existingCutScript: string = '',
+): DrawingExportAnalysis {
   if (target.kind === 'circle') {
     return {
       ok: false,
@@ -1777,7 +2742,7 @@ export function analyzeExportTarget(target: ExportHitTarget): DrawingExportAnaly
       reasons: [target.reason],
     };
   }
-  return analyzeRegionForExport(target.region);
+  return analyzeRegionForExport(target.region, doc, existingCutScript);
 }
 
 // ---------------------------------------------------------------------------

@@ -12,12 +12,15 @@ import {
   createParametricRectangle,
   deleteDrawingEntities,
   evaluateConstraintValue,
+  extractDrawingVariables,
   generateDrawingId,
   isMeasurableConstraintKind,
+  validateDrawingVariableName,
   type ParametricRectangleResult,
 } from '../drawing/geometry';
 import { evaluateDrawingSolveStatus, solveDrawing } from '../drawing/solver';
 import { evaluateCutScript } from '../dsl/evaluator';
+import type { ExternalVariable } from '../dsl/expr';
 export { createDefaultSawhorseInstances };
 import {
   alignFacesParallel,
@@ -65,6 +68,7 @@ import type {
   DrawingSolveResult,
   DrawingText,
   DrawingTool,
+  DrawingVariable,
   EvaluationResult,
   Face,
   GridSnapSettings,
@@ -152,10 +156,12 @@ export interface ProjectStoreState {
   // 2D Parametric Drawing state
   drawing: DrawingDocument;
   drawingSolve: DrawingSolveResult;
+  drawingVariables: DrawingVariable[];
   drawingTool: DrawingTool;
   drawingMeasureMode: boolean;
   drawingSelectedIds: string[];
   drawingHoveredConstraintId: string | null;
+  selectedDrawingConstraintId: string | null;
   drawingPast: DrawingDocument[];
   drawingFuture: DrawingDocument[];
 
@@ -165,7 +171,10 @@ export interface ProjectStoreState {
 
   // Project & Cut Editor actions
   setCutScript: (script: string) => void;
-  appendCutScriptBlock: (dslBlock: string) => void;
+  appendCutScriptBlock: (
+    dslBlock: string,
+    updatedDrawing?: DrawingDocument,
+  ) => void;
   setProjectName: (name: string) => void;
   setKerf: (kerf: number) => void;
   setGridSnap: (patch: Partial<GridSnapSettings>) => void;
@@ -217,6 +226,11 @@ export interface ProjectStoreState {
   setDrawingMeasureMode: (measureMode: boolean) => void;
   setDrawingSelectedIds: (ids: string[]) => void;
   setDrawingHoveredConstraintId: (id: string | null) => void;
+  setSelectedDrawingConstraintId: (id: string | null) => void;
+  setDrawingConstraintName: (
+    constraintId: string,
+    name: string | undefined,
+  ) => { ok: boolean; error?: string };
   setDrawingGridSnap: (patch: Partial<GridSnapSettings>) => void;
   addDrawingPoint: (
     x: number,
@@ -363,15 +377,83 @@ function mergePartCache(
   return merged;
 }
 
+function drawingVariablesToExternalVars(
+  vars: readonly DrawingVariable[],
+): Map<string, ExternalVariable> {
+  const map = new Map<string, ExternalVariable>();
+  for (const v of vars) {
+    map.set(v.name, { value: v.value, unit: v.unit });
+  }
+  return map;
+}
+
+function haveExternalVarValuesChanged(
+  prev: readonly DrawingVariable[],
+  next: readonly DrawingVariable[],
+): boolean {
+  if (prev.length !== next.length) return true;
+  for (let i = 0; i < prev.length; i++) {
+    if (
+      prev[i].name !== next[i].name ||
+      prev[i].unit !== next[i].unit ||
+      Math.abs(prev[i].value - next[i].value) > 1e-9
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function syncDrawingEvaluation(
+  state: ProjectStoreState,
+  solve: DrawingSolveResult,
+): {
+  drawing: DrawingDocument;
+  drawingSolve: DrawingSolveResult;
+  drawingVariables: DrawingVariable[];
+  evaluation?: EvaluationResult;
+  partCache?: Map<string, ConvexPart>;
+} {
+  const nextDrawingVariables = extractDrawingVariables(solve.doc);
+  if (
+    !haveExternalVarValuesChanged(state.drawingVariables, nextDrawingVariables)
+  ) {
+    return {
+      drawing: solve.doc,
+      drawingSolve: solve,
+      drawingVariables: nextDrawingVariables,
+    };
+  }
+
+  const evaluation = evaluateCutScript(state.cutScript, {
+    kerf: state.settings.kerf,
+    externalVars: drawingVariablesToExternalVars(nextDrawingVariables),
+  });
+  const partCache = mergePartCache(
+    state.partCache,
+    evaluation.parts,
+    state.instances,
+  );
+  return {
+    drawing: solve.doc,
+    drawingSolve: solve,
+    drawingVariables: nextDrawingVariables,
+    evaluation,
+    partCache,
+  };
+}
+
 function buildInitialState() {
   const settings = createDefaultSettings();
+  const drawing = createEmptyDrawing();
+  const drawingSolve = evaluateDrawingSolveStatus(drawing);
+  const drawingVariables = extractDrawingVariables(drawing);
   const evaluation = evaluateCutScript(DEFAULT_SAWHORSE_DSL, {
     kerf: settings.kerf,
+    externalVars: drawingVariablesToExternalVars(drawingVariables),
   });
   const instances = createDefaultSawhorseInstances(evaluation.parts);
   const partCache = mergePartCache(new Map(), evaluation.parts, instances);
-  const drawing = createEmptyDrawing();
-  const drawingSolve = evaluateDrawingSolveStatus(drawing);
 
   return {
     name: DEFAULT_PROJECT_NAME,
@@ -404,10 +486,12 @@ function buildInitialState() {
     future: [] as PartInstance[][],
     drawing,
     drawingSolve,
+    drawingVariables,
     drawingTool: 'select' as DrawingTool,
     drawingMeasureMode: false,
     drawingSelectedIds: [] as string[],
     drawingHoveredConstraintId: null as string | null,
+    selectedDrawingConstraintId: null as string | null,
     drawingPast: [] as DrawingDocument[],
     drawingFuture: [] as DrawingDocument[],
   };
@@ -478,15 +562,17 @@ function buildLoadedProjectPatch(
     hasPersistedSession: boolean;
   },
 ) {
-  const evaluation = evaluateCutScript(project.cutScript, {
-    kerf: project.settings.kerf,
-  });
-  const loadedInstances = cloneInstances(project.assembly.instances);
-  const partCache = mergePartCache(new Map(), evaluation.parts, loadedInstances);
   const loadedDrawing = project.drawing
     ? cloneDrawingDocument(project.drawing)
     : createEmptyDrawing();
   const drawingSolve = evaluateDrawingSolveStatus(loadedDrawing);
+  const drawingVariables = extractDrawingVariables(loadedDrawing);
+  const evaluation = evaluateCutScript(project.cutScript, {
+    kerf: project.settings.kerf,
+    externalVars: drawingVariablesToExternalVars(drawingVariables),
+  });
+  const loadedInstances = cloneInstances(project.assembly.instances);
+  const partCache = mergePartCache(new Map(), evaluation.parts, loadedInstances);
 
   return {
     name: project.name,
@@ -522,10 +608,12 @@ function buildLoadedProjectPatch(
     future: [] as PartInstance[][],
     drawing: loadedDrawing,
     drawingSolve,
+    drawingVariables,
     drawingTool: 'select' as DrawingTool,
     drawingMeasureMode: false,
     drawingSelectedIds: [] as string[],
     drawingHoveredConstraintId: null as string | null,
+    selectedDrawingConstraintId: null as string | null,
     drawingPast: [] as DrawingDocument[],
     drawingFuture: [] as DrawingDocument[],
   };
@@ -560,6 +648,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     set((state) => {
       const evaluation = evaluateCutScript(script, {
         kerf: state.settings.kerf,
+        externalVars: drawingVariablesToExternalVars(state.drawingVariables),
       });
       const partCache = mergePartCache(
         state.partCache,
@@ -575,7 +664,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     });
   },
 
-  appendCutScriptBlock: (dslBlock: string) => {
+  appendCutScriptBlock: (dslBlock: string, updatedDrawing?: DrawingDocument) => {
     const trimmedBlock = dslBlock.trim();
     if (!trimmedBlock) return;
     set((state) => {
@@ -584,8 +673,52 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         existing.length > 0
           ? `${existing}\n\n${trimmedBlock}\n`
           : `${trimmedBlock}\n`;
+
+      if (updatedDrawing) {
+        const cloned = cloneDrawingDocument(updatedDrawing);
+        const solve = evaluateDrawingSolveStatus(cloned);
+        const nextDrawingVariables = extractDrawingVariables(solve.doc);
+        const validIds = collectDrawingAllIds(solve.doc);
+        const evaluation = evaluateCutScript(nextScript, {
+          kerf: state.settings.kerf,
+          externalVars: drawingVariablesToExternalVars(nextDrawingVariables),
+        });
+        const partCache = mergePartCache(
+          state.partCache,
+          evaluation.parts,
+          state.instances,
+        );
+        return {
+          drawingPast: pushDrawingPast(state.drawingPast, state.drawing),
+          drawingFuture: [],
+          drawing: solve.doc,
+          drawingSolve: solve,
+          drawingVariables: nextDrawingVariables,
+          drawingSelectedIds: state.drawingSelectedIds.filter((id) =>
+            validIds.has(id),
+          ),
+          drawingHoveredConstraintId:
+            state.drawingHoveredConstraintId &&
+            validIds.has(state.drawingHoveredConstraintId)
+              ? state.drawingHoveredConstraintId
+              : null,
+          selectedDrawingConstraintId:
+            state.selectedDrawingConstraintId &&
+            validIds.has(state.selectedDrawingConstraintId)
+              ? state.selectedDrawingConstraintId
+              : null,
+          cutScript: nextScript,
+          evaluation,
+          partCache,
+          drawingTool: 'select' as DrawingTool,
+          mode: 'cut-editor' as AppMode,
+          ...markDirty(state),
+        };
+      }
+
       const evaluation = evaluateCutScript(nextScript, {
         kerf: state.settings.kerf,
+        externalVars: drawingVariablesToExternalVars(state.drawingVariables),
       });
       const partCache = mergePartCache(
         state.partCache,
@@ -622,7 +755,10 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         ...state.settings,
         kerf,
       };
-      const evaluation = evaluateCutScript(state.cutScript, { kerf });
+      const evaluation = evaluateCutScript(state.cutScript, {
+        kerf,
+        externalVars: drawingVariablesToExternalVars(state.drawingVariables),
+      });
       const partCache = mergePartCache(
         state.partCache,
         evaluation.parts,
@@ -1469,6 +1605,83 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     set({ drawingHoveredConstraintId: id });
   },
 
+  setSelectedDrawingConstraintId: (id: string | null) => {
+    set({ selectedDrawingConstraintId: id });
+  },
+
+  setDrawingConstraintName: (
+    constraintId: string,
+    name: string | undefined,
+  ): { ok: boolean; error?: string } => {
+    const state = get();
+    const idx = state.drawing.constraints.findIndex(
+      (c) => c.id === constraintId,
+    );
+    if (idx === -1) {
+      return { ok: false, error: 'Constraint not found.' };
+    }
+    const target = state.drawing.constraints[idx];
+    if (!isMeasurableConstraintKind(target.kind)) {
+      return {
+        ok: false,
+        error: 'Only measurable constraints can be named as variables.',
+      };
+    }
+
+    const check = validateDrawingVariableName(
+      name ?? '',
+      state.drawing,
+      constraintId,
+    );
+    if (!check.valid) {
+      return { ok: false, error: check.error };
+    }
+
+    const prevName = target.name?.trim() ?? '';
+    if (prevName === check.normalized) {
+      return { ok: true };
+    }
+
+    set((curr) => {
+      const cIdx = curr.drawing.constraints.findIndex(
+        (c) => c.id === constraintId,
+      );
+      if (cIdx === -1) return curr;
+
+      const nextDoc = cloneDrawingDocument(curr.drawing);
+      if (check.normalized.length === 0) {
+        delete nextDoc.constraints[cIdx].name;
+      } else {
+        nextDoc.constraints[cIdx].name = check.normalized;
+      }
+
+      const solve = evaluateDrawingSolveStatus(nextDoc);
+      const nextDrawingVariables = extractDrawingVariables(solve.doc);
+      const evaluation = evaluateCutScript(curr.cutScript, {
+        kerf: curr.settings.kerf,
+        externalVars: drawingVariablesToExternalVars(nextDrawingVariables),
+      });
+      const partCache = mergePartCache(
+        curr.partCache,
+        evaluation.parts,
+        curr.instances,
+      );
+
+      return {
+        drawingPast: pushDrawingPast(curr.drawingPast, curr.drawing),
+        drawingFuture: [],
+        drawing: solve.doc,
+        drawingSolve: solve,
+        drawingVariables: nextDrawingVariables,
+        evaluation,
+        partCache,
+        ...markDirty(curr),
+      };
+    });
+
+    return { ok: true };
+  },
+
   setDrawingGridSnap: (patch: Partial<GridSnapSettings>) => {
     set((state) => {
       const nextStep =
@@ -1509,9 +1722,9 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       const restored = cloneDrawingDocument(previous);
       const solve = evaluateDrawingSolveStatus(restored);
       const validIds = collectDrawingAllIds(solve.doc);
+      const synced = syncDrawingEvaluation(state, solve);
       return {
-        drawing: solve.doc,
-        drawingSolve: solve,
+        ...synced,
         drawingPast: nextPast,
         drawingFuture: nextFuture,
         drawingSelectedIds: state.drawingSelectedIds.filter((id) =>
@@ -1521,6 +1734,11 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           state.drawingHoveredConstraintId &&
           validIds.has(state.drawingHoveredConstraintId)
             ? state.drawingHoveredConstraintId
+            : null,
+        selectedDrawingConstraintId:
+          state.selectedDrawingConstraintId &&
+          validIds.has(state.selectedDrawingConstraintId)
+            ? state.selectedDrawingConstraintId
             : null,
         ...markDirty(state),
       };
@@ -1536,9 +1754,9 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       const restored = cloneDrawingDocument(next);
       const solve = evaluateDrawingSolveStatus(restored);
       const validIds = collectDrawingAllIds(solve.doc);
+      const synced = syncDrawingEvaluation(state, solve);
       return {
-        drawing: solve.doc,
-        drawingSolve: solve,
+        ...synced,
         drawingPast: nextPast,
         drawingFuture: nextFuture,
         drawingSelectedIds: state.drawingSelectedIds.filter((id) =>
@@ -1548,6 +1766,11 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           state.drawingHoveredConstraintId &&
           validIds.has(state.drawingHoveredConstraintId)
             ? state.drawingHoveredConstraintId
+            : null,
+        selectedDrawingConstraintId:
+          state.selectedDrawingConstraintId &&
+          validIds.has(state.selectedDrawingConstraintId)
+            ? state.selectedDrawingConstraintId
             : null,
         ...markDirty(state),
       };
@@ -1583,11 +1806,11 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         : evaluateDrawingSolveStatus(nextDoc);
       const solvedPt = solve.doc.points.find((p) => p.id === point.id);
       if (solvedPt) resolvedPoint = { ...solvedPt };
+      const synced = syncDrawingEvaluation(state, solve);
       return {
         drawingPast: pushDrawingPast(state.drawingPast, state.drawing),
         drawingFuture: [],
-        drawing: solve.doc,
-        drawingSolve: solve,
+        ...synced,
         ...markDirty(state),
       };
     });
@@ -1676,8 +1899,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     set((curr) => ({
       drawingPast: pushDrawingPast(curr.drawingPast, curr.drawing),
       drawingFuture: [],
-      drawing: solve.doc,
-      drawingSolve: solve,
+      ...syncDrawingEvaluation(curr, solve),
       ...markDirty(curr),
     }));
     return { ...line };
@@ -1735,8 +1957,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     set((curr) => ({
       drawingPast: pushDrawingPast(curr.drawingPast, curr.drawing),
       drawingFuture: [],
-      drawing: solve.doc,
-      drawingSolve: solve,
+      ...syncDrawingEvaluation(curr, solve),
       ...markDirty(curr),
     }));
     return { ...circle };
@@ -1788,8 +2009,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     set((curr) => ({
       drawingPast: pushDrawingPast(curr.drawingPast, curr.drawing),
       drawingFuture: [],
-      drawing: solve.doc,
-      drawingSolve: solve,
+      ...syncDrawingEvaluation(curr, solve),
       ...markDirty(curr),
     }));
     return {
@@ -1936,6 +2156,13 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       };
     }
 
+    if (input.name !== undefined && isMeasurableConstraintKind(input.kind)) {
+      const check = validateDrawingVariableName(input.name, state.drawing);
+      if (check.valid && check.normalized.length > 0) {
+        constraint.name = check.normalized;
+      }
+    }
+
     if (input.kind === 'fix') {
       const pt = state.drawing.points.find((p) => p.id === input.entityIds[0]);
       constraint.x =
@@ -1971,8 +2198,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     set((curr) => ({
       drawingPast: pushDrawingPast(curr.drawingPast, curr.drawing),
       drawingFuture: [],
-      drawing: solve.doc,
-      drawingSolve: solve,
+      ...syncDrawingEvaluation(curr, solve),
       ...markDirty(curr),
     }));
 
@@ -2011,8 +2237,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       return {
         drawingPast: pushDrawingPast(state.drawingPast, state.drawing),
         drawingFuture: [],
-        drawing: solve.doc,
-        drawingSolve: solve,
+        ...syncDrawingEvaluation(state, solve),
         ...markDirty(state),
       };
     });
@@ -2045,8 +2270,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       return {
         drawingPast: pushDrawingPast(state.drawingPast, state.drawing),
         drawingFuture: [],
-        drawing: solve.doc,
-        drawingSolve: solve,
+        ...syncDrawingEvaluation(state, solve),
         ...markDirty(state),
       };
     });
@@ -2061,8 +2285,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       return {
         drawingPast: pushDrawingPast(state.drawingPast, state.drawing),
         drawingFuture: [],
-        drawing: solve.doc,
-        drawingSolve: solve,
+        ...syncDrawingEvaluation(state, solve),
         drawingSelectedIds: state.drawingSelectedIds.filter(
           (sid) => sid !== id,
         ),
@@ -2070,6 +2293,10 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           state.drawingHoveredConstraintId === id
             ? null
             : state.drawingHoveredConstraintId,
+        selectedDrawingConstraintId:
+          state.selectedDrawingConstraintId === id
+            ? null
+            : state.selectedDrawingConstraintId,
         ...markDirty(state),
       };
     });
@@ -2087,13 +2314,17 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       return {
         drawingPast: pushDrawingPast(state.drawingPast, state.drawing),
         drawingFuture: [],
-        drawing: solve.doc,
-        drawingSolve: solve,
+        ...syncDrawingEvaluation(state, solve),
         drawingSelectedIds: [],
         drawingHoveredConstraintId:
           state.drawingHoveredConstraintId &&
           validIds.has(state.drawingHoveredConstraintId)
             ? state.drawingHoveredConstraintId
+            : null,
+        selectedDrawingConstraintId:
+          state.selectedDrawingConstraintId &&
+          validIds.has(state.selectedDrawingConstraintId)
+            ? state.selectedDrawingConstraintId
             : null,
         ...markDirty(state),
       };
@@ -2114,8 +2345,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
               drawingFuture: [],
             }
           : {}),
-        drawing: solve.doc,
-        drawingSolve: solve,
+        ...syncDrawingEvaluation(state, solve),
         ...markDirty(state),
       };
     });
@@ -2284,10 +2514,12 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       future: [],
       drawing: emptyDrawing,
       drawingSolve: emptyDrawingSolve,
+      drawingVariables: [],
       drawingTool: 'select',
       drawingMeasureMode: false,
       drawingSelectedIds: [],
       drawingHoveredConstraintId: null,
+      selectedDrawingConstraintId: null,
       drawingPast: [],
       drawingFuture: [],
     });

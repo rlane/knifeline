@@ -6,6 +6,7 @@ import type {
   DrawingLine,
   DrawingPoint,
   DrawingText,
+  DrawingVariable,
 } from '../types';
 
 export const DRAWING_CONSTRAINT_KINDS: readonly DrawingConstraintKind[] = [
@@ -32,6 +33,24 @@ export const DRAWING_CONSTRAINT_KIND_SET: ReadonlySet<string> = new Set(
 const MEASURABLE_CONSTRAINT_KINDS: ReadonlySet<DrawingConstraintKind> = new Set(
   ['length', 'distance', 'angle', 'radius', 'diameter'],
 );
+
+const DRAWING_VAR_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const DRAWING_VAR_RESERVED_KEYWORDS: ReadonlySet<string> = new Set([
+  'stock',
+  'select',
+  'roll',
+  'trim',
+  'crosscut',
+  'rip',
+  'from',
+  'miter',
+  'bevel',
+  'as',
+  'left',
+  'right',
+  'front',
+  'back',
+]);
 
 const EPS = 1e-12;
 
@@ -73,6 +92,79 @@ export function isMeasurableConstraintKind(kind: DrawingConstraintKind): boolean
   return MEASURABLE_CONSTRAINT_KINDS.has(kind);
 }
 
+/**
+ * Validates a proposed variable name for a Drawing constraint.
+ * - Empty string is valid and clears the constraint name.
+ * - Non-empty names must match `/^[A-Za-z_][A-Za-z0-9_]*$/`, not be a Cut DSL
+ *   reserved keyword, and not collide with any other constraint's name in `doc`.
+ */
+export function validateDrawingVariableName(
+  rawName: string,
+  doc: DrawingDocument,
+  excludeConstraintId?: string,
+): { valid: boolean; normalized: string; error?: string } {
+  const normalized = rawName.trim();
+  if (normalized.length === 0) {
+    return { valid: true, normalized: '' };
+  }
+  if (!DRAWING_VAR_IDENT_RE.test(normalized)) {
+    return {
+      valid: false,
+      normalized,
+      error: `Invalid variable name "${normalized}": must start with a letter or "_" and contain only letters, digits, or "_".`,
+    };
+  }
+  if (DRAWING_VAR_RESERVED_KEYWORDS.has(normalized.toLowerCase())) {
+    return {
+      valid: false,
+      normalized,
+      error: `"${normalized}" is a reserved Cut DSL keyword.`,
+    };
+  }
+  for (const c of doc.constraints) {
+    if (c.id === excludeConstraintId) continue;
+    if (c.name && c.name.trim() === normalized) {
+      return {
+        valid: false,
+        normalized,
+        error: `Variable name "${normalized}" is already used by another Drawing constraint.`,
+      };
+    }
+  }
+  return { valid: true, normalized };
+}
+
+/**
+ * Extracts all valid named measurable constraints from `doc` as live `DrawingVariable` entries.
+ */
+export function extractDrawingVariables(doc: DrawingDocument): DrawingVariable[] {
+  const result: DrawingVariable[] = [];
+  const seenNames = new Set<string>();
+
+  for (const c of doc.constraints) {
+    if (!isMeasurableConstraintKind(c.kind)) continue;
+    const name = c.name?.trim() ?? '';
+    if (!name) continue;
+    if (!DRAWING_VAR_IDENT_RE.test(name)) continue;
+    if (DRAWING_VAR_RESERVED_KEYWORDS.has(name.toLowerCase())) continue;
+    if (seenNames.has(name)) continue;
+
+    const value = evaluateConstraintValue(doc, c);
+    if (value === null || !Number.isFinite(value)) continue;
+
+    seenNames.add(name);
+    result.push({
+      name,
+      value,
+      unit: c.kind === 'angle' ? 'angle' : 'length',
+      constraintId: c.id,
+      driven: !!c.driven,
+    });
+  }
+
+  return result;
+}
+
 export function createEmptyDrawing(): DrawingDocument {
   return {
     points: [],
@@ -104,6 +196,7 @@ export function cloneDrawingConstraint(c: DrawingConstraint): DrawingConstraint 
   if (c.x !== undefined) cloned.x = c.x;
   if (c.y !== undefined) cloned.y = c.y;
   if (c.driven !== undefined) cloned.driven = c.driven;
+  if (c.name !== undefined) cloned.name = c.name;
   if (c.labelOffset !== undefined) {
     cloned.labelOffset = { dx: c.labelOffset.dx, dy: c.labelOffset.dy };
   }

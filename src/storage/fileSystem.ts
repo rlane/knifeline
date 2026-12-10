@@ -318,6 +318,23 @@ function validateDrawingDocument(raw: unknown): DrawingDocument {
         `Invalid project file: "${path}.driven" must be a boolean.`,
       );
     }
+    let name: string | undefined;
+    if (item.name !== undefined) {
+      if (typeof item.name !== 'string') {
+        throw new ProjectValidationError(
+          `Invalid project file: "${path}.name" must be a string.`,
+        );
+      }
+      const trimmedName = item.name.trim();
+      if (trimmedName.length > 0) {
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(trimmedName)) {
+          throw new ProjectValidationError(
+            `Invalid project file: "${path}.name" must be a valid variable identifier.`,
+          );
+        }
+        name = trimmedName;
+      }
+    }
     let labelOffset: { dx: number; dy: number } | undefined;
     if (item.labelOffset !== undefined) {
       if (
@@ -341,6 +358,7 @@ function validateDrawingDocument(raw: unknown): DrawingDocument {
     if (item.x !== undefined) validated.x = item.x;
     if (item.y !== undefined) validated.y = item.y;
     if (item.driven !== undefined) validated.driven = item.driven;
+    if (name !== undefined) validated.name = name;
     if (labelOffset !== undefined) validated.labelOffset = labelOffset;
     return validated;
   });

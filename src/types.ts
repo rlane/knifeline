@@ -172,7 +172,16 @@ export interface DrawingConstraint {
   x?: number;
   y?: number;
   driven?: boolean;
+  name?: string;
   labelOffset?: { dx: number; dy: number };
+}
+
+export interface DrawingVariable {
+  name: string;
+  value: number;
+  unit: 'length' | 'angle';
+  constraintId: string;
+  driven: boolean;
 }
 
 export interface DrawingDocument {

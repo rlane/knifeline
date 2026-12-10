@@ -706,4 +706,50 @@ describe('File System Access API integration and fallbacks', () => {
       vi.useRealTimers();
     }
   });
+
+  it('preserves and validates optional DrawingConstraint.name across serialize/parse round-trips', () => {
+    const project = makeValidProject();
+    project.drawing = {
+      points: [
+        { id: 'p1', x: 0, y: 0 },
+        { id: 'p2', x: 32, y: 0 },
+        { id: 'p3', x: 32, y: 20 },
+      ],
+      lines: [
+        { id: 'l1', p1Id: 'p1', p2Id: 'p2' },
+        { id: 'l2', p1Id: 'p2', p2Id: 'p3' },
+      ],
+      circles: [],
+      texts: [],
+      constraints: [
+        { id: 'c1', kind: 'length', entityIds: ['l1'], value: 32, name: 'L1', driven: true },
+        { id: 'c2', kind: 'angle', entityIds: ['l1', 'l2'], value: 90, name: 'A1' },
+        { id: 'c3', kind: 'horizontal', entityIds: ['l1'] },
+      ],
+      gridSnap: { enabled: true, step: 0.125 },
+    };
+
+    const json = serializeProject(project);
+    const parsed = parseProjectFile(json);
+    expect(parsed.drawing?.constraints[0].name).toBe('L1');
+    expect(parsed.drawing?.constraints[0].driven).toBe(true);
+    expect(parsed.drawing?.constraints[1].name).toBe('A1');
+    expect(parsed.drawing?.constraints[2].name).toBeUndefined();
+
+    // Reject non-string constraint.name
+    const badType = JSON.parse(json);
+    badType.drawing.constraints[0].name = 42;
+    expect(() => validateProjectFile(badType)).toThrow(ProjectValidationError);
+
+    // Reject invalid identifier syntax in constraint.name
+    const badIdent = JSON.parse(json);
+    badIdent.drawing.constraints[0].name = 'bad name!';
+    expect(() => validateProjectFile(badIdent)).toThrow(ProjectValidationError);
+
+    // Empty/whitespace constraint.name is normalized away (omitted)
+    const emptyName = JSON.parse(json);
+    emptyName.drawing.constraints[0].name = '   ';
+    const validatedEmpty = validateProjectFile(emptyName);
+    expect(validatedEmpty.drawing?.constraints[0].name).toBeUndefined();
+  });
 });

@@ -39,6 +39,7 @@ import {
   type BoundingBox3,
 } from '../geometry/halfSpace.ts';
 import { formatAngle, formatInches } from './units.ts';
+import type { ExternalVariable } from './expr.ts';
 import { isDiscardedName, parseCutScript, type OutputBinding } from './parser.ts';
 
 export const DEFAULT_KERF = 0.125;
@@ -71,6 +72,8 @@ export interface EvaluateOptions {
   kerf?: number;
   /** Gap between exploded pieces in inches (default 2.0) */
   explodeGap?: number;
+  /** External named variables sourced from Drawing constraints */
+  externalVars?: ReadonlyMap<string, ExternalVariable>;
 }
 
 type RollAngle = 0 | 90 | 180 | 270;
@@ -375,6 +378,7 @@ export function computeStockLayoutOffsets(
 export function evaluateCutScript(
   script: string,
   kerfOrOptions?: number | EvaluateOptions,
+  extraOptions?: { externalVars?: ReadonlyMap<string, ExternalVariable> },
 ): EvaluationResult {
   const kerf =
     typeof kerfOrOptions === 'number'
@@ -384,8 +388,14 @@ export function evaluateCutScript(
     typeof kerfOrOptions === 'number'
       ? DEFAULT_EXPLODE_GAP
       : (kerfOrOptions?.explodeGap ?? DEFAULT_EXPLODE_GAP);
+  const externalVars =
+    extraOptions?.externalVars ??
+    (typeof kerfOrOptions === 'object' ? kerfOrOptions?.externalVars : undefined);
 
-  const { statements, diagnostics: parseDiagnostics } = parseCutScript(script);
+  const { statements, diagnostics: parseDiagnostics } = parseCutScript(
+    script,
+    externalVars ? { externalVars } : undefined,
+  );
   const diagnostics: Diagnostic[] = [...parseDiagnostics];
   const cutPlanes: CutPlaneMeta[] = [];
 

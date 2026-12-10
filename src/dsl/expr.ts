@@ -21,8 +21,22 @@
 
 export type ExprMode = 'length' | 'angle' | 'any';
 
+export type ExprUnit = 'length' | 'angle' | 'scalar';
+
+export interface ExternalVariable {
+  value: number;
+  unit: 'length' | 'angle';
+}
+
+export interface EvaluatedExpr {
+  value: number;
+  unit: ExprUnit;
+}
+
+export type ExprVarValue = number | { value: number; unit: ExprUnit };
+
 type Token =
-  | { kind: 'number'; value: number; raw: string }
+  | { kind: 'number'; value: number; unit: ExprUnit; raw: string }
   | { kind: 'ident'; name: string; raw: string }
   | { kind: 'op'; op: '+' | '-' | '*' | '/'; raw: string }
   | { kind: 'lparen'; raw: '(' }
@@ -63,7 +77,7 @@ function scanOptionalUnitSuffix(
   cursor: number,
   allowLengthUnits: boolean,
   allowAngleUnits: boolean,
-): number {
+): { nextPos: number; unit: ExprUnit } {
   const rest = src.slice(cursor);
 
   // Immediate inch quote `"`
@@ -71,7 +85,7 @@ function scanOptionalUnitSuffix(
     if (!allowLengthUnits) {
       throw new Error(`Length unit '"' is not allowed in an angle expression`);
     }
-    return cursor + 1;
+    return { nextPos: cursor + 1, unit: 'length' };
   }
 
   // Immediate `in` unit suffix (word boundary)
@@ -80,7 +94,7 @@ function scanOptionalUnitSuffix(
     if (!allowLengthUnits) {
       throw new Error(`Length unit "${inMatch[0]}" is not allowed in an angle expression`);
     }
-    return cursor + inMatch[0].length;
+    return { nextPos: cursor + inMatch[0].length, unit: 'length' };
   }
 
   // Optional space + `°`
@@ -89,7 +103,7 @@ function scanOptionalUnitSuffix(
     if (!allowAngleUnits) {
       throw new Error('Angle unit "°" is not allowed in a length expression');
     }
-    return cursor + degSymMatch[0].length;
+    return { nextPos: cursor + degSymMatch[0].length, unit: 'angle' };
   }
 
   // Optional space + `deg` (word boundary)
@@ -98,10 +112,10 @@ function scanOptionalUnitSuffix(
     if (!allowAngleUnits) {
       throw new Error('Angle unit "deg" is not allowed in a length expression');
     }
-    return cursor + degWordMatch[0].length;
+    return { nextPos: cursor + degWordMatch[0].length, unit: 'angle' };
   }
 
-  return cursor;
+  return { nextPos: cursor, unit: 'scalar' };
 }
 
 /**
@@ -284,7 +298,7 @@ function tokenize(input: string, mode: ExprMode): Token[] {
           throw new Error('Invalid length: multiple feet markers');
         }
 
-        tokens.push({ kind: 'number', value, raw: src.slice(start, cursor) });
+        tokens.push({ kind: 'number', value, unit: 'length', raw: src.slice(start, cursor) });
         pos = cursor;
         continue;
       }
@@ -296,8 +310,9 @@ function tokenize(input: string, mode: ExprMode): Token[] {
           const value =
             Number(numStr) + parseFractionValues(hyphenMixed[1], hyphenMixed[2]);
           cursor += hyphenMixed[0].length;
-          cursor = scanOptionalUnitSuffix(src, cursor, allowLengthUnits, false);
-          tokens.push({ kind: 'number', value, raw: src.slice(start, cursor) });
+          const suffix = scanOptionalUnitSuffix(src, cursor, allowLengthUnits, false);
+          cursor = suffix.nextPos;
+          tokens.push({ kind: 'number', value, unit: suffix.unit, raw: src.slice(start, cursor) });
           pos = cursor;
           continue;
         }
@@ -310,8 +325,9 @@ function tokenize(input: string, mode: ExprMode): Token[] {
           const value =
             Number(numStr) + parseFractionValues(spaceMixed[1], spaceMixed[2]);
           cursor += spaceMixed[0].length;
-          cursor = scanOptionalUnitSuffix(src, cursor, allowLengthUnits, false);
-          tokens.push({ kind: 'number', value, raw: src.slice(start, cursor) });
+          const suffix = scanOptionalUnitSuffix(src, cursor, allowLengthUnits, false);
+          cursor = suffix.nextPos;
+          tokens.push({ kind: 'number', value, unit: suffix.unit, raw: src.slice(start, cursor) });
           pos = cursor;
           continue;
         }
@@ -323,13 +339,14 @@ function tokenize(input: string, mode: ExprMode): Token[] {
         if (fracMatch) {
           const value = parseFractionValues(numStr, fracMatch[1]);
           cursor += fracMatch[0].length;
-          cursor = scanOptionalUnitSuffix(
+          const suffix = scanOptionalUnitSuffix(
             src,
             cursor,
             allowLengthUnits,
             allowAngleUnits,
           );
-          tokens.push({ kind: 'number', value, raw: src.slice(start, cursor) });
+          cursor = suffix.nextPos;
+          tokens.push({ kind: 'number', value, unit: suffix.unit, raw: src.slice(start, cursor) });
           pos = cursor;
           continue;
         }
@@ -337,13 +354,14 @@ function tokenize(input: string, mode: ExprMode): Token[] {
 
       // Case 5: Plain integer or decimal with optional unit suffix (`32"`, `12in`, `15°`, `15 deg`, `2`)
       const value = Number(numStr);
-      cursor = scanOptionalUnitSuffix(
+      const suffix = scanOptionalUnitSuffix(
         src,
         cursor,
         allowLengthUnits,
         allowAngleUnits,
       );
-      tokens.push({ kind: 'number', value, raw: src.slice(start, cursor) });
+      cursor = suffix.nextPos;
+      tokens.push({ kind: 'number', value, unit: suffix.unit, raw: src.slice(start, cursor) });
       pos = cursor;
       continue;
     }
@@ -355,17 +373,40 @@ function tokenize(input: string, mode: ExprMode): Token[] {
   return tokens;
 }
 
+function assertNotMixedUnits(a: ExprUnit, b: ExprUnit): void {
+  if ((a === 'length' && b === 'angle') || (a === 'angle' && b === 'length')) {
+    throw new Error('Cannot mix length and angle values');
+  }
+}
+
+function combineAddSubUnits(a: ExprUnit, b: ExprUnit): ExprUnit {
+  assertNotMixedUnits(a, b);
+  return a !== 'scalar' ? a : b;
+}
+
+function combineMulUnits(a: ExprUnit, b: ExprUnit): ExprUnit {
+  assertNotMixedUnits(a, b);
+  return a !== 'scalar' ? a : b;
+}
+
+function combineDivUnits(a: ExprUnit, b: ExprUnit): ExprUnit {
+  assertNotMixedUnits(a, b);
+  if (a === b) return 'scalar';
+  return b === 'scalar' ? a : b;
+}
+
 /**
- * Evaluate a Cut DSL numeric expression (length in inches, angle in degrees, or general variable value).
+ * Evaluate a Cut DSL numeric expression and return both its value and inferred unit tag
+ * (`'length' | 'angle' | 'scalar'`).
  *
  * Throws a clear Error on syntax error, undefined variable, division by zero,
- * disallowed unit suffix for `mode`, or non-finite result.
+ * mixed length/angle arithmetic, disallowed unit for `mode`, or non-finite result.
  */
-export function evaluateNumericExpression(
+export function evaluateNumericExpressionWithUnit(
   raw: string,
-  vars: ReadonlyMap<string, number>,
+  vars: ReadonlyMap<string, ExprVarValue>,
   mode: ExprMode = 'any',
-): number {
+): EvaluatedExpr {
   const trimmed = raw.trim();
   if (!trimmed) {
     throw new Error(
@@ -383,14 +424,16 @@ export function evaluateNumericExpression(
   const peek = (): Token => tokens[idx];
   const consume = (): Token => tokens[idx++];
 
-  const parseExpr = (): number => {
+  const parseExpr = (): EvaluatedExpr => {
     let left = parseTerm();
     while (true) {
       const tok = peek();
       if (tok.kind === 'op' && (tok.op === '+' || tok.op === '-')) {
         consume();
         const right = parseTerm();
-        left = tok.op === '+' ? left + right : left - right;
+        const unit = combineAddSubUnits(left.unit, right.unit);
+        const value = tok.op === '+' ? left.value + right.value : left.value - right.value;
+        left = { value, unit };
       } else {
         break;
       }
@@ -398,7 +441,7 @@ export function evaluateNumericExpression(
     return left;
   };
 
-  const parseTerm = (): number => {
+  const parseTerm = (): EvaluatedExpr => {
     let left = parseUnary();
     while (true) {
       const tok = peek();
@@ -406,12 +449,14 @@ export function evaluateNumericExpression(
         consume();
         const right = parseUnary();
         if (tok.op === '/') {
-          if (right === 0) {
+          if (right.value === 0) {
             throw new Error('Division by zero');
           }
-          left = left / right;
+          const unit = combineDivUnits(left.unit, right.unit);
+          left = { value: left.value / right.value, unit };
         } else {
-          left = left * right;
+          const unit = combineMulUnits(left.unit, right.unit);
+          left = { value: left.value * right.value, unit };
         }
       } else {
         break;
@@ -420,28 +465,35 @@ export function evaluateNumericExpression(
     return left;
   };
 
-  const parseUnary = (): number => {
+  const parseUnary = (): EvaluatedExpr => {
     const tok = peek();
     if (tok.kind === 'op' && (tok.op === '+' || tok.op === '-')) {
       consume();
       const val = parseUnary();
-      return tok.op === '-' ? -val : val;
+      return {
+        value: tok.op === '-' ? -val.value : val.value,
+        unit: val.unit,
+      };
     }
     return parsePrimary();
   };
 
-  const parsePrimary = (): number => {
+  const parsePrimary = (): EvaluatedExpr => {
     const tok = peek();
     if (tok.kind === 'number') {
       consume();
-      return tok.value;
+      return { value: tok.value, unit: tok.unit };
     }
     if (tok.kind === 'ident') {
       consume();
       if (!vars.has(tok.name)) {
         throw new Error(`Undefined variable "${tok.name}"`);
       }
-      return vars.get(tok.name)!;
+      const entry = vars.get(tok.name)!;
+      if (typeof entry === 'number') {
+        return { value: entry, unit: 'scalar' };
+      }
+      return { value: entry.value, unit: entry.unit };
     }
     if (tok.kind === 'lparen') {
       consume();
@@ -468,9 +520,33 @@ export function evaluateNumericExpression(
     throw new Error(`Unexpected token "${trailing.raw}"`);
   }
 
-  if (!Number.isFinite(result)) {
+  if (!Number.isFinite(result.value)) {
     throw new Error('Expression evaluates to a non-finite number');
   }
 
-  return normalizeZero(result);
+  if (mode === 'length' && result.unit === 'angle') {
+    throw new Error('Cannot use angle expression as a length');
+  }
+  if (mode === 'angle' && result.unit === 'length') {
+    throw new Error('Cannot use length expression as an angle');
+  }
+
+  return {
+    value: normalizeZero(result.value),
+    unit: result.unit,
+  };
+}
+
+/**
+ * Evaluate a Cut DSL numeric expression (length in inches, angle in degrees, or general variable value).
+ *
+ * Throws a clear Error on syntax error, undefined variable, division by zero,
+ * disallowed unit suffix for `mode`, or non-finite result.
+ */
+export function evaluateNumericExpression(
+  raw: string,
+  vars: ReadonlyMap<string, ExprVarValue>,
+  mode: ExprMode = 'any',
+): number {
+  return evaluateNumericExpressionWithUnit(raw, vars, mode).value;
 }

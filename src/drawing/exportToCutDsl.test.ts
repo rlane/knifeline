@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { ConvexPart, DrawingDocument } from '../types.ts';
-import { evaluateCutScript } from '../dsl/evaluator.ts';
-import { createEmptyDrawing, createParametricRectangle } from './geometry.ts';
+import { DEFAULT_KERF, evaluateCutScript } from '../dsl/evaluator.ts';
+import type { ExternalVariable } from '../dsl/expr.ts';
+import {
+  cloneDrawingConstraint,
+  createEmptyDrawing,
+  createParametricRectangle,
+  extractDrawingVariables,
+  validateDrawingVariableName,
+} from './geometry.ts';
 import { solveDrawing } from './solver.ts';
 import {
   analyzeExportTarget,
@@ -725,5 +732,274 @@ rip 2 1/2" from back as rail
         expect(cornerAtZ0!.x).toBeCloseTo(10, 2);
       }
     }
+  });
+
+  it('extractDrawingVariables and validateDrawingVariableName handle naming rules and cloning', () => {
+    const rect = createParametricRectangle(createEmptyDrawing(), 0, 0, 24, 3.5);
+    const [bottomLine, rightLine] = rect.lineIds;
+    rect.doc.constraints.push(
+      { id: 'c_len', kind: 'length', entityIds: [bottomLine], value: 24, name: 'L1' },
+      { id: 'c_ang', kind: 'angle', entityIds: [bottomLine, rightLine], value: 90, name: 'A1', driven: true },
+    );
+
+    const cloned = cloneDrawingConstraint(rect.doc.constraints[rect.doc.constraints.length - 2]);
+    expect(cloned.name).toBe('L1');
+
+    const vars = extractDrawingVariables(rect.doc);
+    expect(vars).toHaveLength(2);
+    expect(vars[0]).toMatchObject({ name: 'L1', unit: 'length', constraintId: 'c_len', driven: false });
+    expect(vars[0].value).toBeCloseTo(24, 5);
+    expect(vars[1]).toMatchObject({ name: 'A1', unit: 'angle', constraintId: 'c_ang', driven: true });
+    expect(vars[1].value).toBeCloseTo(90, 5);
+
+    // Empty name clears cleanly
+    expect(validateDrawingVariableName('', rect.doc, 'c_len')).toEqual({
+      valid: true,
+      normalized: '',
+    });
+    expect(validateDrawingVariableName('  brace_len  ', rect.doc, 'c_len')).toEqual({
+      valid: true,
+      normalized: 'brace_len',
+    });
+    // Self-name is allowed when excluding own constraintId, rejected otherwise
+    expect(validateDrawingVariableName('L1', rect.doc, 'c_len').valid).toBe(true);
+    expect(validateDrawingVariableName('L1', rect.doc, 'c_ang').valid).toBe(false);
+    // Invalid syntax and reserved keywords rejected
+    expect(validateDrawingVariableName('1bad', rect.doc).valid).toBe(false);
+    expect(validateDrawingVariableName('bad-name', rect.doc).valid).toBe(false);
+    for (const kw of ['stock', 'crosscut', 'miter', 'left', 'right', 'front', 'back']) {
+      expect(validateDrawingVariableName(kw, rect.doc).valid).toBe(false);
+    }
+  });
+
+  it('parametric Diagonal 2x4 Brace export creates L1/A1, stays acute, and live-updates when opening changes 32" -> 40"', () => {
+    const buildBraceDrawing = (withPreExistingSqCut: boolean) => {
+      const L = 32;
+      const H = 20;
+      const W = 3.5;
+
+      const rect = createParametricRectangle(createEmptyDrawing(), 0, 0, L, H);
+      const doc = rect.doc;
+      const [pBL, , pTR] = rect.pointIds;
+      const [bottomLine, , topLine, leftLine] = rect.lineIds;
+
+      doc.points.push({ id: 'pB1', x: 6, y: 0 }, { id: 'pT1', x: 26, y: H });
+      doc.lines.push(
+        { id: 'brace-bot', p1Id: pBL, p2Id: 'pB1' },
+        { id: 'brace-right', p1Id: 'pB1', p2Id: pTR },
+        { id: 'brace-top', p1Id: pTR, p2Id: 'pT1' },
+        { id: 'brace-left', p1Id: 'pT1', p2Id: pBL },
+      );
+      doc.constraints.push(
+        { id: 'fix-bl', kind: 'fix', entityIds: [pBL], x: 0, y: 0 },
+        { id: 'open-w', kind: 'length', entityIds: [bottomLine], value: L },
+        { id: 'open-h', kind: 'length', entityIds: [leftLine], value: H },
+        { id: 'pol-b1', kind: 'point-on-line', entityIds: ['pB1', bottomLine] },
+        { id: 'pol-t1', kind: 'point-on-line', entityIds: ['pT1', topLine] },
+        { id: 'brace-width', kind: 'distance', entityIds: ['brace-left', 'brace-right'], value: W },
+      );
+
+      if (withPreExistingSqCut) {
+        doc.points.push({ id: 'pProj', x: 29.5, y: H + 2.5 });
+        doc.lines.push({ id: 'sq-cut', p1Id: 'pProj', p2Id: pTR, construction: true });
+        doc.constraints.push(
+          { id: 'sq-perp', kind: 'perpendicular', entityIds: ['sq-cut', 'brace-left'] },
+          { id: 'sq-pol', kind: 'point-on-line', entityIds: ['pProj', 'brace-left'] },
+        );
+      }
+
+      const solved = solveDrawing(doc);
+      expect(solved.status).toBe('solved');
+      return solved.doc;
+    };
+
+    for (const withSqCut of [false, true]) {
+      const doc = buildBraceDrawing(withSqCut);
+      const hit = hitTestDrawingExportTarget(doc, 16, 10);
+      expect(hit?.kind).toBe('polygon');
+      if (!hit || hit.kind !== 'polygon') return;
+
+      const analysis = analyzeExportTarget(hit, doc, '');
+      expect(analysis.ok).toBe(true);
+      if (!analysis.ok) return;
+
+      const expectedL32 = Math.sqrt(32 * 32 + 20 * 20 - 3.5 * 3.5);
+      const expectedA32 =
+        90 - ((Math.atan2(20, 32) + Math.asin(3.5 / Math.hypot(32, 20))) * 180) / Math.PI;
+
+      expect(analysis.createdVariables).toHaveLength(2);
+      const vL1 = analysis.createdVariables.find((v) => v.name === 'L1')!;
+      const vA1 = analysis.createdVariables.find((v) => v.name === 'A1')!;
+      expect(vL1).toBeDefined();
+      expect(vA1).toBeDefined();
+      expect(vL1.unit).toBe('length');
+      expect(vL1.value).toBeCloseTo(expectedL32, 3);
+      expect(vA1.unit).toBe('angle');
+      expect(vA1.value).toBeLessThan(90);
+      expect(vA1.value).toBeCloseTo(expectedA32, 2);
+
+      const dsl = analysis.buildDsl('diag_brace');
+      expect(dsl).toContain('stock 2x4');
+      expect(dsl).toContain('trim left 0" miter A1');
+      expect(dsl).toContain('crosscut L1 miter A1 as diag_brace');
+
+      expect(analysis.updatedDrawing).toBeDefined();
+      const updatedDoc = analysis.updatedDrawing!;
+      const solvedInitial = solveDrawing(updatedDoc);
+      expect(solvedInitial.status).toBe('solved');
+      expect(solvedInitial.conflictedIds).toEqual([]);
+
+      const extVars1 = new Map<string, ExternalVariable>(
+        extractDrawingVariables(solvedInitial.doc).map((v) => [
+          v.name,
+          { value: v.value, unit: v.unit },
+        ]),
+      );
+      const eval1 = evaluateCutScript(dsl, DEFAULT_KERF, { externalVars: extVars1 });
+      expect(eval1.diagnostics).toEqual([]);
+      const brace1 = eval1.parts.get('diag_brace')!;
+      expect(brace1.dimensions.length).toBeCloseTo(expectedL32, 2);
+      expect(brace1.dimensions.width).toBeCloseTo(3.5, 2);
+
+      // Now edit the opening width constraint from 32" -> 40" and re-solve!
+      const modifiedDoc: DrawingDocument = {
+        ...solvedInitial.doc,
+        constraints: solvedInitial.doc.constraints.map((c) =>
+          c.id === 'open-w' ? { ...c, value: 40 } : c,
+        ),
+      };
+      const solved40 = solveDrawing(modifiedDoc);
+      expect(solved40.status).toBe('solved');
+      expect(solved40.conflictedIds).toEqual([]);
+
+      const expectedL40 = Math.sqrt(40 * 40 + 20 * 20 - 3.5 * 3.5);
+      const expectedA40 =
+        90 - ((Math.atan2(20, 40) + Math.asin(3.5 / Math.hypot(40, 20))) * 180) / Math.PI;
+
+      const vars40 = extractDrawingVariables(solved40.doc);
+      const extVars40 = new Map<string, ExternalVariable>(
+        vars40.map((v) => [v.name, { value: v.value, unit: v.unit }]),
+      );
+      expect(extVars40.get('L1')!.value).toBeCloseTo(expectedL40, 2);
+      expect(extVars40.get('A1')!.value).toBeLessThan(90);
+      expect(extVars40.get('A1')!.value).toBeCloseTo(expectedA40, 2);
+
+      // Re-evaluating the exact same Cut DSL yields the new 44.584" x 3.5" brace!
+      const eval40 = evaluateCutScript(dsl, DEFAULT_KERF, { externalVars: extVars40 });
+      expect(eval40.diagnostics).toEqual([]);
+      const brace40 = eval40.parts.get('diag_brace')!;
+      expect(brace40.dimensions.length).toBeCloseTo(expectedL40, 2);
+      expect(brace40.dimensions.width).toBeCloseTo(3.5, 2);
+    }
+  });
+
+  it('allocates L2/A2 without colliding with prior exports or Cut Script variables, and live-links ripped widths & symmetric miters', () => {
+    // 1. Ripped board 30" x 4.25" -> creates L1 (30") and L2 (4.25")
+    const rect = createParametricRectangle(createEmptyDrawing(), 0, 0, 30, 4.25);
+    const [pBL] = rect.pointIds;
+    const [bottomLine, , , leftLine] = rect.lineIds;
+    rect.doc.constraints.push(
+      { id: 'fix_0', kind: 'fix', entityIds: [pBL], x: 0, y: 0 },
+      { id: 'len_c', kind: 'length', entityIds: [bottomLine], value: 30 },
+      { id: 'wid_c', kind: 'length', entityIds: [leftLine], value: 4.25 },
+    );
+    const hit1 = hitTestDrawingExportTarget(rect.doc, 15, 2);
+    expect(hit1?.kind).toBe('polygon');
+    const a1 = analyzeExportTarget(hit1!, rect.doc, '');
+    expect(a1.ok).toBe(true);
+    if (!a1.ok) return;
+
+    expect(a1.createdVariables.map((v) => v.name)).toEqual(['L1', 'L2']);
+    const dsl1 = a1.buildDsl('apron');
+    expect(dsl1).toContain('rip L2 from back as _strip');
+    expect(dsl1).toContain('crosscut L1 as apron');
+
+    // Change width constraint 4.25" -> 3.75" and verify live rip width update
+    const modWidthDoc: DrawingDocument = {
+      ...a1.updatedDrawing!,
+      constraints: a1.updatedDrawing!.constraints.map((c) =>
+        c.id === 'wid_c' ? { ...c, value: 3.75 } : c,
+      ),
+    };
+    const solvedMod = solveDrawing(modWidthDoc);
+    expect(solvedMod.status).toBe('solved');
+    const extMod = new Map<string, ExternalVariable>(
+      extractDrawingVariables(solvedMod.doc).map((v) => [
+        v.name,
+        { value: v.value, unit: v.unit },
+      ]),
+    );
+    expect(extMod.get('L2')!.value).toBeCloseTo(3.75, 3);
+    const evalMod = evaluateCutScript(dsl1, DEFAULT_KERF, { externalVars: extMod });
+    expect(evalMod.diagnostics).toEqual([]);
+    expect(evalMod.parts.get('apron')!.dimensions.width).toBeCloseTo(3.75, 2);
+
+    // 2. Symmetric trapezoid (-15° and +15°) with existing L1 & A1 in Cut Script -> allocates L2 & A2, sharing A2/-A2
+    const w = 3.5;
+    const inset = w * Math.tan((15 * Math.PI) / 180);
+    const trapDoc = docFromPolygon([
+      { x: 0, y: 0 },
+      { x: 24, y: 0 },
+      { x: 24 - inset, y: w },
+      { x: inset, y: w },
+    ]);
+    const trapHit = hitTestDrawingExportTarget(trapDoc, 12, 1.75);
+    expect(trapHit?.kind).toBe('polygon');
+    const existingScript = 'L1 = 20"\nA1 = 45\nstock 2x4\ncrosscut L1 miter A1 as old_part\n';
+    const trapAnalysis = analyzeExportTarget(trapHit!, trapDoc, existingScript);
+    expect(trapAnalysis.ok).toBe(true);
+    if (!trapAnalysis.ok) return;
+
+    expect(trapAnalysis.createdVariables.map((v) => v.name)).toEqual(['L2', 'A2']);
+    const vA2 = trapAnalysis.createdVariables.find((v) => v.name === 'A2')!;
+    expect(vA2.value).toBeCloseTo(15, 2);
+    expect(vA2.value).toBeLessThan(90);
+
+    const trapDsl = trapAnalysis.buildDsl('trap_rail');
+    expect(trapDsl).toContain('crosscut L2');
+    expect(trapDsl).toMatch(/miter -?A2/);
+    expect(trapDsl).toContain('A2');
+    expect(trapDsl).not.toContain('L1');
+    expect(trapDsl).not.toContain('A1');
+
+    // Second export on the same updatedDrawing allocates L3 & A3 cleanly
+    const plan3 = trapAnalysis.buildExportPlan('trap_rail_2', existingScript, trapAnalysis.updatedDrawing!);
+    expect(plan3.createdVariables.map((v) => v.name)).toEqual(['L3', 'A3']);
+    expect(plan3.dsl).toContain('crosscut L3');
+  });
+
+  it('anchors pure X-crossing polygons with live point-on-line intersection points', () => {
+    // 4 crossing lines forming a 20" x 3.5" rectangle with NO explicit corner points
+    const doc = createEmptyDrawing();
+    doc.points.push(
+      { id: 'b1', x: -5, y: 0 },
+      { id: 'b2', x: 25, y: 0 },
+      { id: 't1', x: -5, y: 3.5 },
+      { id: 't2', x: 25, y: 3.5 },
+      { id: 'l1', x: 0, y: -2 },
+      { id: 'l2', x: 0, y: 6 },
+      { id: 'r1', x: 20, y: -2 },
+      { id: 'r2', x: 20, y: 6 },
+    );
+    doc.lines.push(
+      { id: 'bot', p1Id: 'b1', p2Id: 'b2' },
+      { id: 'top', p1Id: 't1', p2Id: 't2' },
+      { id: 'left', p1Id: 'l1', p2Id: 'l2' },
+      { id: 'right', p1Id: 'r1', p2Id: 'r2' },
+    );
+
+    const hit = hitTestDrawingExportTarget(doc, 10, 1.75);
+    expect(hit?.kind).toBe('polygon');
+    const analysis = analyzeExportTarget(hit!, doc, '');
+    expect(analysis.ok).toBe(true);
+    if (!analysis.ok) return;
+
+    expect(analysis.createdVariables.map((v) => v.name)).toEqual(['L1']);
+    expect(analysis.createdVariables[0].value).toBeCloseTo(20, 3);
+    // Point-on-line constraints created for the X-crossing corners
+    const polCount = analysis.updatedDrawing!.constraints.filter(
+      (c) => c.kind === 'point-on-line',
+    ).length;
+    expect(polCount).toBeGreaterThanOrEqual(8);
   });
 });

@@ -1296,4 +1296,63 @@ describe('Variables & Basic Arithmetic in Cut DSL', () => {
     expect(parsed.diagnostics[5].message).toMatch(/must be positive/i);
     expect(parsed.diagnostics[6].message).toMatch(/non-zero miter or bevel/i);
   });
+
+  it('supports external Drawing variables, preserves derived local variable units, and errors on collisions', () => {
+    const externalVars = new Map<string, { value: number; unit: 'length' | 'angle' }>([
+      ['L1', { value: 36, unit: 'length' }],
+      ['A1', { value: 30, unit: 'angle' }],
+    ]);
+
+    // 1. Valid usage including derived local variables preserving unit tags
+    const validScript = `
+      half_a = A1 / 2
+      short_l = L1 - 4"
+      stock 2x4 8'
+      trim left 0" miter half_a
+      crosscut short_l miter A1 as brace
+    `;
+    const evalOk = evaluateCutScript(validScript, 0.125, { externalVars });
+    expect(evalOk.diagnostics).toEqual([]);
+    const brace = evalOk.parts.get('brace')!;
+    expect(brace).toBeDefined();
+    expect(brace.dimensions.length).toBeCloseTo(32, 4);
+
+    // 2. Unit mismatch via derived local variables (half_a is angle, short_l is length)
+    const mismatchScript = `
+      half_a = A1 / 2
+      short_l = L1 - 4"
+      stock 2x4 8'
+      crosscut half_a as bad_len
+      crosscut 24" miter short_l as bad_ang
+    `;
+    const parsedMismatch = parseCutScript(mismatchScript, { externalVars });
+    expect(parsedMismatch.diagnostics).toHaveLength(2);
+    expect(parsedMismatch.diagnostics[0]).toMatchObject({
+      lineNumber: 5,
+      severity: 'error',
+      message: 'Cannot use angle expression as a length',
+    });
+    expect(parsedMismatch.diagnostics[1]).toMatchObject({
+      lineNumber: 6,
+      severity: 'error',
+      message: 'Cannot use length expression as an angle',
+    });
+
+    // 3. Collision with external Drawing variable emits error AND does NOT overwrite external value
+    const collisionScript = `
+      L1 = 12"
+      stock 2x4 8'
+      crosscut L1 as still_36
+    `;
+    const evalCol = evaluateCutScript(collisionScript, 0.125, { externalVars });
+    expect(evalCol.diagnostics).toHaveLength(1);
+    expect(evalCol.diagnostics[0]).toMatchObject({
+      lineNumber: 2,
+      severity: 'error',
+      message:
+        'Variable "L1" collides with a Drawing variable; rename either the Drawing variable or the script variable',
+    });
+    // Subsequent line still evaluates using the Drawing's L1 = 36", not 12"
+    expect(evalCol.parts.get('still_36')!.dimensions.length).toBeCloseTo(36, 4);
+  });
 });

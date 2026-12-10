@@ -8,6 +8,14 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import {
+  analyzeExportTarget,
+  hitTestDrawingExportTarget,
+  type DrawingExportAnalysis,
+  type DrawingExportError,
+  type DrawingExportSuccess,
+  type ExportHitTarget,
+} from '../drawing/exportToCutDsl';
+import {
   buildEntityMaps,
   computeDrawingBounds,
   evaluateConstraintValue,
@@ -34,6 +42,10 @@ import type {
   DrawingPoint,
   DrawingTool,
 } from '../types';
+import {
+  DrawingExportErrorDialog,
+  DrawingExportModal,
+} from './DrawingExportModal';
 import { DrawingHelpModal } from './DrawingHelpModal';
 
 export interface DrawingTestHelper {
@@ -339,7 +351,19 @@ function isEditableTarget(target: EventTarget | null): boolean {
 
 function hasOpenModal(): boolean {
   if (typeof document === 'undefined') return false;
-  return Boolean(document.querySelector('[aria-modal="true"]'));
+  return Boolean(
+    document.querySelector(
+      '[aria-modal="true"], [role="dialog"], [role="alertdialog"]',
+    ),
+  );
+}
+
+function getExportTargetKey(target: ExportHitTarget): string {
+  if (target.kind === 'circle') {
+    return `circle:${target.circleId}:${target.radius.toFixed(4)}`;
+  }
+  const r = target.region;
+  return `poly:${r.polygon.length}:${r.area.toFixed(4)}:${r.centroid.x.toFixed(4)}:${r.centroid.y.toFixed(4)}:${r.hasHole ? 1 : 0}`;
 }
 
 function parseDrawingAngle(raw: string): number | null {
@@ -749,6 +773,7 @@ interface RectDraft {
 
 export function DrawingView() {
   const drawing = useProjectStore((s) => s.drawing);
+  const cutScript = useProjectStore((s) => s.cutScript);
   const drawingSolve = useProjectStore((s) => s.drawingSolve);
   const drawingTool = useProjectStore((s) => s.drawingTool);
   const drawingMeasureMode = useProjectStore((s) => s.drawingMeasureMode);
@@ -792,6 +817,7 @@ export function DrawingView() {
   const pushDrawingSnapshot = useProjectStore((s) => s.pushDrawingSnapshot);
   const undoDrawing = useProjectStore((s) => s.undoDrawing);
   const redoDrawing = useProjectStore((s) => s.redoDrawing);
+  const appendCutScriptBlock = useProjectStore((s) => s.appendCutScriptBlock);
 
   const canvasContainerRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -801,6 +827,26 @@ export function DrawingView() {
   const [constructionDrawMode, setConstructionDrawMode] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const closeHelp = useCallback(() => setHelpOpen(false), []);
+
+  // Export-to-Cut-Editor hover & modal states
+  const [hoveredExport, setHoveredExport] = useState<{
+    target: ExportHitTarget;
+    analysis: DrawingExportAnalysis;
+  } | null>(null);
+  const [exportModalAnalysis, setExportModalAnalysis] =
+    useState<DrawingExportSuccess | null>(null);
+  const [exportErrorDialog, setExportErrorDialog] =
+    useState<DrawingExportError | null>(null);
+  const closeExportModal = useCallback(() => setExportModalAnalysis(null), []);
+  const closeExportError = useCallback(() => setExportErrorDialog(null), []);
+  const handleConfirmExport = useCallback(
+    (dslBlock: string) => {
+      setExportModalAnalysis(null);
+      setHoveredExport(null);
+      appendCutScriptBlock(dslBlock);
+    },
+    [appendCutScriptBlock],
+  );
 
   const [cursorWorld, setCursorWorld] = useState<{ x: number; y: number } | null>(
     null,
@@ -849,6 +895,28 @@ export function DrawingView() {
   viewportSizeRef.current = viewportSize;
 
   const maps = useMemo(() => buildEntityMaps(drawing), [drawing]);
+  const exportAnalysisCache = useMemo(
+    () => new Map<string, DrawingExportAnalysis>(),
+    [drawing],
+  );
+
+  const analyzeExportTargetCached = useCallback(
+    (target: ExportHitTarget): DrawingExportAnalysis => {
+      const key = getExportTargetKey(target);
+      const cached = exportAnalysisCache.get(key);
+      if (cached) return cached;
+      const computed = analyzeExportTarget(target);
+      exportAnalysisCache.set(key, computed);
+      return computed;
+    },
+    [exportAnalysisCache],
+  );
+
+  useEffect(() => {
+    if (drawingTool !== 'export') {
+      setHoveredExport(null);
+    }
+  }, [drawingTool, drawing]);
 
   const entityTagMap = useMemo(() => {
     const tags = new Map<string, string>();
@@ -1220,6 +1288,10 @@ export function DrawingView() {
           event.preventDefault();
           handleSelectConstraintOrMeasureTool('measure');
           break;
+        case 'x':
+          event.preventDefault();
+          activateDrawTool('export');
+          break;
         case 'k':
           event.preventDefault();
           handleToggleConstruction();
@@ -1579,6 +1651,25 @@ export function DrawingView() {
         setCanvasBadgeEdit(null);
       }
 
+      // Export shape to Cut Editor tool (`X`)
+      if (drawingTool === 'export') {
+        const raw = screenToWorld(sx, sy);
+        const target = hitTestDrawingExportTarget(drawing, raw.x, raw.y);
+        if (!target) {
+          setHoveredExport(null);
+          flashStatus('Click inside a closed shape to export');
+          return;
+        }
+        const analysis = analyzeExportTargetCached(target);
+        setHoveredExport({ target, analysis });
+        if (analysis.ok) {
+          setExportModalAnalysis(analysis);
+        } else {
+          setExportErrorDialog(analysis);
+        }
+        return;
+      }
+
       const allowLineSnap =
         drawingTool === 'point' ||
         drawingTool === 'line' ||
@@ -1862,12 +1953,15 @@ export function DrawingView() {
       addDrawingLine,
       addDrawingPoint,
       addDrawingRectangle,
+      analyzeExportTargetCached,
       applyConstraintSpec,
       canvasBadgeEdit,
       circleDraft,
       constructionDrawMode,
+      drawing,
       drawingSelectedIds,
       drawingTool,
+      flashStatus,
       hitTestEntity,
       lineChain,
       maps,
@@ -1960,6 +2054,22 @@ export function DrawingView() {
       }
 
       // Passive hover / snap feedback
+      if (drawingTool === 'export') {
+        const raw = screenToWorld(sx, sy);
+        setCursorWorld(raw);
+        setSnappedPointId(null);
+        setSnappedLine(null);
+        setHoveredEntityId(null);
+        const target = hitTestDrawingExportTarget(drawing, raw.x, raw.y);
+        if (!target) {
+          setHoveredExport(null);
+        } else {
+          const analysis = analyzeExportTargetCached(target);
+          setHoveredExport({ target, analysis });
+        }
+        return;
+      }
+
       const isDrawingCreation =
         drawingTool === 'point' ||
         drawingTool === 'line' ||
@@ -1992,7 +2102,9 @@ export function DrawingView() {
       }
     },
     [
+      analyzeExportTargetCached,
       dragDrawingPoints,
+      drawing,
       drawing.gridSnap.enabled,
       drawing.gridSnap.step,
       drawingTool,
@@ -2645,6 +2757,9 @@ export function DrawingView() {
         ? 'Rectangle (R): Click opposite corner (adds auto H/V constraints)'
         : 'Rectangle (R): Click first corner';
     }
+    if (drawingTool === 'export') {
+      return 'Click inside a closed shape to export to Cut Editor · Esc to cancel';
+    }
     if (drawingTool === 'text') {
       return 'Text (T): Click canvas to place an annotation · Esc to cancel';
     }
@@ -3138,6 +3253,9 @@ export function DrawingView() {
           onPointerLeave={() => {
             setCursorWorld(null);
             setHoveredEntityId(null);
+            if (!exportModalAnalysis && !exportErrorDialog) {
+              setHoveredExport(null);
+            }
             setSnappedPointId(null);
             setSnappedLine(null);
           }}
@@ -3748,8 +3866,121 @@ export function DrawingView() {
             );
           })()}
 
+          {/* Export Mode Hovered Closed Region Overlay */}
+          {drawingTool === 'export' && hoveredExport && (() => {
+            const { target, analysis } = hoveredExport;
+            const isValid = analysis.ok;
+            const label = isValid
+              ? `${analysis.stockLabel} · ${formatInches(analysis.partLength, 16)} × ${formatInches(analysis.partWidth, 16)}`
+              : 'Unsupported · click for details';
+            const pillW = Math.max(120, label.length * 6.9 + 18);
+            const pillH = 22;
+
+            if (target.kind === 'circle') {
+              const cs = worldToScreen(target.center.x, target.center.y);
+              const rPx = target.radius * view.pxPerInch;
+              return (
+                <g
+                  data-testid="drawing-export-hover-overlay"
+                  data-export-valid="false"
+                  pointerEvents="none"
+                >
+                  <circle
+                    cx={cs.x}
+                    cy={cs.y}
+                    r={rPx}
+                    fill="rgba(239,68,68,0.20)"
+                    stroke="#EF4444"
+                    strokeWidth={2.5}
+                    strokeDasharray="6 4"
+                  />
+                  <g transform={`translate(${cs.x}, ${cs.y})`}>
+                    <rect
+                      x={-pillW / 2}
+                      y={-pillH / 2}
+                      width={pillW}
+                      height={pillH}
+                      rx={6}
+                      fill="#2F1518"
+                      fillOpacity={0.96}
+                      stroke="#EF4444"
+                      strokeWidth={1.3}
+                    />
+                    <text
+                      x={0}
+                      y={4}
+                      textAnchor="middle"
+                      fill="#FECACA"
+                      fontSize="11"
+                      fontWeight="600"
+                      fontFamily="ui-sans-serif, system-ui, sans-serif"
+                    >
+                      {label}
+                    </text>
+                  </g>
+                </g>
+              );
+            }
+
+            const screenPts = target.region.polygon.map((p) =>
+              worldToScreen(p.x, p.y),
+            );
+            const pointsAttr = screenPts
+              .map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`)
+              .join(' ');
+            const centroidScreen = worldToScreen(
+              target.region.centroid.x,
+              target.region.centroid.y,
+            );
+
+            return (
+              <g
+                data-testid="drawing-export-hover-overlay"
+                data-export-valid={isValid ? 'true' : 'false'}
+                pointerEvents="none"
+              >
+                <polygon
+                  points={pointsAttr}
+                  fill={isValid ? 'rgba(224,142,69,0.22)' : 'rgba(239,68,68,0.20)'}
+                  stroke={isValid ? '#E08E45' : '#EF4444'}
+                  strokeWidth={2.5}
+                  strokeDasharray={isValid ? undefined : '6 4'}
+                  strokeLinejoin="round"
+                />
+                <g transform={`translate(${centroidScreen.x}, ${centroidScreen.y})`}>
+                  <rect
+                    x={-pillW / 2}
+                    y={-pillH / 2}
+                    width={pillW}
+                    height={pillH}
+                    rx={6}
+                    fill={isValid ? '#2B2014' : '#2F1518'}
+                    fillOpacity={0.96}
+                    stroke={isValid ? '#E08E45' : '#EF4444'}
+                    strokeWidth={1.3}
+                  />
+                  <text
+                    x={0}
+                    y={4}
+                    textAnchor="middle"
+                    fill={isValid ? '#FDE6C4' : '#FECACA'}
+                    fontSize="11"
+                    fontWeight="600"
+                    fontFamily={
+                      isValid
+                        ? 'ui-monospace, monospace'
+                        : 'ui-sans-serif, system-ui, sans-serif'
+                    }
+                  >
+                    {label}
+                  </text>
+                </g>
+              </g>
+            );
+          })()}
+
           {/* Canvas Constraint & Measurement Dimension Lines + Badges */}
-          <g>
+          <g pointerEvents={drawingTool === 'export' ? 'none' : undefined}>
             {constraintVisuals.map((vis) => {
               const {
                 c,
@@ -4322,6 +4553,32 @@ export function DrawingView() {
                   M
                 </kbd>
               </button>
+
+              <button
+                type="button"
+                data-testid="drawing-tool-export"
+                aria-pressed={drawingTool === 'export'}
+                title="Export closed shape to Cut Editor (X)"
+                onClick={() =>
+                  activateDrawTool(drawingTool === 'export' ? 'select' : 'export')
+                }
+                className={`flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                  drawingTool === 'export'
+                    ? 'bg-[#E08E45] text-[#181B20] shadow-xs'
+                    : 'bg-[#2B2014] text-[#F2C97D] ring-1 ring-[#E08E45]/45 hover:bg-[#3A2A19]'
+                }`}
+              >
+                <span>Export</span>
+                <kbd
+                  className={`rounded px-1 py-px font-mono text-[10px] font-semibold ${
+                    drawingTool === 'export'
+                      ? 'bg-[#181B20]/15 text-[#181B20]'
+                      : 'bg-[#181B20]/70 text-[#F2C97D]'
+                  }`}
+                >
+                  X
+                </kbd>
+              </button>
             </div>
 
             {/* Row 2: All 14 Constraint Tools */}
@@ -4361,6 +4618,18 @@ export function DrawingView() {
           </div>
         </div>
       </div>
+
+      {/* Drawing Export Preview Modal & Unsupported Shape Error Dialog */}
+      <DrawingExportModal
+        analysis={exportModalAnalysis}
+        existingCutScript={cutScript}
+        onClose={closeExportModal}
+        onExport={handleConfirmExport}
+      />
+      <DrawingExportErrorDialog
+        error={exportErrorDialog}
+        onClose={closeExportError}
+      />
 
       {/* Drawing Keyboard Shortcuts Modal (?) */}
       <DrawingHelpModal open={helpOpen} onClose={closeHelp} />

@@ -164,6 +164,7 @@ export interface ProjectStoreState {
 
   // Project & Cut Editor actions
   setCutScript: (script: string) => void;
+  appendCutScriptBlock: (dslBlock: string) => void;
   setProjectName: (name: string) => void;
   setKerf: (kerf: number) => void;
   setGridSnap: (patch: Partial<GridSnapSettings>) => void;
@@ -564,6 +565,34 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         cutScript: script,
         evaluation,
         partCache,
+        ...markDirty(state),
+      };
+    });
+  },
+
+  appendCutScriptBlock: (dslBlock: string) => {
+    const trimmedBlock = dslBlock.trim();
+    if (!trimmedBlock) return;
+    set((state) => {
+      const existing = state.cutScript.trimEnd();
+      const nextScript =
+        existing.length > 0
+          ? `${existing}\n\n${trimmedBlock}\n`
+          : `${trimmedBlock}\n`;
+      const evaluation = evaluateCutScript(nextScript, {
+        kerf: state.settings.kerf,
+      });
+      const partCache = mergePartCache(
+        state.partCache,
+        evaluation.parts,
+        state.instances,
+      );
+      return {
+        cutScript: nextScript,
+        evaluation,
+        partCache,
+        drawingTool: 'select' as DrawingTool,
+        mode: 'cut-editor' as AppMode,
         ...markDirty(state),
       };
     });

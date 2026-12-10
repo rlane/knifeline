@@ -55,6 +55,11 @@ const SHORTCUT_SECTIONS: ReadonlyArray<ShortcutSection> = [
         label: 'Construction Toggle',
         detail: 'Toggle dashed construction style on selected lines/circles or for new geometry',
       },
+      {
+        keys: ['X'],
+        label: 'Export Shape to Cut Editor',
+        detail: 'Click inside a closed convex shape to synthesize 2x2–2x12 Cut DSL and open the Export preview modal',
+      },
     ],
   },
   {

@@ -18,7 +18,11 @@ function isEditableTarget(target: EventTarget | null): boolean {
 
 function hasOpenModal(): boolean {
   if (typeof document === 'undefined') return false;
-  return Boolean(document.querySelector('[aria-modal="true"]'));
+  return Boolean(
+    document.querySelector(
+      '[aria-modal="true"], [role="dialog"], [role="alertdialog"]',
+    ),
+  );
 }
 
 const BROWSER_AUTOSAVE_DEBOUNCE_MS = 400;

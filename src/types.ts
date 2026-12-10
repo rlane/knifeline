@@ -192,6 +192,7 @@ export type DrawingTool =
   | 'rectangle'
   | 'text'
   | 'measure'
+  | 'export'
   | DrawingConstraintKind;
 
 export interface DrawingDragTarget {

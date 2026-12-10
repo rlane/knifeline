@@ -1711,4 +1711,44 @@ describe('projectStore 2D parametric drawing mode', () => {
     ).toBe(true);
     expect(useProjectStore.getState().drawingSolve.status).toBe('solved');
   });
+
+  it('appendCutScriptBlock appends DSL cleanly with blank-line separation, re-evaluates parts, resets drawingTool, and switches to cut-editor', () => {
+    const store = useProjectStore.getState();
+    store.setMode('drawing');
+    store.setDrawingTool('export');
+    expect(useProjectStore.getState().mode).toBe('drawing');
+    expect(useProjectStore.getState().drawingTool).toBe('export');
+
+    const block = [
+      '# Exported from Drawing: exported_brace',
+      'stock 2x4',
+      'crosscut 24" -> exported_brace, _',
+    ].join('\n');
+
+    useProjectStore.getState().appendCutScriptBlock(block);
+
+    const after = useProjectStore.getState();
+    expect(after.mode).toBe('cut-editor');
+    expect(after.drawingTool).toBe('select');
+    expect(after.isDirty).toBe(true);
+    expect(after.cutScript).toContain('\n\n# Exported from Drawing: exported_brace');
+    expect(after.evaluation.diagnostics).toHaveLength(0);
+    expect(after.evaluation.parts.has('exported_brace')).toBe(true);
+    expect(after.evaluation.parts.get('exported_brace')!.dimensions.length).toBeCloseTo(
+      24,
+      3,
+    );
+
+    // Appending onto an empty cutScript avoids a leading blank line
+    useProjectStore.getState().setCutScript('   ');
+    useProjectStore.getState().setMode('drawing');
+    useProjectStore.getState().setDrawingTool('export');
+    useProjectStore.getState().appendCutScriptBlock(block);
+    const afterEmpty = useProjectStore.getState();
+    expect(afterEmpty.cutScript.startsWith('# Exported from Drawing: exported_brace')).toBe(
+      true,
+    );
+    expect(afterEmpty.mode).toBe('cut-editor');
+    expect(afterEmpty.drawingTool).toBe('select');
+  });
 });

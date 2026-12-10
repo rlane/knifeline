@@ -3607,4 +3607,340 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
 
     await tracker.assertClean(page);
   });
+
+  test('Journey 16: Export Drawing shape to Cut Editor — valid diagonal 2x4 export and unsupported shape error dialogs', async ({
+    page,
+  }) => {
+    const tracker = await attachErrorTrackers(page);
+    await page.goto('/');
+
+    // 1. Switch to Drawing mode (`W`) and construct a valid diagonal 2x4 brace
+    //    inside a 32" × 20" opening (same geometry as Journey 15)
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('w');
+    await expect(page.getByTestId('drawing-workspace')).toBeVisible();
+    await expect(page.getByTestId('drawing-canvas')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineDrawingTest));
+
+    const toScreen = async (wx: number, wy: number) =>
+      page.evaluate(
+        ({ x, y }) => window.__knifelineDrawingTest!.worldToScreen(x, y),
+        { x: wx, y: wy },
+      );
+
+    const getPointScreen = async (ptId: string) =>
+      page.evaluate((id: string) => {
+        const helper = window.__knifelineDrawingTest!;
+        const pt = helper.getState().points.find((p) => p.id === id)!;
+        return helper.worldToScreen(pt.x, pt.y);
+      }, ptId);
+
+    const getLinePointScreen = async (lnId: string, t = 0.5) =>
+      page.evaluate(
+        ({ id, frac }) => {
+          const helper = window.__knifelineDrawingTest!;
+          const st = helper.getState();
+          const ln = st.lines.find((l) => l.id === id)!;
+          const p1 = st.points.find((p) => p.id === ln.p1Id)!;
+          const p2 = st.points.find((p) => p.id === ln.p2Id)!;
+          return helper.worldToScreen(
+            p1.x + frac * (p2.x - p1.x),
+            p1.y + frac * (p2.y - p1.y),
+          );
+        },
+        { id: lnId, frac: t },
+      );
+
+    // Draw opening rectangle and constrain to 32" × 20" with fixed P_bl
+    await page.getByTestId('drawing-tool-rectangle').click();
+    const r1 = await toScreen(-12, -8);
+    const r2 = await toScreen(12, 8);
+    await page.mouse.click(r1.x, r1.y);
+    await page.mouse.click(r2.x, r2.y);
+
+    const rectState = await page.evaluate(() =>
+      window.__knifelineDrawingTest!.getState(),
+    );
+    const [pBL, , pTR] = rectState.points;
+    const [bottomLine, , topLine, leftLine] = rectState.lines;
+
+    await page.getByTestId('drawing-tool-fix').click();
+    const pBLScreen = await getPointScreen(pBL.id);
+    await page.mouse.click(pBLScreen.x, pBLScreen.y);
+
+    await page.getByTestId('drawing-tool-length').click();
+    const botMid = await getLinePointScreen(bottomLine.id, 0.5);
+    await page.mouse.click(botMid.x, botMid.y);
+    let st = await page.evaluate(() => window.__knifelineDrawingTest!.getState());
+    const widthCn = st.constraints.find(
+      (c) => c.kind === 'length' && c.entityIds[0] === bottomLine.id,
+    )!;
+    await page.getByTestId(`drawing-constraint-value-${widthCn.id}`).click();
+    let valInput = page.getByTestId('drawing-constraint-value-input');
+    await valInput.fill('32"');
+    await valInput.press('Enter');
+    await expect(valInput).toHaveCount(0);
+
+    await page.getByTestId('drawing-tool-length').click();
+    const leftMid = await getLinePointScreen(leftLine.id, 0.5);
+    await page.mouse.click(leftMid.x, leftMid.y);
+    st = await page.evaluate(() => window.__knifelineDrawingTest!.getState());
+    const heightCn = st.constraints.find(
+      (c) => c.kind === 'length' && c.entityIds[0] === leftLine.id,
+    )!;
+    await page.getByTestId(`drawing-constraint-value-${heightCn.id}`).click();
+    valInput = page.getByTestId('drawing-constraint-value-input');
+    await valInput.fill('20"');
+    await valInput.press('Enter');
+    await expect(valInput).toHaveCount(0);
+
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('0');
+
+    // Draw 4-sided diagonal 2x4 brace and constrain width to 3 1/2"
+    await page.getByTestId('drawing-tool-line').click();
+    const pBLNow = await getPointScreen(pBL.id);
+    await page.mouse.click(pBLNow.x, pBLNow.y);
+    const botSnapScreen = await getLinePointScreen(bottomLine.id, 0.2);
+    await page.mouse.click(botSnapScreen.x, botSnapScreen.y);
+    const pTRNow = await getPointScreen(pTR.id);
+    await page.mouse.click(pTRNow.x, pTRNow.y);
+    const topSnapScreen = await getLinePointScreen(topLine.id, 0.8);
+    await page.mouse.click(topSnapScreen.x, topSnapScreen.y);
+    await page.mouse.click(pBLNow.x, pBLNow.y);
+    await page.keyboard.press('Escape');
+
+    st = await page.evaluate(() => window.__knifelineDrawingTest!.getState());
+    const rightLongEdge = st.lines[5];
+    const leftLongEdge = st.lines[7];
+
+    await page.getByTestId('drawing-tool-distance').click();
+    const leftLongMid = await getLinePointScreen(leftLongEdge.id, 0.5);
+    const rightLongMid = await getLinePointScreen(rightLongEdge.id, 0.5);
+    await page.mouse.click(leftLongMid.x, leftLongMid.y);
+    await page.mouse.click(rightLongMid.x, rightLongMid.y);
+
+    st = await page.evaluate(() => window.__knifelineDrawingTest!.getState());
+    const braceWidthCn = st.constraints.find(
+      (c) =>
+        c.kind === 'distance' &&
+        !c.driven &&
+        c.entityIds.includes(leftLongEdge.id) &&
+        c.entityIds.includes(rightLongEdge.id),
+    )!;
+    await page.getByTestId(`drawing-constraint-value-${braceWidthCn.id}`).click();
+    valInput = page.getByTestId('drawing-constraint-value-input');
+    await valInput.fill('3 1/2"');
+    await valInput.press('Enter');
+    await expect(valInput).toHaveCount(0);
+    await expect(page.getByTestId('drawing-solver-status')).toContainText('Solved');
+
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('0');
+    await page.keyboard.press('Escape');
+
+    // 2. Activate Export (`X`), hover & click inside the diagonal 2x4 brace
+    await page.keyboard.press('x');
+    await expect(page.getByTestId('drawing-tool-export')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect(page.getByTestId('drawing-tool-hint')).toContainText(
+      'Click inside a closed shape to export to Cut Editor · Esc to cancel',
+    );
+
+    // Click empty space first to verify toast feedback
+    const emptyPos = await toScreen(22, 0);
+    await page.mouse.click(emptyPos.x, emptyPos.y);
+    await expect(page.getByTestId('drawing-status-toast')).toContainText(
+      'Click inside a closed shape to export',
+    );
+
+    // Compute exact midpoint of P_bl and P_tr (strictly inside the diagonal brace)
+    const braceCenterScreen = await page.evaluate(
+      ({ blId, trId }) => {
+        const helper = window.__knifelineDrawingTest!;
+        const pts = helper.getState().points;
+        const a = pts.find((p) => p.id === blId)!;
+        const b = pts.find((p) => p.id === trId)!;
+        return helper.worldToScreen((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
+      },
+      { blId: pBL.id, trId: pTR.id },
+    );
+
+    await page.mouse.move(braceCenterScreen.x, braceCenterScreen.y);
+    const hoverOverlay = page.getByTestId('drawing-export-hover-overlay');
+    await expect(hoverOverlay).toBeVisible();
+    await expect(hoverOverlay).toHaveAttribute('data-export-valid', 'true');
+    await expect(hoverOverlay).toContainText('2x4');
+
+    await page.mouse.click(braceCenterScreen.x, braceCenterScreen.y);
+
+    const exportModal = page.getByRole('dialog', {
+      name: 'Export to Cut Editor',
+    });
+    await expect(exportModal).toBeVisible();
+    await expect(exportModal).toHaveAttribute('aria-modal', 'true');
+    await expect(page.getByTestId('drawing-export-summary')).toContainText('2x4');
+    await expect(page.getByTestId('drawing-export-summary')).toContainText(
+      '37.573"',
+    );
+    const dslPreview = page.getByTestId('drawing-export-dsl-preview');
+    await expect(dslPreview).toContainText('stock 2x4');
+    await expect(dslPreview).toContainText('trim left');
+    await expect(dslPreview).toContainText('crosscut');
+    await expect(dslPreview).toContainText('37.573"');
+
+    // 3. Capture export modal screenshot if KNIFELINE_SCREENSHOT_DIR is set
+    await maybeCaptureScreenshot(page, 'drawing-export-modal.png');
+
+    // Verify duplicate/invalid name validation blocks export cleanly
+    const partNameInput = page.getByTestId('drawing-export-part-name-input');
+    const exportSubmitBtn = page.getByTestId('drawing-export-submit');
+    await partNameInput.fill('crossmember');
+    await expect(page.getByTestId('drawing-export-name-error')).toContainText(
+      'already defined',
+    );
+    await expect(exportSubmitBtn).toBeDisabled();
+
+    // 4. Type `diag_brace` (also confirms global `a`/`e` shortcuts are suppressed) and submit
+    await partNameInput.fill('diag_brace');
+    await expect(page.getByTestId('drawing-export-name-error')).toHaveCount(0);
+    await expect(dslPreview).toContainText('# Exported from Drawing: diag_brace');
+    await expect(exportSubmitBtn).toBeEnabled();
+
+    await exportSubmitBtn.click();
+
+    // Assert app switches to Cut Editor with generated DSL and 0 diagnostics
+    const cmContent = page.locator('[data-testid="cut-dsl-editor"] .cm-content');
+    await expect(cmContent).toBeVisible();
+    const fullCutScript = await cmContent.innerText();
+    expect(fullCutScript).toContain('# Exported from Drawing: diag_brace');
+    expect(fullCutScript).toContain('stock 2x4');
+    expect(fullCutScript).toContain('crosscut 37.573"');
+    await expect(page.getByTestId('cut-diagnostics-banner')).toHaveCount(0);
+    await expect(page.getByTestId('part-chip-diag_brace')).toBeVisible();
+
+    // Switch to Assembly (`A`) and assert `diag_brace` is available in the Parts Library
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('a');
+    await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+    await expect(page.getByTestId('library-part-diag_brace')).toBeVisible();
+
+    // 5. Switch back to Drawing (`W`) and verify unsupported shape error dialogs
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('w');
+    await expect(page.getByTestId('drawing-workspace')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineDrawingTest));
+
+    // Zoom out smoothly so we have generous room around the opening for 3 disjoint test shapes
+    const canvasBox = await page.getByTestId('drawing-canvas').boundingBox();
+    expect(canvasBox).not.toBeNull();
+    await page.mouse.move(
+      canvasBox!.x + canvasBox!.width * 0.5,
+      canvasBox!.y + canvasBox!.height * 0.5,
+    );
+    await page.mouse.wheel(0, 650);
+
+    // 5a. Oversized rectangle (14" × 20", wider than 2x12)
+    await page.getByTestId('drawing-tool-rectangle').click();
+    const ov1 = await toScreen(24, -8);
+    const ov2 = await toScreen(38, 12);
+    await page.mouse.click(ov1.x, ov1.y);
+    await page.mouse.click(ov2.x, ov2.y);
+
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('x');
+    const ovCenter = await toScreen(31, 2);
+    await page.mouse.click(ovCenter.x, ovCenter.y);
+
+    const errorDialog = page.getByRole('alertdialog');
+    await expect(errorDialog).toBeVisible();
+    await expect(errorDialog).toHaveAttribute('aria-modal', 'true');
+    await expect(errorDialog).toContainText('2x12');
+    // Confirm global mode-switch shortcuts are suppressed while error dialog is open
+    await page.keyboard.press('a');
+    await expect(errorDialog).toBeVisible();
+    await expect(page.getByTestId('drawing-workspace')).toBeVisible();
+    await page.getByTestId('drawing-export-error-ok').click();
+    await expect(errorDialog).toHaveCount(0);
+
+    // 5b. Concave L-shape (6 connected lines with an interior 270° reflex corner)
+    await page.getByTestId('drawing-tool-line').click();
+    const lPts: Array<[number, number]> = [
+      [-28, -8],
+      [-16, -8],
+      [-16, -2],
+      [-22, -2],
+      [-22, 10],
+      [-28, 10],
+      [-28, -8],
+    ];
+    for (const [wx, wy] of lPts) {
+      const sp = await toScreen(wx, wy);
+      await page.mouse.click(sp.x, sp.y);
+    }
+    await page.keyboard.press('Escape');
+
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('x');
+    const lInside = await toScreen(-25, 0);
+    await page.mouse.move(lInside.x, lInside.y);
+    await expect(page.getByTestId('drawing-export-hover-overlay')).toHaveAttribute(
+      'data-export-valid',
+      'false',
+    );
+    await page.mouse.click(lInside.x, lInside.y);
+
+    await expect(errorDialog).toBeVisible();
+    await expect(errorDialog).toContainText(/concave|slots/i);
+    await maybeCaptureScreenshot(page, 'drawing-export-error.png');
+    await page.keyboard.press('Escape');
+    await expect(errorDialog).toHaveCount(0);
+
+    // 5c. Circle (`C`), click inside it with Export (`X`)
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('c');
+    const circCenter = await toScreen(8, -17);
+    const circRim = await toScreen(11, -17);
+    await page.mouse.click(circCenter.x, circCenter.y);
+    await page.mouse.click(circRim.x, circRim.y);
+
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('x');
+    const circClick = await toScreen(8, -17);
+    await page.mouse.click(circClick.x, circClick.y);
+
+    await expect(errorDialog).toBeVisible();
+    await expect(errorDialog).toContainText(/curved|circle/i);
+    await page.getByTestId('drawing-export-error-ok').click();
+    await expect(errorDialog).toHaveCount(0);
+
+    // Esc cancels Export mode back to Select
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('drawing-tool-select')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+
+    await tracker.assertClean(page);
+  });
 });

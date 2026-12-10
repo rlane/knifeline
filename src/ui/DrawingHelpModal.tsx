@@ -56,14 +56,19 @@ const SHORTCUT_SECTIONS: ReadonlyArray<ShortcutSection> = [
         detail: 'Toggle dashed construction style on selected lines/circles or for new geometry',
       },
       {
+        keys: ['D'],
+        label: 'Smart Dimension (Driving)',
+        detail: 'Click line, circle (defaults to Ø), or 2 entities (pts/lines), then click empty space or press Enter to place & type value inline · Tab toggles Angle ↔ Distance on 2 lines · R toggles Ø ↔ R on circle',
+      },
+      {
         keys: ['M'],
-        label: 'Measure Tool',
-        detail: 'Click same line twice (or Enter) for Length, 2 pts / pt+line / 2 parallel lines for Distance, 2 non-parallel lines for Angle, Circle for Radius',
+        label: 'Measure Tool (Driven)',
+        detail: 'Same click-to-place live preview as Dimension, creating non-driving cyan readouts · Tab toggles Angle ↔ Distance · R toggles Ø ↔ R · Enter places at default',
       },
       {
         keys: ['K'],
-        label: 'Constraint Submode',
-        detail: 'Clears selection & opens Vim-style constraint dock — press a single key below (or click) to pick entities, Esc / Space to cancel',
+        label: 'Constraint Submode (Geometric)',
+        detail: 'Clears selection & opens the 9 pure geometric constraints below — press a single key (or click) to pick entities, Esc / Space to cancel',
       },
       {
         keys: ['X'],
@@ -73,13 +78,8 @@ const SHORTCUT_SECTIONS: ReadonlyArray<ShortcutSection> = [
     ],
   },
   {
-    title: 'Constraint Submode (K → Key)',
+    title: 'Constraint Submode (K → Geometric Key)',
     rows: [
-      {
-        keys: ['L', 'D', 'A'],
-        label: 'Length / Distance / Angle',
-        detail: 'L: Line or 2 pts · D: 2 pts, pt+line, or 2 lines · A: Segment-oriented angle between 2 lines',
-      },
       {
         keys: ['P', 'T', 'I'],
         label: 'Parallel / Perp / Collinear',
@@ -91,14 +91,14 @@ const SHORTCUT_SECTIONS: ReadonlyArray<ShortcutSection> = [
         detail: 'H: Horizontal line or 2 pts · V: Vertical line or 2 pts · C: Unified Coincident (2 pts, pt+line, or pt+circle)',
       },
       {
-        keys: ['O', 'E'],
-        label: 'Midpoint / Equal',
-        detail: 'O: Midpoint (point on line midpoint) · E: Equal 2 lines or 2 circles',
+        keys: ['O', 'E', 'F'],
+        label: 'Midpoint / Equal / Fix',
+        detail: 'O: Midpoint (point on line midpoint) · E: Equal 2 lines or 2 circles · F: Lock (Fix) point coordinates',
       },
       {
-        keys: ['R', 'M', 'F'],
-        label: 'Radius / Diam / Fix',
-        detail: 'R: Circle Radius · M: Circle Diameter · F: Lock (Fix) point coordinates',
+        keys: ['Tab', 'R'],
+        label: 'Smart Dimension / Measure Toggles',
+        detail: 'While placing D or M: Tab toggles Angle ↔ Distance on 2 lines · R toggles Diameter (Ø) ↔ Radius (R) on a circle · Enter places at default offset',
       },
       {
         keys: ['Esc', 'Space'],

@@ -202,6 +202,7 @@ export type DrawingTool =
   | 'circle'
   | 'rectangle'
   | 'text'
+  | 'dimension'
   | 'measure'
   | 'export'
   | DrawingConstraintKind;

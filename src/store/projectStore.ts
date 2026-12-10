@@ -2203,7 +2203,11 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       constraint.driven = true;
     }
 
-    if (input.labelOffset !== undefined) {
+    if (
+      input.labelOffset !== undefined &&
+      Number.isFinite(input.labelOffset.dx) &&
+      Number.isFinite(input.labelOffset.dy)
+    ) {
       constraint.labelOffset = {
         dx: input.labelOffset.dx,
         dy: input.labelOffset.dy,

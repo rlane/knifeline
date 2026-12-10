@@ -2171,4 +2171,58 @@ crosscut L1 as collided_part
       useProjectStore.getState().drawing.constraints.some((c) => c.kind === 'midpoint'),
     ).toBe(true);
   });
+
+  it('persists initial labelOffset in addDrawingConstraint within a single undo snapshot', () => {
+    const line = useProjectStore
+      .getState()
+      .addDrawingLine({ x: 0, y: 0 }, { x: 18, y: 0 })!;
+    const pastBefore = useProjectStore.getState().drawingPast.length;
+
+    const created = useProjectStore.getState().addDrawingConstraint({
+      kind: 'length',
+      entityIds: [line.id],
+      value: 18,
+      labelOffset: { dx: 2.5, dy: 4.25 },
+    });
+    expect(created).not.toBeNull();
+    expect(created!.labelOffset).toEqual({ dx: 2.5, dy: 4.25 });
+
+    const afterAdd = useProjectStore.getState();
+    expect(afterAdd.drawingPast.length).toBe(pastBefore + 1);
+    expect(
+      afterAdd.drawing.constraints.find((c) => c.id === created!.id)?.labelOffset,
+    ).toEqual({ dx: 2.5, dy: 4.25 });
+
+    // Single undo removes both the constraint and its initial labelOffset
+    useProjectStore.getState().undoDrawing();
+    expect(
+      useProjectStore
+        .getState()
+        .drawing.constraints.some((c) => c.id === created!.id),
+    ).toBe(false);
+
+    // Redo restores the constraint with its exact initial labelOffset
+    useProjectStore.getState().redoDrawing();
+    expect(
+      useProjectStore
+        .getState()
+        .drawing.constraints.find((c) => c.id === created!.id)?.labelOffset,
+    ).toEqual({ dx: 2.5, dy: 4.25 });
+
+    // Non-finite labelOffset values are safely ignored on creation
+    const withNaN = useProjectStore.getState().addDrawingConstraint({
+      kind: 'length',
+      entityIds: [line.id],
+      driven: true,
+      labelOffset: { dx: Number.NaN, dy: 3 },
+    });
+    expect(withNaN).not.toBeNull();
+    expect(withNaN!.labelOffset).toBeUndefined();
+
+    // Selecting 'dimension' tool exits Constraint submode cleanly
+    useProjectStore.getState().setDrawingConstraintSubmode(true);
+    useProjectStore.getState().setDrawingTool('dimension');
+    expect(useProjectStore.getState().drawingTool).toBe('dimension');
+    expect(useProjectStore.getState().drawingConstraintSubmode).toBe(false);
+  });
 });

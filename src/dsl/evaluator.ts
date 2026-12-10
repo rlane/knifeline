@@ -16,6 +16,7 @@ import type {
   Diagnostic,
   EvaluationResult,
   Face,
+  JoineryFeatureMeta,
   Vec3,
 } from '../types.ts';
 import {
@@ -28,6 +29,7 @@ import {
   createBoxPart,
   rotateVecAroundX,
   splitPartByPlane,
+  subtractConvexVolumeFromPart,
   vec3,
   vecAdd,
   vecCross,
@@ -37,6 +39,7 @@ import {
   vecScale,
   vecSub,
   type BoundingBox3,
+  type HalfSpacePlane,
 } from '../geometry/halfSpace.ts';
 import { formatAngle, formatInches } from './units.ts';
 import type { ExternalVariable } from './expr.ts';
@@ -131,6 +134,118 @@ function formatCutLabel(
     parts.push(`rolled ${rollDeg}°`);
   }
   return parts.join(' · ');
+}
+
+function formatJoineryRollPhrase(rollDeg: RollAngle): string {
+  switch (rollDeg) {
+    case 180:
+      return 'bottom face (after Roll 180 deg)';
+    case 90:
+      return 'back edge (after Roll 90 deg)';
+    case 270:
+      return 'front edge (after Roll 270 deg)';
+    default:
+      return 'top face';
+  }
+}
+
+function formatWinAnsiAngleDeg(deg: number): string {
+  const rounded = Math.round(deg * 100) / 100;
+  const clean = Object.is(rounded, -0) || Math.abs(rounded) < 1e-6 ? 0 : rounded;
+  return `${clean} deg`;
+}
+
+function computeSawSpaceBoundingBox(part: ConvexPart, rollDeg: RollAngle): BoundingBox3 {
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+
+  for (const face of part.faces) {
+    for (const v of face.vertices) {
+      const sv = rollDeg === 0 ? v : rotateVecAroundX(v, rollDeg);
+      if (sv.x < minX) minX = sv.x;
+      if (sv.y < minY) minY = sv.y;
+      if (sv.z < minZ) minZ = sv.z;
+      if (sv.x > maxX) maxX = sv.x;
+      if (sv.y > maxY) maxY = sv.y;
+      if (sv.z > maxZ) maxZ = sv.z;
+    }
+  }
+
+  if (!Number.isFinite(minX)) {
+    const zero = vec3(0, 0, 0);
+    return { min: zero, max: zero, size: zero, center: zero };
+  }
+
+  return {
+    min: { x: minX, y: minY, z: minZ },
+    max: { x: maxX, y: maxY, z: maxZ },
+    size: { x: maxX - minX, y: maxY - minY, z: maxZ - minZ },
+    center: {
+      x: (minX + maxX) * 0.5,
+      y: (minY + maxY) * 0.5,
+      z: (minZ + maxZ) * 0.5,
+    },
+  };
+}
+
+function computeStockExtentsFromSawCorners(
+  sawCorners: readonly Vec3[],
+  rollDeg: RollAngle,
+  stockBbox: BoundingBox3,
+): { xMin: number; xMax: number; zMin: number; zMax: number } {
+  let xMin = Infinity;
+  let xMax = -Infinity;
+  let zMin = Infinity;
+  let zMax = -Infinity;
+
+  for (const sc of sawCorners) {
+    const v = rollDeg === 0 ? sc : rotateVecAroundX(sc, -rollDeg);
+    if (v.x < xMin) xMin = v.x;
+    if (v.x > xMax) xMax = v.x;
+    if (v.z < zMin) zMin = v.z;
+    if (v.z > zMax) zMax = v.z;
+  }
+
+  return {
+    xMin: Math.max(stockBbox.min.x, Math.min(stockBbox.max.x, xMin)),
+    xMax: Math.max(stockBbox.min.x, Math.min(stockBbox.max.x, xMax)),
+    zMin: Math.max(stockBbox.min.z, Math.min(stockBbox.max.z, zMin)),
+    zMax: Math.max(stockBbox.min.z, Math.min(stockBbox.max.z, zMax)),
+  };
+}
+
+function computeProjectedPlaneSizeFromSawCorners(
+  sawCorners: readonly Vec3[],
+  rollDeg: RollAngle,
+  planeNormal: Vec3,
+): { width: number; height: number } {
+  const { u, v } = computeCutPlaneBasis(planeNormal);
+  let minU = Infinity;
+  let maxU = -Infinity;
+  let minV = Infinity;
+  let maxV = -Infinity;
+
+  for (const sc of sawCorners) {
+    const pt = rollDeg === 0 ? sc : rotateVecAroundX(sc, -rollDeg);
+    const pu = vecDot(pt, u);
+    const pv = vecDot(pt, v);
+    if (pu < minU) minU = pu;
+    if (pu > maxU) maxU = pu;
+    if (pv < minV) minV = pv;
+    if (pv > maxV) maxV = pv;
+  }
+
+  if (!Number.isFinite(minU)) {
+    return { width: 1, height: 1 };
+  }
+  return {
+    width: Math.max(0.05, maxU - minU),
+    height: Math.max(0.05, maxV - minV),
+  };
 }
 
 function projectPointToPlane(point: Vec3, normal: Vec3, distance: number): Vec3 {
@@ -934,6 +1049,506 @@ export function evaluateCutScript(
           activeKey = wpB.key;
         } else {
           activeKey = null;
+        }
+        break;
+      }
+
+      case 'dado': {
+        if (!activeKey) continue;
+        const active = pieces.get(activeKey);
+        if (!active) continue;
+
+        const stockBbox = computeBoundingBox(active.part.faces);
+        const sawBbox = computeSawSpaceBoundingBox(active.part, active.rollDeg);
+        const sawT = sawBbox.size.y;
+
+        const x0 =
+          stmt.from === 'left'
+            ? sawBbox.min.x + stmt.position
+            : sawBbox.max.x - stmt.position - stmt.width;
+        const x1 = x0 + stmt.width;
+        const cx = (x0 + x1) * 0.5;
+        const cz = sawBbox.center.z;
+
+        const hasMiter = Math.abs(stmt.miterDeg) > 1e-6;
+        const alpha = stmt.miterDeg * (Math.PI / 180);
+        const nRight = hasMiter
+          ? vec3(Math.cos(alpha), 0, -Math.sin(alpha))
+          : vec3(1, 0, 0);
+        const nLeft = vecNeg(nRight);
+        const cDot = vecDot(nRight, vec3(cx, 0, cz));
+        const isThrough = stmt.depth >= sawT - 1e-4;
+        const effectiveDepth = isThrough ? sawT : stmt.depth;
+
+        const sawPlanes: HalfSpacePlane[] = [
+          { normal: nLeft, d: -cDot + stmt.width * 0.5 },
+          { normal: nRight, d: cDot + stmt.width * 0.5 },
+          { normal: vec3(0, 1, 0), d: sawBbox.max.y + 1 },
+          { normal: vec3(0, 0, -1), d: -(sawBbox.min.z - 1) },
+          { normal: vec3(0, 0, 1), d: sawBbox.max.z + 1 },
+        ];
+        if (!isThrough) {
+          sawPlanes.push({ normal: vec3(0, -1, 0), d: -(sawBbox.max.y - stmt.depth) });
+        }
+
+        const stockPlanes: HalfSpacePlane[] = sawPlanes.map((p) => ({
+          normal: active.rollDeg === 0 ? p.normal : rotateVecAroundX(p.normal, -active.rollDeg),
+          d: p.d,
+        }));
+
+        const cutMeta: CutMeta = {
+          lineNumber: stmt.lineNumber,
+          kind: 'dado',
+          miterDeg: stmt.miterDeg,
+          bevelDeg: 0,
+          side: stmt.from,
+          distance: stmt.position,
+          rollDeg: active.rollDeg,
+        };
+
+        const subRes = subtractConvexVolumeFromPart(active.part, stockPlanes, cutMeta);
+        if (subRes.status === 'empty' || !subRes.part) {
+          diagnostics.push({
+            lineNumber: stmt.lineNumber,
+            severity: 'error',
+            message: 'dado removes entire piece',
+          });
+          continue;
+        }
+
+        const sawY0 = isThrough
+          ? sawBbox.min.y
+          : Math.max(sawBbox.min.y, sawBbox.max.y - stmt.depth);
+        const sawY1 = sawBbox.max.y;
+        const halfX = stmt.width / (2 * Math.cos(alpha));
+        const tanA = Math.tan(alpha);
+        const sawCorners: Vec3[] = [];
+        for (const y of [sawY0, sawY1]) {
+          for (const z of [sawBbox.min.z, sawBbox.max.z]) {
+            const xMid = cx + (z - cz) * tanA;
+            sawCorners.push(vec3(xMid - halfX, y, z));
+            sawCorners.push(vec3(xMid + halfX, y, z));
+          }
+        }
+        const planeNormal =
+          active.rollDeg === 0 ? nRight : rotateVecAroundX(nRight, -active.rollDeg);
+        const planeCenterSaw = vec3(cx, (sawY0 + sawY1) * 0.5, cz);
+        const planeCenter =
+          active.rollDeg === 0
+            ? planeCenterSaw
+            : rotateVecAroundX(planeCenterSaw, -active.rollDeg);
+        const planeSize = computeProjectedPlaneSizeFromSawCorners(
+          sawCorners,
+          active.rollDeg,
+          planeNormal,
+        );
+        const depthLabel = isThrough ? 'through' : `${formatInches(stmt.depth)} deep`;
+        const dadoCalloutParts = [
+          `${formatInches(stmt.width)} × ${depthLabel} at ${formatInches(stmt.position)} from ${stmt.from}`,
+        ];
+        if (hasMiter) {
+          dadoCalloutParts.push(`${formatAngle(stmt.miterDeg)} miter`);
+        }
+        if (active.rollDeg !== 0) {
+          dadoCalloutParts.push(`rolled ${active.rollDeg}°`);
+        }
+
+        const cutPlane: CutPlaneMeta = {
+          lineNumber: stmt.lineNumber,
+          stockIndex: active.stockIndex,
+          kind: 'dado',
+          normal: planeNormal,
+          distance: vecDot(planeNormal, planeCenter),
+          center: planeCenter,
+          explodeOffset: vec3(0, 0, 0),
+          size: planeSize,
+          measuredDistance: stmt.position,
+          miterDeg: stmt.miterDeg,
+          bevelDeg: 0,
+          label: dadoCalloutParts.join(' · '),
+        };
+        cutPlanes.push(cutPlane);
+
+        if (subRes.status === 'unchanged') {
+          diagnostics.push({
+            lineNumber: stmt.lineNumber,
+            severity: 'warning',
+            message: 'dado cut misses the piece (no material removed)',
+          });
+          const leaf = leafNodes.get(active.key);
+          if (leaf) {
+            leaf.extraPlanes.push(cutPlane);
+          }
+          break;
+        }
+
+        const extents = computeStockExtentsFromSawCorners(sawCorners, active.rollDeg, stockBbox);
+        const faceStr = formatJoineryRollPhrase(active.rollDeg);
+        const miterStr = hasMiter ? `, ${formatWinAnsiAngleDeg(stmt.miterDeg)} miter` : '';
+        const stepDescription =
+          stmt.position <= 1e-6
+            ? `End rabbet ${formatInches(stmt.width)} wide x ${depthLabel} at ${stmt.from} end (${faceStr}${miterStr})`
+            : `Dado ${formatInches(stmt.width)} wide x ${depthLabel} at ${formatInches(stmt.position)} from ${stmt.from} end (${faceStr}${miterStr}, full width)`;
+
+        const feature: JoineryFeatureMeta = {
+          kind: 'dado',
+          lineNumber: stmt.lineNumber,
+          xMin: extents.xMin,
+          xMax: extents.xMax,
+          zMin: extents.zMin,
+          zMax: extents.zMax,
+          depth: effectiveDepth,
+          isThrough,
+          miterDeg: stmt.miterDeg,
+          rollDeg: active.rollDeg,
+          stepDescription,
+        };
+
+        active.part = {
+          ...subRes.part,
+          id: active.part.id,
+          sourceLine: active.sourceLine,
+          stockIndex: active.stockIndex,
+          discarded: active.discarded,
+          joineryFeatures: [...(subRes.part.joineryFeatures ?? []), feature],
+        };
+
+        const leaf = leafNodes.get(active.key);
+        if (leaf) {
+          leaf.extraPlanes.push(cutPlane);
+        }
+        break;
+      }
+
+      case 'groove': {
+        if (!activeKey) continue;
+        const active = pieces.get(activeKey);
+        if (!active) continue;
+
+        const stockBbox = computeBoundingBox(active.part.faces);
+        const sawBbox = computeSawSpaceBoundingBox(active.part, active.rollDeg);
+        const sawT = sawBbox.size.y;
+
+        const z0 =
+          stmt.from === 'back'
+            ? sawBbox.min.z + stmt.position
+            : sawBbox.max.z - stmt.position - stmt.width;
+        const z1 = z0 + stmt.width;
+        const isThrough = stmt.depth >= sawT - 1e-4;
+        const effectiveDepth = isThrough ? sawT : stmt.depth;
+
+        const sawPlanes: HalfSpacePlane[] = [
+          { normal: vec3(-1, 0, 0), d: -(sawBbox.min.x - 1) },
+          { normal: vec3(1, 0, 0), d: sawBbox.max.x + 1 },
+          { normal: vec3(0, 0, -1), d: -z0 },
+          { normal: vec3(0, 0, 1), d: z1 },
+          { normal: vec3(0, 1, 0), d: sawBbox.max.y + 1 },
+        ];
+        if (!isThrough) {
+          sawPlanes.push({ normal: vec3(0, -1, 0), d: -(sawBbox.max.y - stmt.depth) });
+        }
+
+        const stockPlanes: HalfSpacePlane[] = sawPlanes.map((p) => ({
+          normal: active.rollDeg === 0 ? p.normal : rotateVecAroundX(p.normal, -active.rollDeg),
+          d: p.d,
+        }));
+
+        const cutMeta: CutMeta = {
+          lineNumber: stmt.lineNumber,
+          kind: 'groove',
+          miterDeg: 0,
+          bevelDeg: 0,
+          side: stmt.from,
+          distance: stmt.position,
+          rollDeg: active.rollDeg,
+        };
+
+        const subRes = subtractConvexVolumeFromPart(active.part, stockPlanes, cutMeta);
+        if (subRes.status === 'empty' || !subRes.part) {
+          diagnostics.push({
+            lineNumber: stmt.lineNumber,
+            severity: 'error',
+            message: 'groove removes entire piece',
+          });
+          continue;
+        }
+
+        const sawY0 = isThrough
+          ? sawBbox.min.y
+          : Math.max(sawBbox.min.y, sawBbox.max.y - stmt.depth);
+        const sawY1 = sawBbox.max.y;
+        const planeNormalSaw = vec3(0, 0, 1);
+        const planeNormal =
+          active.rollDeg === 0
+            ? planeNormalSaw
+            : rotateVecAroundX(planeNormalSaw, -active.rollDeg);
+        const planeCenterSaw = vec3(sawBbox.center.x, (sawY0 + sawY1) * 0.5, (z0 + z1) * 0.5);
+        const planeCenter =
+          active.rollDeg === 0
+            ? planeCenterSaw
+            : rotateVecAroundX(planeCenterSaw, -active.rollDeg);
+        const groovePlaneCorners: Vec3[] = [];
+        for (const x of [sawBbox.min.x, sawBbox.max.x]) {
+          for (const y of [sawY0, sawY1]) {
+            for (const z of [z0, z1]) {
+              groovePlaneCorners.push(vec3(x, y, z));
+            }
+          }
+        }
+        const planeSize = computeProjectedPlaneSizeFromSawCorners(
+          groovePlaneCorners,
+          active.rollDeg,
+          planeNormal,
+        );
+        const depthLabel = isThrough ? 'through' : `${formatInches(stmt.depth)} deep`;
+        const grooveCalloutParts = [
+          `${formatInches(stmt.width)} × ${depthLabel} at ${formatInches(stmt.position)} from ${stmt.from}`,
+        ];
+        if (active.rollDeg !== 0) {
+          grooveCalloutParts.push(`rolled ${active.rollDeg}°`);
+        }
+
+        const cutPlane: CutPlaneMeta = {
+          lineNumber: stmt.lineNumber,
+          stockIndex: active.stockIndex,
+          kind: 'groove',
+          normal: planeNormal,
+          distance: vecDot(planeNormal, planeCenter),
+          center: planeCenter,
+          explodeOffset: vec3(0, 0, 0),
+          size: planeSize,
+          measuredDistance: stmt.position,
+          miterDeg: 0,
+          bevelDeg: 0,
+          label: grooveCalloutParts.join(' · '),
+        };
+        cutPlanes.push(cutPlane);
+
+        if (subRes.status === 'unchanged') {
+          diagnostics.push({
+            lineNumber: stmt.lineNumber,
+            severity: 'warning',
+            message: 'groove cut misses the piece (no material removed)',
+          });
+          const leaf = leafNodes.get(active.key);
+          if (leaf) {
+            leaf.extraPlanes.push(cutPlane);
+          }
+          break;
+        }
+
+        const sawZ0 = Math.max(sawBbox.min.z, z0);
+        const sawZ1 = Math.min(sawBbox.max.z, z1);
+        const sawCorners: Vec3[] = [];
+        for (const x of [sawBbox.min.x, sawBbox.max.x]) {
+          for (const y of [sawY0, sawY1]) {
+            for (const z of [sawZ0, sawZ1]) {
+              sawCorners.push(vec3(x, y, z));
+            }
+          }
+        }
+        const extents = computeStockExtentsFromSawCorners(sawCorners, active.rollDeg, stockBbox);
+        const faceStr = formatJoineryRollPhrase(active.rollDeg);
+        const stepDescription =
+          stmt.position <= 1e-6
+            ? `Edge rabbet ${formatInches(stmt.width)} wide x ${depthLabel} along ${stmt.from} edge (${faceStr}, full length)`
+            : `Groove ${formatInches(stmt.width)} wide x ${depthLabel} at ${formatInches(stmt.position)} from ${stmt.from} edge (${faceStr}, full length)`;
+
+        const feature: JoineryFeatureMeta = {
+          kind: 'groove',
+          lineNumber: stmt.lineNumber,
+          xMin: extents.xMin,
+          xMax: extents.xMax,
+          zMin: extents.zMin,
+          zMax: extents.zMax,
+          depth: effectiveDepth,
+          isThrough,
+          miterDeg: 0,
+          rollDeg: active.rollDeg,
+          stepDescription,
+        };
+
+        active.part = {
+          ...subRes.part,
+          id: active.part.id,
+          sourceLine: active.sourceLine,
+          stockIndex: active.stockIndex,
+          discarded: active.discarded,
+          joineryFeatures: [...(subRes.part.joineryFeatures ?? []), feature],
+        };
+
+        const leaf = leafNodes.get(active.key);
+        if (leaf) {
+          leaf.extraPlanes.push(cutPlane);
+        }
+        break;
+      }
+
+      case 'cutout': {
+        if (!activeKey) continue;
+        const active = pieces.get(activeKey);
+        if (!active) continue;
+
+        const stockBbox = computeBoundingBox(active.part.faces);
+        const sawBbox = computeSawSpaceBoundingBox(active.part, active.rollDeg);
+        const sawT = sawBbox.size.y;
+
+        const x0 =
+          stmt.xFrom === 'left'
+            ? sawBbox.min.x + stmt.x
+            : sawBbox.max.x - stmt.x - stmt.dx;
+        const x1 = x0 + stmt.dx;
+        const z0 =
+          stmt.zFrom === 'back'
+            ? sawBbox.min.z + stmt.z
+            : sawBbox.max.z - stmt.z - stmt.dz;
+        const z1 = z0 + stmt.dz;
+        const isThrough = stmt.depth === undefined || stmt.depth >= sawT - 1e-4;
+        const effectiveDepth = isThrough ? sawT : stmt.depth!;
+
+        const sawPlanes: HalfSpacePlane[] = [
+          { normal: vec3(-1, 0, 0), d: -x0 },
+          { normal: vec3(1, 0, 0), d: x1 },
+          { normal: vec3(0, 0, -1), d: -z0 },
+          { normal: vec3(0, 0, 1), d: z1 },
+          { normal: vec3(0, 1, 0), d: sawBbox.max.y + 1 },
+        ];
+        if (!isThrough) {
+          sawPlanes.push({ normal: vec3(0, -1, 0), d: -(sawBbox.max.y - stmt.depth!) });
+        }
+
+        const stockPlanes: HalfSpacePlane[] = sawPlanes.map((p) => ({
+          normal: active.rollDeg === 0 ? p.normal : rotateVecAroundX(p.normal, -active.rollDeg),
+          d: p.d,
+        }));
+
+        const cutMeta: CutMeta = {
+          lineNumber: stmt.lineNumber,
+          kind: 'cutout',
+          miterDeg: 0,
+          bevelDeg: 0,
+          side: stmt.xFrom,
+          distance: stmt.x,
+          rollDeg: active.rollDeg,
+        };
+
+        const subRes = subtractConvexVolumeFromPart(active.part, stockPlanes, cutMeta);
+        if (subRes.status === 'empty' || !subRes.part) {
+          diagnostics.push({
+            lineNumber: stmt.lineNumber,
+            severity: 'error',
+            message: 'cutout removes entire piece',
+          });
+          continue;
+        }
+
+        const sawY0 = isThrough
+          ? sawBbox.min.y
+          : Math.max(sawBbox.min.y, sawBbox.max.y - stmt.depth!);
+        const sawY1 = sawBbox.max.y;
+        const planeNormalSaw = vec3(0, 1, 0);
+        const planeNormal =
+          active.rollDeg === 0
+            ? planeNormalSaw
+            : rotateVecAroundX(planeNormalSaw, -active.rollDeg);
+        const planeCenterSaw = vec3((x0 + x1) * 0.5, (sawY0 + sawY1) * 0.5, (z0 + z1) * 0.5);
+        const planeCenter =
+          active.rollDeg === 0
+            ? planeCenterSaw
+            : rotateVecAroundX(planeCenterSaw, -active.rollDeg);
+        const depthLabel = isThrough ? 'through' : `${formatInches(stmt.depth!)} deep`;
+        const cutoutCalloutParts = [
+          `${formatInches(stmt.dx)} × ${formatInches(stmt.dz)} ${depthLabel}`,
+        ];
+        if (active.rollDeg !== 0) {
+          cutoutCalloutParts.push(`rolled ${active.rollDeg}°`);
+        }
+
+        const cutoutPlaneCorners: Vec3[] = [];
+        for (const x of [x0, x1]) {
+          for (const y of [sawY0, sawY1]) {
+            for (const z of [z0, z1]) {
+              cutoutPlaneCorners.push(vec3(x, y, z));
+            }
+          }
+        }
+        const planeSize = computeProjectedPlaneSizeFromSawCorners(
+          cutoutPlaneCorners,
+          active.rollDeg,
+          planeNormal,
+        );
+
+        const cutPlane: CutPlaneMeta = {
+          lineNumber: stmt.lineNumber,
+          stockIndex: active.stockIndex,
+          kind: 'cutout',
+          normal: planeNormal,
+          distance: vecDot(planeNormal, planeCenter),
+          center: planeCenter,
+          explodeOffset: vec3(0, 0, 0),
+          size: planeSize,
+          measuredDistance: stmt.x,
+          miterDeg: 0,
+          bevelDeg: 0,
+          label: cutoutCalloutParts.join(' · '),
+        };
+        cutPlanes.push(cutPlane);
+
+        if (subRes.status === 'unchanged') {
+          diagnostics.push({
+            lineNumber: stmt.lineNumber,
+            severity: 'warning',
+            message: 'cutout cut misses the piece (no material removed)',
+          });
+          const leaf = leafNodes.get(active.key);
+          if (leaf) {
+            leaf.extraPlanes.push(cutPlane);
+          }
+          break;
+        }
+
+        const sawX0 = Math.max(sawBbox.min.x, x0);
+        const sawX1 = Math.min(sawBbox.max.x, x1);
+        const sawZ0 = Math.max(sawBbox.min.z, z0);
+        const sawZ1 = Math.min(sawBbox.max.z, z1);
+        const sawCorners: Vec3[] = [];
+        for (const x of [sawX0, sawX1]) {
+          for (const y of [sawY0, sawY1]) {
+            for (const z of [sawZ0, sawZ1]) {
+              sawCorners.push(vec3(x, y, z));
+            }
+          }
+        }
+        const extents = computeStockExtentsFromSawCorners(sawCorners, active.rollDeg, stockBbox);
+        const faceStr = formatJoineryRollPhrase(active.rollDeg);
+        const stepDescription = `Cutout ${formatInches(stmt.dx)} x ${formatInches(stmt.dz)} ${depthLabel} at ${formatInches(stmt.x)} from ${stmt.xFrom}, ${formatInches(stmt.z)} from ${stmt.zFrom} (${faceStr})`;
+
+        const feature: JoineryFeatureMeta = {
+          kind: 'cutout',
+          lineNumber: stmt.lineNumber,
+          xMin: extents.xMin,
+          xMax: extents.xMax,
+          zMin: extents.zMin,
+          zMax: extents.zMax,
+          depth: effectiveDepth,
+          isThrough,
+          miterDeg: 0,
+          rollDeg: active.rollDeg,
+          stepDescription,
+        };
+
+        active.part = {
+          ...subRes.part,
+          id: active.part.id,
+          sourceLine: active.sourceLine,
+          stockIndex: active.stockIndex,
+          discarded: active.discarded,
+          joineryFeatures: [...(subRes.part.joineryFeatures ?? []), feature],
+        };
+
+        const leaf = leafNodes.get(active.key);
+        if (leaf) {
+          leaf.extraPlanes.push(cutPlane);
         }
         break;
       }

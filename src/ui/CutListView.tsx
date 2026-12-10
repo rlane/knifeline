@@ -412,6 +412,64 @@ function BoardDiagramCard({ board }: { board: BoardCutPlan }) {
                   strokeDasharray="3 2"
                 />
               ))}
+              {seg.joineryOverlays?.map((ov, oIdx) => {
+                const ox = segX + ov.xMin * pxPerInch;
+                const ow = Math.max(2, (ov.xMax - ov.xMin) * pxPerInch);
+                const oy = barY + ov.zMin * barH;
+                const oh = Math.max(2, (ov.zMax - ov.zMin) * barH);
+                const fill = ov.isThrough
+                  ? 'rgba(24, 27, 32, 0.34)'
+                  : 'rgba(120, 53, 15, 0.20)';
+
+                if (ov.kind === 'dado' && ov.miterDeg && Math.abs(ov.miterDeg) > 0.05) {
+                  const boardW = board.rippedWidth ?? board.stockProfile.width;
+                  const minEdgePx = Math.min(ow * 0.2, 2);
+                  const dxSkew = Math.min(
+                    Math.max(0, ow - minEdgePx),
+                    Math.abs(Math.tan((ov.miterDeg * Math.PI) / 180)) * boardW * pxPerInch,
+                  );
+                  const pts =
+                    ov.miterDeg > 0
+                      ? [
+                          `${ox.toFixed(2)},${oy.toFixed(2)}`,
+                          `${(ox + ow - dxSkew).toFixed(2)},${oy.toFixed(2)}`,
+                          `${(ox + ow).toFixed(2)},${(oy + oh).toFixed(2)}`,
+                          `${(ox + dxSkew).toFixed(2)},${(oy + oh).toFixed(2)}`,
+                        ]
+                      : [
+                          `${(ox + dxSkew).toFixed(2)},${oy.toFixed(2)}`,
+                          `${(ox + ow).toFixed(2)},${oy.toFixed(2)}`,
+                          `${(ox + ow - dxSkew).toFixed(2)},${(oy + oh).toFixed(2)}`,
+                          `${ox.toFixed(2)},${(oy + oh).toFixed(2)}`,
+                        ];
+                  return (
+                    <polygon
+                      key={`jo-${oIdx}`}
+                      data-testid="joinery-overlay"
+                      points={pts.join(' ')}
+                      fill={fill}
+                      stroke="#5C2808"
+                      strokeWidth="1.2"
+                      strokeDasharray="3 2"
+                    />
+                  );
+                }
+
+                return (
+                  <rect
+                    key={`jo-${oIdx}`}
+                    data-testid="joinery-overlay"
+                    x={ox}
+                    y={oy}
+                    width={ow}
+                    height={oh}
+                    fill={fill}
+                    stroke="#5C2808"
+                    strokeWidth="1.2"
+                    strokeDasharray="3 2"
+                  />
+                );
+              })}
 
               {availW >= 115 ? (
                 <text

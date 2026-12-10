@@ -1424,4 +1424,141 @@ crosscut 20" miter 30 as flipped`;
     });
     expect(res180.boards[0].steps[1].finishedPartId).toBe('flipped');
   });
+
+  it('populates joineryOverlays and detailed shop checklist steps for dados, rabbets, grooves, and cutouts without polluting end cuts', () => {
+    const dsl = `
+      stock 1x12 8'
+      crosscut 36" as side_panel
+      select side_panel
+      dado 0" width 3/4" depth 3/8"
+      dado 12" width 3/4" depth 3/8"
+      groove 1/4" width 1/4" depth 3/8" from back
+
+      stock 2x4 8'
+      crosscut 36" as cross_beam
+      select cross_beam
+      dado 12" width 3 1/2" depth 3/4" miter 45
+
+      stock 2x4 8'
+      crosscut 24" as fork_stile
+      select fork_stile
+      roll 90
+      cutout x 0" z 1/2" size 3 1/2" 1/2"
+    `;
+    const evalRes = evaluateCutScript(dsl, 0.125);
+    expect(evalRes.diagnostics).toEqual([]);
+
+    const instances: PartInstance[] = [
+      ...makeInstances('side_panel', 1),
+      ...makeInstances('cross_beam', 1),
+      ...makeInstances('fork_stile', 1),
+    ];
+    const cutList = optimizeCutList(evalRes.parts, instances, 0.125);
+
+    // 1x12 board with side_panel
+    const board1x12 = cutList.boards.find((b) => b.stockProfile.label === '1x12')!;
+    expect(board1x12).toBeDefined();
+    expect(board1x12.segments).toHaveLength(1);
+    const sideSeg = board1x12.segments[0];
+    // Dado walls must NOT be mistaken for end-cut miters or secondary trims
+    expect(sideSeg.leftEnd.isSquare).toBe(true);
+    expect(sideSeg.rightEnd.isSquare).toBe(true);
+    expect(sideSeg.joineryOverlays).toHaveLength(3);
+    // End rabbet at 0"..0.75", full width z=0..1
+    expect(sideSeg.joineryOverlays![0]).toMatchObject({
+      kind: 'dado',
+      xMin: 0,
+      xMax: 0.75,
+      zMin: 0,
+      zMax: 1,
+      isThrough: false,
+    });
+    // Interior dado at 12"..12.75", full width z=0..1
+    expect(sideSeg.joineryOverlays![1]).toMatchObject({
+      kind: 'dado',
+      xMin: 12,
+      xMax: 12.75,
+      zMin: 0,
+      zMax: 1,
+      isThrough: false,
+    });
+    // Back groove along full length x=0..36, z=0.25/11.25 .. 0.5/11.25
+    expect(sideSeg.joineryOverlays![2].kind).toBe('groove');
+    expect(sideSeg.joineryOverlays![2].xMin).toBeCloseTo(0, 4);
+    expect(sideSeg.joineryOverlays![2].xMax).toBeCloseTo(36, 4);
+    expect(sideSeg.joineryOverlays![2].zMin).toBeCloseTo(0.25 / 11.25, 4);
+    expect(sideSeg.joineryOverlays![2].zMax).toBeCloseTo(0.5 / 11.25, 4);
+
+    // Detailed steps emitted after crosscut, with finishedPartId on the final step
+    expect(board1x12.steps.map((s) => s.kind)).toEqual(['crosscut', 'dado', 'dado', 'groove']);
+    expect(board1x12.steps[1].description).toBe(
+      'side_panel: End rabbet 3/4" wide x 3/8" deep at left end (top face)',
+    );
+    expect(board1x12.steps[2].description).toBe(
+      'side_panel: Dado 3/4" wide x 3/8" deep at 12" from left end (top face, full width)',
+    );
+    expect(board1x12.steps[3].description).toBe(
+      'side_panel: Groove 1/4" wide x 3/8" deep at 1/4" from back edge (top face, full length)',
+    );
+    expect(board1x12.steps[0].finishedPartId).toBeUndefined();
+    expect(board1x12.steps[3].finishedPartId).toBe('side_panel');
+
+    // 2x4 board containing cross_beam (mitered dado) and fork_stile (rolled through cutout)
+    const board2x4 = cutList.boards.find((b) => b.stockProfile.label === '2x4')!;
+    expect(board2x4).toBeDefined();
+    const beamSeg = board2x4.segments.find((s) => s.partId === 'cross_beam')!;
+    const forkSeg = board2x4.segments.find((s) => s.partId === 'fork_stile')!;
+    // Mitered dado must NOT taint primary end cuts
+    expect(beamSeg.leftEnd.isSquare).toBe(true);
+    expect(beamSeg.rightEnd.isSquare).toBe(true);
+    expect(beamSeg.joineryOverlays).toHaveLength(1);
+    expect(beamSeg.joineryOverlays![0].miterDeg).toBeCloseTo(45, 4);
+
+    expect(forkSeg.joineryOverlays).toHaveLength(1);
+    expect(forkSeg.joineryOverlays![0]).toMatchObject({
+      kind: 'cutout',
+      isThrough: true,
+    });
+    expect(board2x4.steps.some((s) => s.kind === 'dado' && s.description.includes('45 deg miter'))).toBe(true);
+    expect(
+      board2x4.steps.some(
+        (s) =>
+          s.kind === 'cutout' &&
+          s.description.includes('back edge (after Roll 90 deg)'),
+      ),
+    ).toBe(true);
+  });
+
+  it('adjusts top-down mitered dado overlay sign for roll 180 and omits top-down miter for roll 90/270', () => {
+    const dsl = `
+      stock 2x4 8'
+      crosscut 24" as flipped_miter
+      crosscut 24" as edge_miter
+
+      select flipped_miter
+      roll 180
+      dado 10" width 3/4" depth 1/2" miter 45
+
+      select edge_miter
+      roll 90
+      dado 10" width 3/4" depth 1/2" miter 45
+    `;
+    const evalRes = evaluateCutScript(dsl, 0.125);
+    expect(evalRes.diagnostics).toEqual([]);
+
+    const cutList = optimizeCutList(
+      evalRes.parts,
+      [...makeInstances('flipped_miter', 1), ...makeInstances('edge_miter', 1)],
+      0.125,
+    );
+    const segs = cutList.boards.flatMap((b) => b.segments);
+    const flippedSeg = segs.find((s) => s.partId === 'flipped_miter')!;
+    const edgeSeg = segs.find((s) => s.partId === 'edge_miter')!;
+
+    expect(flippedSeg.joineryOverlays).toHaveLength(1);
+    expect(flippedSeg.joineryOverlays![0].miterDeg).toBeCloseTo(-45, 4);
+
+    expect(edgeSeg.joineryOverlays).toHaveLength(1);
+    expect(edgeSeg.joineryOverlays![0].miterDeg).toBeUndefined();
+  });
 });

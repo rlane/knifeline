@@ -281,6 +281,89 @@ export function DslHelpModal({ open, onClose }: DslHelpModalProps) {
                   clause as <code className="font-mono text-[#E08E45]">crosscut</code>.
                 </p>
               </div>
+
+              <div className="px-3.5 py-2.5">
+                <code className="block font-mono text-[12px] text-[#E6E8EC]">
+                  <span className="font-semibold text-[#E08E45]">dado</span>{' '}
+                  <span className="text-[#F2C97D]">&lt;pos&gt;</span>{' '}
+                  <span className="text-[#D9B07E]">width</span>{' '}
+                  <span className="text-[#F2C97D]">&lt;w&gt;</span>{' '}
+                  <span className="text-[#D9B07E]">depth</span>{' '}
+                  <span className="text-[#F2C97D]">&lt;d&gt;</span>{' '}
+                  <span className="text-[#9AA2B1]">
+                    [<span className="text-[#D9B07E]">from left|right</span>] [
+                    <span className="text-[#D9B07E]">miter</span> &lt;deg&gt;]
+                  </span>
+                </code>
+                <p className="mt-1 text-[#B0B7C5]">
+                  Cuts a full-width cross-grain channel into the active top face (respects{' '}
+                  <code className="font-mono text-[#E08E45]">roll</code>) starting{' '}
+                  <code className="font-mono text-[#F2C97D]">&lt;pos&gt;</code> inward from{' '}
+                  <code className="font-mono text-[#D9B07E]">left</code> (default) or{' '}
+                  <code className="font-mono text-[#D9B07E]">right</code> and{' '}
+                  <strong className="font-medium text-[#E6E8EC]">keeps the piece active</strong>.
+                  Use <code className="font-mono text-[#F2C97D]">0&quot;</code> for an end rabbet
+                  or half-lap shoulder, or add{' '}
+                  <code className="font-mono text-[#D9B07E]">miter &lt;deg&gt;</code> for an angled
+                  cross half-lap (exact perpendicular channel width{' '}
+                  <code className="font-mono text-[#F2C97D]">&lt;w&gt;</code>).
+                </p>
+              </div>
+
+              <div className="px-3.5 py-2.5">
+                <code className="block font-mono text-[12px] text-[#E6E8EC]">
+                  <span className="font-semibold text-[#E08E45]">groove</span>{' '}
+                  <span className="text-[#F2C97D]">&lt;pos&gt;</span>{' '}
+                  <span className="text-[#D9B07E]">width</span>{' '}
+                  <span className="text-[#F2C97D]">&lt;w&gt;</span>{' '}
+                  <span className="text-[#D9B07E]">depth</span>{' '}
+                  <span className="text-[#F2C97D]">&lt;d&gt;</span>{' '}
+                  <span className="text-[#9AA2B1]">
+                    [<span className="text-[#D9B07E]">from back|front</span>]
+                  </span>
+                </code>
+                <p className="mt-1 text-[#B0B7C5]">
+                  Cuts a full-length channel running with the grain into the active top face
+                  starting <code className="font-mono text-[#F2C97D]">&lt;pos&gt;</code> from the{' '}
+                  <code className="font-mono text-[#D9B07E]">back</code> (default) or{' '}
+                  <code className="font-mono text-[#D9B07E]">front</code> edge,{' '}
+                  <strong className="font-medium text-[#E6E8EC]">keeping the piece active</strong>.
+                  Use <code className="font-mono text-[#F2C97D]">0&quot;</code> for an edge rabbet
+                  (such as a cabinet back panel rabbet).
+                </p>
+              </div>
+
+              <div className="px-3.5 py-2.5">
+                <code className="block font-mono text-[12px] text-[#E6E8EC]">
+                  <span className="font-semibold text-[#E08E45]">cutout</span>{' '}
+                  <span className="text-[#D9B07E]">x</span>{' '}
+                  <span className="text-[#F2C97D]">&lt;x&gt;</span>{' '}
+                  <span className="text-[#9AA2B1]">
+                    [<span className="text-[#D9B07E]">from left|right</span>]
+                  </span>{' '}
+                  <span className="text-[#D9B07E]">z</span>{' '}
+                  <span className="text-[#F2C97D]">&lt;z&gt;</span>{' '}
+                  <span className="text-[#9AA2B1]">
+                    [<span className="text-[#D9B07E]">from back|front</span>]
+                  </span>{' '}
+                  <span className="text-[#D9B07E]">size</span>{' '}
+                  <span className="text-[#F2C97D]">&lt;dx&gt; &lt;dz&gt;</span>{' '}
+                  <span className="text-[#9AA2B1]">
+                    [<span className="text-[#D9B07E]">depth</span> &lt;d&gt;]
+                  </span>
+                </code>
+                <p className="mt-1 text-[#B0B7C5]">
+                  Removes a rectangular notch, mortise, bridle slot, or corner cutout from the
+                  active top face while{' '}
+                  <strong className="font-medium text-[#E6E8EC]">keeping the piece active</strong>.
+                  Omit <code className="font-mono text-[#D9B07E]">depth</code> for a{' '}
+                  <strong className="font-medium text-[#E6E8EC]">through</strong> cutout through
+                  full thickness, or specify{' '}
+                  <code className="font-mono text-[#D9B07E]">depth &lt;d&gt;</code> for a stopped
+                  pocket. Combine with <code className="font-mono text-[#E08E45]">roll 90</code> to
+                  cut bridle-joint fork slots on the board edge.
+                </p>
+              </div>
             </div>
           </section>
 
@@ -298,8 +381,11 @@ export function DslHelpModal({ open, onClose }: DslHelpModalProps) {
                 After every <code className="font-mono text-[#E08E45]">crosscut</code> and{' '}
                 <code className="font-mono text-[#E08E45]">rip</code>, the remaining board
                 automatically stays active for the next cut — no extra sigils or temporary
-                variables needed. <code className="font-mono text-[#E08E45]">trim</code> and{' '}
-                <code className="font-mono text-[#E08E45]">roll</code> also update the active
+                variables needed. <code className="font-mono text-[#E08E45]">trim</code>,{' '}
+                <code className="font-mono text-[#E08E45]">roll</code>,{' '}
+                <code className="font-mono text-[#E08E45]">dado</code>,{' '}
+                <code className="font-mono text-[#E08E45]">groove</code>, and{' '}
+                <code className="font-mono text-[#E08E45]">cutout</code> also update the active
                 piece in place and leave it active.
               </p>
               <p>
@@ -444,7 +530,10 @@ export function DslHelpModal({ open, onClose }: DslHelpModalProps) {
                 , <code className="font-mono text-[#E08E45]">trim</code>,{' '}
                 <code className="font-mono text-[#E08E45]">crosscut</code>,{' '}
                 <code className="font-mono text-[#E08E45]">rip</code>,{' '}
-                <code className="font-mono text-[#E08E45]">roll</code>). Mix imperial lengths,
+                <code className="font-mono text-[#E08E45]">roll</code>,{' '}
+                <code className="font-mono text-[#E08E45]">dado</code>,{' '}
+                <code className="font-mono text-[#E08E45]">groove</code>,{' '}
+                <code className="font-mono text-[#E08E45]">cutout</code>). Mix imperial lengths,
                 fractions, unitless multipliers, and variables freely; standard precedence applies (
                 <code className="font-mono text-[#D9B07E]">* /</code> before{' '}
                 <code className="font-mono text-[#D9B07E]">+ -</code>, unary{' '}
@@ -691,6 +780,43 @@ export function DslHelpModal({ open, onClose }: DslHelpModalProps) {
                 <span className="text-[#F2C97D]">-1 3/4&quot;</span>{' '}
                 <span className="text-[#D9B07E]">miter</span>{' '}
                 <span className="text-[#F2C97D]">45</span>
+                {'\n\n'}
+                <span className="italic text-[#6A7485]">
+                  # Joinery: dado shelf, back-panel groove, and through corner notch
+                </span>
+                {'\n'}
+                <span className="font-semibold text-[#E08E45]">stock</span>{' '}
+                <span className="text-[#7DD3FC]">1x12</span>{' '}
+                <span className="text-[#F2C97D]">4&apos;</span>
+                {'\n'}
+                <span className="font-semibold text-[#E08E45]">crosscut</span>{' '}
+                <span className="text-[#F2C97D]">36&quot;</span>{' '}
+                <span className="text-[#D9B07E]">as</span> side_panel
+                {'\n'}
+                <span className="font-semibold text-[#E08E45]">select</span> side_panel
+                {'\n'}
+                <span className="font-semibold text-[#E08E45]">dado</span>{' '}
+                <span className="text-[#F2C97D]">12&quot;</span>{' '}
+                <span className="text-[#D9B07E]">width</span>{' '}
+                <span className="text-[#F2C97D]">3/4&quot;</span>{' '}
+                <span className="text-[#D9B07E]">depth</span>{' '}
+                <span className="text-[#F2C97D]">3/8&quot;</span>
+                {'\n'}
+                <span className="font-semibold text-[#E08E45]">groove</span>{' '}
+                <span className="text-[#F2C97D]">1/4&quot;</span>{' '}
+                <span className="text-[#D9B07E]">width</span>{' '}
+                <span className="text-[#F2C97D]">1/4&quot;</span>{' '}
+                <span className="text-[#D9B07E]">depth</span>{' '}
+                <span className="text-[#F2C97D]">3/8&quot;</span>{' '}
+                <span className="text-[#D9B07E]">from</span>{' '}
+                <span className="text-[#D9B07E]">back</span>
+                {'\n'}
+                <span className="font-semibold text-[#E08E45]">cutout</span> x{' '}
+                <span className="text-[#F2C97D]">0&quot;</span> z{' '}
+                <span className="text-[#F2C97D]">0&quot;</span>{' '}
+                <span className="text-[#D9B07E]">size</span>{' '}
+                <span className="text-[#F2C97D]">3 1/2&quot;</span>{' '}
+                <span className="text-[#F2C97D]">1 1/2&quot;</span>
               </code>
             </pre>
           </section>

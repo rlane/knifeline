@@ -369,6 +369,22 @@ export interface BevelLine2D {
   z2: number;
 }
 
+export interface JoineryOverlay2D {
+  kind: 'dado' | 'groove' | 'cutout';
+  /** Longitudinal start in inches [0, cutLength] along the segment */
+  xMin: number;
+  /** Longitudinal end in inches [0, cutLength] along the segment */
+  xMax: number;
+  /** Normalized board-width start [0, 1] (0 = top edge minZ, 1 = bottom edge maxZ) */
+  zMin: number;
+  /** Normalized board-width end [0, 1] */
+  zMax: number;
+  /** True when the joinery cuts all the way through board thickness */
+  isThrough: boolean;
+  /** Optional miter angle in degrees (non-zero for angled dados) */
+  miterDeg?: number;
+}
+
 export interface BoardCutSegment {
   partId: string;
   instanceId?: string;
@@ -386,10 +402,21 @@ export interface BoardCutSegment {
   outline?: OutlinePoint2D[];
   /** Optional dashed inner crease lines for beveled end cuts (x in [0, cutLength], z in [0, 1]) */
   bevelLines?: BevelLine2D[];
+  /** Optional dashed top-down joinery overlays (dados, grooves, cutouts) */
+  joineryOverlays?: JoineryOverlay2D[];
 }
 
 export interface BoardCutStep {
-  kind: 'rip' | 'crosscut' | 'trim' | 'square' | 'roll' | 'use-full';
+  kind:
+    | 'rip'
+    | 'crosscut'
+    | 'trim'
+    | 'square'
+    | 'roll'
+    | 'use-full'
+    | 'dado'
+    | 'groove'
+    | 'cutout';
   /** Clean single-line cut instruction (WinAnsi-safe for jsPDF Helvetica) */
   description: string;
   /** Set ONLY on the final cut that produces a finished piece */

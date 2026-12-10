@@ -1356,3 +1356,332 @@ describe('Variables & Basic Arithmetic in Cut DSL', () => {
     expect(evalCol.parts.get('still_36')!.dimensions.length).toBeCloseTo(36, 4);
   });
 });
+
+describe('Cut DSL joinery commands (dado, groove, cutout)', () => {
+  it('parses all size <dx> <dz> expression formats and keeps x/z usable as variable names', () => {
+    const script = `
+      x = 2"
+      z = 1/2"
+      w = 3"
+      a = 1"
+      b = 1/2"
+      c = 1/4"
+      d = 3/4"
+      joint_depth = 3 1/2"
+      cheek = 1/2"
+
+      stock 2x4 4'
+      crosscut 24" as p1
+      select p1
+      cutout x 0" z 0" size 3 1/2" 1 1/2"
+      cutout x 6" z 0" size 4" 3/4" depth 1/2"
+      cutout x 12" z 1/2" size joint_depth cheek
+      cutout x (x + 16") z z size (w + 1") 2" depth 3/4"
+      cutout x x z z size (a + b) (c + d) depth 1/4"
+    `;
+    const parsed = parseCutScript(script);
+    expect(parsed.diagnostics).toEqual([]);
+    const cutouts = parsed.statements.filter((s) => s.kind === 'cutout');
+    expect(cutouts).toHaveLength(5);
+
+    expect(cutouts[0]).toMatchObject({ x: 0, z: 0, dx: 3.5, dz: 1.5, depth: undefined });
+    expect(cutouts[1]).toMatchObject({ x: 6, z: 0, dx: 4, dz: 0.75, depth: 0.5 });
+    expect(cutouts[2]).toMatchObject({ x: 12, z: 0.5, dx: 3.5, dz: 0.5, depth: undefined });
+    expect(cutouts[3]).toMatchObject({ x: 18, z: 0.5, dx: 4, dz: 2, depth: 0.75 });
+    expect(cutouts[4]).toMatchObject({ x: 2, z: 0.5, dx: 1.5, dz: 1, depth: 0.25 });
+
+    // Confirm x and z variables evaluate cleanly while reserved keywords are rejected
+    const badReserved = parseCutScript(`
+      dado = 1"
+      groove = 1"
+      cutout = 1"
+      width = 1"
+      depth = 1"
+      size = 1"
+    `);
+    expect(badReserved.diagnostics).toHaveLength(6);
+    for (const diag of badReserved.diagnostics) {
+      expect(diag.message).toMatch(/reserved keyword/i);
+    }
+  });
+
+  it('evaluates Worked Example 1: Dado & Rabbet Bookshelf with exact volume and 0 diagnostics', () => {
+    const script = `
+      shelf_t = 3/4"
+      dado_d = 3/8"
+      back_t = 1/4"
+      h = 36"
+
+      stock 1x12 8'
+      crosscut h as side_panel
+      select side_panel
+      dado 0" width shelf_t depth dado_d
+      dado 12" width shelf_t depth dado_d
+      dado 24" width shelf_t depth dado_d
+      dado 0" width shelf_t depth dado_d from right
+      groove 1/4" width back_t depth dado_d from back
+    `;
+    const res = evaluateCutScript(script, 0.125);
+    expect(res.diagnostics).toEqual([]);
+
+    const side = res.parts.get('side_panel')!;
+    expect(side).toBeDefined();
+    expect(side.dimensions.length).toBeCloseTo(36, 4);
+    expect(side.dimensions.thickness).toBeCloseTo(0.75, 4);
+    expect(side.dimensions.width).toBeCloseTo(11.25, 4);
+
+    // Exact carved volume:
+    // Full board: 36 * 0.75 * 11.25
+    // 4 non-overlapping dados (each 0.75 * 0.375 * 11.25)
+    // Plus groove (36 * 0.25 * 0.375) MINUS the 4 overlap squares (each 0.75 * 0.25 * 0.375)
+    const fullVol = 36 * 0.75 * 11.25;
+    const fourDadosVol = 4 * (0.75 * 0.375 * 11.25);
+    const grooveNonOverlapVol = (36 - 4 * 0.75) * 0.25 * 0.375;
+    const expectedVol = fullVol - fourDadosVol - grooveNonOverlapVol;
+    expect(computePartVolume(side)).toBeCloseTo(expectedVol, 4);
+
+    expect(side.joineryFeatures).toHaveLength(5);
+    expect(side.joineryFeatures![0].stepDescription).toBe(
+      'End rabbet 3/4" wide x 3/8" deep at left end (top face)',
+    );
+    expect(side.joineryFeatures![1].stepDescription).toBe(
+      'Dado 3/4" wide x 3/8" deep at 12" from left end (top face, full width)',
+    );
+    expect(side.joineryFeatures![3].stepDescription).toBe(
+      'End rabbet 3/4" wide x 3/8" deep at right end (top face)',
+    );
+    expect(side.joineryFeatures![4].stepDescription).toBe(
+      'Groove 1/4" wide x 3/8" deep at 1/4" from back edge (top face, full length)',
+    );
+  });
+
+  it('evaluates Worked Example 2: Half-Lap Frame & Corner-Notched Leg with exact volumes', () => {
+    const script = `
+      stock 2x4 8'
+      crosscut 24" as rail
+      crosscut 30" as leg
+
+      select rail
+      dado 0" width 3 1/2" depth 3/4"
+      dado 0" width 3 1/2" depth 3/4" from right
+
+      select leg
+      cutout x 0" z 0" size 3 1/2" 1 1/2"
+    `;
+    const res = evaluateCutScript(script, 0.125);
+    expect(res.diagnostics).toEqual([]);
+
+    const rail = res.parts.get('rail')!;
+    const leg = res.parts.get('leg')!;
+    expect(rail).toBeDefined();
+    expect(leg).toBeDefined();
+
+    // Rail: 24 * 1.5 * 3.5 minus two 3.5 * 0.75 * 3.5 half-laps
+    const expectedRailVol = 24 * 1.5 * 3.5 - 2 * (3.5 * 0.75 * 3.5);
+    expect(computePartVolume(rail)).toBeCloseTo(expectedRailVol, 4);
+
+    // Leg: 30 * 1.5 * 3.5 minus through corner notch 3.5 * 1.5 * 1.5
+    const expectedLegVol = 30 * 1.5 * 3.5 - 3.5 * 1.5 * 1.5;
+    expect(computePartVolume(leg)).toBeCloseTo(expectedLegVol, 4);
+    expect(leg.joineryFeatures).toHaveLength(1);
+    expect(leg.joineryFeatures![0].isThrough).toBe(true);
+    expect(leg.joineryFeatures![0].stepDescription).toBe(
+      'Cutout 3 1/2" x 1 1/2" through at 0" from left, 0" from back (top face)',
+    );
+  });
+
+  it('evaluates Worked Example 3: Bridle Joint (roll 180 tenon cheeks, roll 90 fork slot, interior through-slot)', () => {
+    const script = `
+      cheek = 1/2"
+      joint_d = 3 1/2"
+
+      stock 2x4 8'
+      crosscut 24" as tenon_rail
+      crosscut 24" as fork_stile
+      crosscut 24" as slotted_beam
+
+      # Tenon rail: shave both faces via roll 180
+      select tenon_rail
+      dado 0" width joint_d depth cheek
+      roll 180
+      dado 0" width joint_d depth cheek
+
+      # Fork stile: roll 90 onto edge and cut centered through fork slot
+      select fork_stile
+      roll 90
+      cutout x 0" z cheek size joint_d cheek
+
+      # Interior through mortise/slot
+      select slotted_beam
+      cutout x 10" z 1 1/4" size 4" 1"
+    `;
+    const res = evaluateCutScript(script, 0.125);
+    expect(res.diagnostics).toEqual([]);
+
+    const tenonRail = res.parts.get('tenon_rail')!;
+    const forkStile = res.parts.get('fork_stile')!;
+    const slottedBeam = res.parts.get('slotted_beam')!;
+
+    // Tenon rail: 24*1.5*3.5 minus top & bottom cheeks (2 * 3.5 * 0.5 * 3.5)
+    expect(computePartVolume(tenonRail)).toBeCloseTo(24 * 1.5 * 3.5 - 2 * (3.5 * 0.5 * 3.5), 4);
+    expect(tenonRail.joineryFeatures![1].rollDeg).toBe(180);
+    expect(tenonRail.joineryFeatures![1].stepDescription).toContain('bottom face (after Roll 180 deg)');
+
+    // Fork stile: 24*1.5*3.5 minus through slot along full 3.5" width (3.5 * 0.5 * 3.5)
+    expect(computePartVolume(forkStile)).toBeCloseTo(24 * 1.5 * 3.5 - 3.5 * 0.5 * 3.5, 4);
+    expect(forkStile.joineryFeatures![0].rollDeg).toBe(90);
+    expect(forkStile.joineryFeatures![0].isThrough).toBe(true);
+    expect(forkStile.joineryFeatures![0].stepDescription).toBe(
+      'Cutout 3 1/2" x 1/2" through at 0" from left, 1/2" from back (back edge (after Roll 90 deg))',
+    );
+
+    // Interior through slot: 24*1.5*3.5 minus 4 * 1 * 1.5
+    expect(computePartVolume(slottedBeam)).toBeCloseTo(24 * 1.5 * 3.5 - 4 * 1 * 1.5, 4);
+    expect(slottedBeam.joineryFeatures![0].isThrough).toBe(true);
+  });
+
+  it('evaluates Worked Example 4: Mitered Cross Half-Lap with exact perpendicular width volume', () => {
+    const script = `
+      stock 2x4 4'
+      crosscut 36" as cross_beam
+      select cross_beam
+      dado 12" width 3 1/2" depth 3/4" miter 45
+    `;
+    const res = evaluateCutScript(script, 0.125);
+    expect(res.diagnostics).toEqual([]);
+
+    const beam = res.parts.get('cross_beam')!;
+    expect(beam).toBeDefined();
+    // Exact removed volume for perpendicular width w = 3.5" across board width W = 3.5" at 45°:
+    // V_removed = W * d * (w / cos 45°)
+    const expectedVol = 36 * 1.5 * 3.5 - (3.5 * 0.75 * 3.5) / Math.cos(Math.PI / 4);
+    expect(computePartVolume(beam)).toBeCloseTo(expectedVol, 4);
+    expect(beam.joineryFeatures).toHaveLength(1);
+    expect(beam.joineryFeatures![0].miterDeg).toBeCloseTo(45, 6);
+    expect(beam.joineryFeatures![0].stepDescription).toBe(
+      'Dado 3 1/2" wide x 3/4" deep at 12" from left end (top face, 45 deg miter, full width)',
+    );
+  });
+
+  it('supports cutout from right & from front (inline and trailing) plus optional depth', () => {
+    const script = `
+      stock 2x4 6'
+      crosscut 24" as inline_piece
+      crosscut 24" as trailing_piece
+
+      select inline_piece
+      cutout x 2" from right z 1/2" from front size 4" 1" depth 1/2"
+
+      select trailing_piece
+      cutout x 2" z 1/2" size 4" 1" from right from front depth 1/2"
+    `;
+    const res = evaluateCutScript(script, 0.125);
+    expect(res.diagnostics).toEqual([]);
+
+    const pInline = res.parts.get('inline_piece')!;
+    const pTrailing = res.parts.get('trailing_piece')!;
+
+    const expectedVol = 24 * 1.5 * 3.5 - 4 * 1 * 0.5;
+    expect(computePartVolume(pInline)).toBeCloseTo(expectedVol, 4);
+    expect(computePartVolume(pTrailing)).toBeCloseTo(expectedVol, 4);
+
+    // Inline piece starts at stock x=0..24: 2" from right with dx=4" -> [18, 22]; 0.5" from front (z=3.5) with dz=1" -> [2, 3]
+    const f1 = pInline.joineryFeatures![0];
+    expect(f1.xMin).toBeCloseTo(18, 4);
+    expect(f1.xMax).toBeCloseTo(22, 4);
+    expect(f1.zMin).toBeCloseTo(2.0, 4);
+    expect(f1.zMax).toBeCloseTo(3.0, 4);
+    expect(f1.isThrough).toBe(false);
+    expect(f1.stepDescription).toBe(
+      'Cutout 4" x 1" 1/2" deep at 2" from right, 1/2" from front (top face)',
+    );
+
+    // Trailing piece has identical relative feature coordinates
+    const f2 = pTrailing.joineryFeatures![0];
+    expect(f2.xMax - f2.xMin).toBeCloseTo(4, 4);
+    expect(f2.zMin).toBeCloseTo(2.0, 4);
+    expect(f2.zMax).toBeCloseTo(3.0, 4);
+    expect(f2.stepDescription).toBe(f1.stepDescription);
+  });
+
+  it('emits clear diagnostics for invalid joinery syntax, missing active piece, miss warnings, and total-removal errors', () => {
+    // Missing active piece
+    const noActive = parseCutScript(`
+      dado 4" width 3/4" depth 3/8"
+      groove 1/4" width 1/4" depth 3/8"
+      cutout x 0" z 0" size 2" 1"
+    `);
+    expect(noActive.diagnostics).toHaveLength(3);
+    expect(noActive.diagnostics.every((d) => /requires an active piece/i.test(d.message))).toBe(true);
+
+    // Syntax / domain errors
+    const syntaxErrs = parseCutScript(`
+      stock 2x4 4'
+      dado -1" width 3/4" depth 3/8"
+      dado 4" width 0" depth 3/8"
+      dado 4" width 3/4" depth 3/8" miter 85
+      groove 1/4" width 1/4" depth -1/8"
+      cutout x 0" z 0" size 2"
+      cutout x 0" z 0" size 2" 1" depth 0"
+    `);
+    expect(syntaxErrs.diagnostics).toHaveLength(6);
+
+    // Runtime warning (cut misses piece) & runtime error (removes entire piece)
+    const runtimeRes = evaluateCutScript(`
+      stock 2x4 2'
+      crosscut 12" as test_part
+      select test_part
+      dado 20" width 1" depth 1/2"
+      cutout x 0" z 0" size 12" 3 1/2"
+    `);
+    expect(runtimeRes.diagnostics).toHaveLength(2);
+    expect(runtimeRes.diagnostics[0].severity).toBe('warning');
+    expect(runtimeRes.diagnostics[0].message).toMatch(/misses the piece/i);
+    expect(runtimeRes.diagnostics[1].severity).toBe('error');
+    expect(runtimeRes.diagnostics[1].message).toMatch(/removes entire piece/i);
+  });
+
+  it('maps non-through roll 90 to back edge (z in [0, d]), roll 270 to front edge (z in [W-d, W]), and sizes rolled cutPlanes accurately', () => {
+    const script = `
+      stock 2x4 6'
+      crosscut 24" as back_edge_dado
+      crosscut 24" as front_edge_dado
+
+      select back_edge_dado
+      roll 90
+      dado 10" width 2" depth 1"
+      groove 1/4" width 1/2" depth 3/4"
+
+      select front_edge_dado
+      roll 270
+      dado 10" width 2" depth 1"
+    `;
+    const res = evaluateCutScript(script, 0.125);
+    expect(res.diagnostics).toEqual([]);
+
+    const backPart = res.parts.get('back_edge_dado')!;
+    const frontPart = res.parts.get('front_edge_dado')!;
+
+    // Roll 90 carves from stock -Z (back edge, z in [0, 1])
+    const fBackDado = backPart.joineryFeatures![0];
+    expect(fBackDado.zMin).toBeCloseTo(0, 4);
+    expect(fBackDado.zMax).toBeCloseTo(1, 4);
+    expect(fBackDado.stepDescription).toContain('back edge (after Roll 90 deg)');
+
+    // Roll 270 carves from stock +Z (front edge, z in [2.5, 3.5])
+    const fFrontDado = frontPart.joineryFeatures![0];
+    expect(fFrontDado.zMin).toBeCloseTo(2.5, 4);
+    expect(fFrontDado.zMax).toBeCloseTo(3.5, 4);
+    expect(fFrontDado.stepDescription).toContain('front edge (after Roll 270 deg)');
+
+    // Rolled dado CutPlaneMeta (n=(1,0,0), u=(0,0,-1) -> Z, v=(0,1,0) -> Y): width=depth(1"), height=thickness(1.5")
+    const backDadoPlane = res.cutPlanes.find((cp) => cp.lineNumber === 8)!;
+    expect(backDadoPlane.size.width).toBeCloseTo(1, 4);
+    expect(backDadoPlane.size.height).toBeCloseTo(1.5, 4);
+
+    // Rolled groove CutPlaneMeta (n=(0,1,0), u=(0,0,1) -> Z, v=(1,0,0) -> X): width=depth(0.75"), height=length(24")
+    const backGroovePlane = res.cutPlanes.find((cp) => cp.lineNumber === 9)!;
+    expect(backGroovePlane.size.width).toBeCloseTo(0.75, 4);
+    expect(backGroovePlane.size.height).toBeCloseTo(24, 4);
+  });
+});

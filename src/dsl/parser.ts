@@ -9,11 +9,15 @@
  *   trim <left|right> <dist_expr> [miter <deg_expr>] [bevel <deg_expr>]
  *   crosscut <dist_expr> [from left|right] [miter <deg_expr>] [bevel <deg_expr>] [as <nameA>[, <nameB>]]
  *   rip <width_expr> [from front|back] [bevel <deg_expr>] [as <nameA>[, <nameB>]]
+ *   dado <pos_expr> width <w_expr> depth <d_expr> [from left|right] [miter <deg_expr>]
+ *   groove <pos_expr> width <w_expr> depth <d_expr> [from back|front]
+ *   cutout x <x_expr> [from left|right] z <z_expr> [from back|front] size <dx_expr> <dz_expr> [depth <d_expr>]
  */
 
 import type { Diagnostic, StockProfile } from '../types.ts';
 import {
   evaluateNumericExpression,
+  evaluateNumericExpressionPair,
   evaluateNumericExpressionWithUnit,
   type EvaluatedExpr,
   type ExprVarValue,
@@ -81,13 +85,47 @@ export interface RipStatement {
   outB: OutputBinding;
 }
 
+export interface DadoStatement {
+  kind: 'dado';
+  lineNumber: number;
+  position: number;
+  width: number;
+  depth: number;
+  from: 'left' | 'right';
+  miterDeg: number;
+}
+
+export interface GrooveStatement {
+  kind: 'groove';
+  lineNumber: number;
+  position: number;
+  width: number;
+  depth: number;
+  from: 'back' | 'front';
+}
+
+export interface CutoutStatement {
+  kind: 'cutout';
+  lineNumber: number;
+  x: number;
+  xFrom: 'left' | 'right';
+  z: number;
+  zFrom: 'back' | 'front';
+  dx: number;
+  dz: number;
+  depth?: number;
+}
+
 export type DslStatement =
   | StockStatement
   | SelectStatement
   | RollStatement
   | TrimStatement
   | CrosscutStatement
-  | RipStatement;
+  | RipStatement
+  | DadoStatement
+  | GrooveStatement
+  | CutoutStatement;
 
 export interface ParseScriptResult {
   statements: DslStatement[];
@@ -103,10 +141,16 @@ const RESERVED_KEYWORDS = new Set([
   'trim',
   'crosscut',
   'rip',
+  'dado',
+  'groove',
+  'cutout',
   'from',
   'miter',
   'bevel',
   'as',
+  'width',
+  'depth',
+  'size',
 ]);
 const VAR_RESERVED_KEYWORDS = new Set([
   ...RESERVED_KEYWORDS,
@@ -118,6 +162,9 @@ const VAR_RESERVED_KEYWORDS = new Set([
 const TRIM_STOP_KEYWORDS = new Set(['miter', 'bevel']);
 const CROSSCUT_STOP_KEYWORDS = new Set(['from', 'miter', 'bevel']);
 const RIP_STOP_KEYWORDS = new Set(['from', 'bevel']);
+const DADO_STOP_KEYWORDS = new Set(['width', 'depth', 'from', 'miter']);
+const GROOVE_STOP_KEYWORDS = new Set(['width', 'depth', 'from']);
+const CUTOUT_HARD_STOP_KEYWORDS = new Set(['from', 'size', 'depth']);
 
 export function isDiscardedName(name: string): boolean {
   return name === '_' || name.startsWith('_');
@@ -546,6 +593,344 @@ function parseRipLine(
   };
 }
 
+function parseDadoLine(
+  tokens: string[],
+  lineNumber: number,
+  vars: ReadonlyMap<string, ExprVarValue>,
+): DadoStatement {
+  // dado <pos> width <w> depth <d> [from left|right] [miter <deg>]
+  if (tokens.some((t) => t.includes('->') || t.includes('@'))) {
+    throw new Error(LEGACY_SYNTAX_ERROR);
+  }
+  const { raw: posRaw, nextIdx } = consumeExpressionTokens(tokens, 1, DADO_STOP_KEYWORDS);
+  let idx = nextIdx;
+
+  if (!posRaw) {
+    throw new Error('Missing dado position (syntax: dado <pos> width <w> depth <d> [from left|right] [miter <deg>])');
+  }
+  const position = evaluateNumericExpressionWithUnit(posRaw, vars, 'length').value;
+  if (position < 0) {
+    throw new Error(`Dado position must be non-negative (got ${position}")`);
+  }
+
+  let width: number | undefined;
+  let depth: number | undefined;
+  let from: 'left' | 'right' = 'left';
+  let miterDeg = 0;
+  let seenWidth = false;
+  let seenDepth = false;
+  let seenFrom = false;
+  let seenMiter = false;
+
+  while (idx < tokens.length) {
+    const kw = tokens[idx].toLowerCase();
+    if (kw === 'width') {
+      if (seenWidth) throw new Error('Duplicate "width" clause');
+      seenWidth = true;
+      const parsed = consumeExpressionTokens(tokens, idx + 1, DADO_STOP_KEYWORDS);
+      if (!parsed.raw) throw new Error('Expected length expression after "width"');
+      width = evaluateNumericExpressionWithUnit(parsed.raw, vars, 'length').value;
+      if (width <= 0) {
+        throw new Error(`Dado width must be positive (got ${width}")`);
+      }
+      idx = parsed.nextIdx;
+    } else if (kw === 'depth') {
+      if (seenDepth) throw new Error('Duplicate "depth" clause');
+      seenDepth = true;
+      const parsed = consumeExpressionTokens(tokens, idx + 1, DADO_STOP_KEYWORDS);
+      if (!parsed.raw) throw new Error('Expected length expression after "depth"');
+      depth = evaluateNumericExpressionWithUnit(parsed.raw, vars, 'length').value;
+      if (depth <= 0) {
+        throw new Error(`Dado depth must be positive (got ${depth}")`);
+      }
+      idx = parsed.nextIdx;
+    } else if (kw === 'from') {
+      if (seenFrom) throw new Error('Duplicate "from" clause');
+      seenFrom = true;
+      const dir = tokens[idx + 1]?.toLowerCase();
+      if (dir !== 'left' && dir !== 'right') {
+        throw new Error(`Invalid dado direction "${tokens[idx + 1] ?? ''}": expected "left" or "right"`);
+      }
+      from = dir;
+      idx += 2;
+    } else if (kw === 'miter') {
+      if (seenMiter) throw new Error('Duplicate "miter" clause');
+      seenMiter = true;
+      const parsed = consumeAngleArg(tokens, idx + 1, 'miter', DADO_STOP_KEYWORDS, vars);
+      miterDeg = parsed.deg;
+      idx = parsed.nextIdx;
+    } else {
+      throw new Error(`Unexpected token "${tokens[idx]}" in dado command`);
+    }
+  }
+
+  if (width === undefined) {
+    throw new Error('Missing required "width <w>" clause in dado command');
+  }
+  if (depth === undefined) {
+    throw new Error('Missing required "depth <d>" clause in dado command');
+  }
+
+  return {
+    kind: 'dado',
+    lineNumber,
+    position,
+    width,
+    depth,
+    from,
+    miterDeg,
+  };
+}
+
+function parseGrooveLine(
+  tokens: string[],
+  lineNumber: number,
+  vars: ReadonlyMap<string, ExprVarValue>,
+): GrooveStatement {
+  // groove <pos> width <w> depth <d> [from back|front]
+  if (tokens.some((t) => t.includes('->') || t.includes('@'))) {
+    throw new Error(LEGACY_SYNTAX_ERROR);
+  }
+  const { raw: posRaw, nextIdx } = consumeExpressionTokens(tokens, 1, GROOVE_STOP_KEYWORDS);
+  let idx = nextIdx;
+
+  if (!posRaw) {
+    throw new Error('Missing groove position (syntax: groove <pos> width <w> depth <d> [from back|front])');
+  }
+  const position = evaluateNumericExpressionWithUnit(posRaw, vars, 'length').value;
+  if (position < 0) {
+    throw new Error(`Groove position must be non-negative (got ${position}")`);
+  }
+
+  let width: number | undefined;
+  let depth: number | undefined;
+  let from: 'back' | 'front' = 'back';
+  let seenWidth = false;
+  let seenDepth = false;
+  let seenFrom = false;
+
+  while (idx < tokens.length) {
+    const kw = tokens[idx].toLowerCase();
+    if (kw === 'width') {
+      if (seenWidth) throw new Error('Duplicate "width" clause');
+      seenWidth = true;
+      const parsed = consumeExpressionTokens(tokens, idx + 1, GROOVE_STOP_KEYWORDS);
+      if (!parsed.raw) throw new Error('Expected length expression after "width"');
+      width = evaluateNumericExpressionWithUnit(parsed.raw, vars, 'length').value;
+      if (width <= 0) {
+        throw new Error(`Groove width must be positive (got ${width}")`);
+      }
+      idx = parsed.nextIdx;
+    } else if (kw === 'depth') {
+      if (seenDepth) throw new Error('Duplicate "depth" clause');
+      seenDepth = true;
+      const parsed = consumeExpressionTokens(tokens, idx + 1, GROOVE_STOP_KEYWORDS);
+      if (!parsed.raw) throw new Error('Expected length expression after "depth"');
+      depth = evaluateNumericExpressionWithUnit(parsed.raw, vars, 'length').value;
+      if (depth <= 0) {
+        throw new Error(`Groove depth must be positive (got ${depth}")`);
+      }
+      idx = parsed.nextIdx;
+    } else if (kw === 'from') {
+      if (seenFrom) throw new Error('Duplicate "from" clause');
+      seenFrom = true;
+      const dir = tokens[idx + 1]?.toLowerCase();
+      if (dir !== 'back' && dir !== 'front') {
+        throw new Error(`Invalid groove edge "${tokens[idx + 1] ?? ''}": expected "back" or "front"`);
+      }
+      from = dir;
+      idx += 2;
+    } else {
+      throw new Error(`Unexpected token "${tokens[idx]}" in groove command`);
+    }
+  }
+
+  if (width === undefined) {
+    throw new Error('Missing required "width <w>" clause in groove command');
+  }
+  if (depth === undefined) {
+    throw new Error('Missing required "depth <d>" clause in groove command');
+  }
+
+  return {
+    kind: 'groove',
+    lineNumber,
+    position,
+    width,
+    depth,
+    from,
+  };
+}
+
+function endsWithBinaryOp(token: string | undefined): boolean {
+  if (!token) return false;
+  const last = token[token.length - 1];
+  return last === '+' || last === '-' || last === '*' || last === '/';
+}
+
+function consumeCutoutClauseTokens(
+  tokens: string[],
+  startIdx: number,
+  softAxisStops: ReadonlySet<string>,
+  vars: ReadonlyMap<string, ExprVarValue>,
+): { raw: string; nextIdx: number } {
+  const parts: string[] = [];
+  let idx = startIdx;
+  let parenDepth = 0;
+
+  while (idx < tokens.length) {
+    const tok = tokens[idx];
+    const lower = tok.toLowerCase();
+
+    if (parenDepth === 0) {
+      if (CUTOUT_HARD_STOP_KEYWORDS.has(lower)) {
+        break;
+      }
+      if (
+        softAxisStops.has(lower) &&
+        !endsWithBinaryOp(parts[parts.length - 1]) &&
+        (parts.length > 0 || !vars.has(tok))
+      ) {
+        break;
+      }
+    }
+
+    for (let c = 0; c < tok.length; c++) {
+      if (tok[c] === '(') parenDepth += 1;
+      else if (tok[c] === ')') parenDepth = Math.max(0, parenDepth - 1);
+    }
+
+    parts.push(tok);
+    idx += 1;
+  }
+
+  return { raw: parts.join(' '), nextIdx: idx };
+}
+
+function parseCutoutLine(
+  tokens: string[],
+  lineNumber: number,
+  vars: ReadonlyMap<string, ExprVarValue>,
+): CutoutStatement {
+  // cutout x <x> [from left|right] z <z> [from back|front] size <dx> <dz> [depth <d>]
+  // Also accepts trailing `from left|right` and/or `from back|front` after `size <dx> <dz>`.
+  if (tokens.some((t) => t.includes('->') || t.includes('@'))) {
+    throw new Error(LEGACY_SYNTAX_ERROR);
+  }
+
+  let idx = 1;
+  let xVal: number | undefined;
+  let zVal: number | undefined;
+  let dxVal: number | undefined;
+  let dzVal: number | undefined;
+  let depthVal: number | undefined;
+  let xFrom: 'left' | 'right' = 'left';
+  let zFrom: 'back' | 'front' = 'back';
+  let seenX = false;
+  let seenZ = false;
+  let seenXFrom = false;
+  let seenZFrom = false;
+  let seenSize = false;
+  let seenDepth = false;
+
+  while (idx < tokens.length) {
+    const kw = tokens[idx].toLowerCase();
+    if (kw === 'x') {
+      if (seenX) throw new Error('Duplicate "x" clause in cutout command');
+      seenX = true;
+      const parsed = consumeCutoutClauseTokens(tokens, idx + 1, new Set(['z']), vars);
+      if (!parsed.raw) throw new Error('Expected length expression after "x"');
+      xVal = evaluateNumericExpressionWithUnit(parsed.raw, vars, 'length').value;
+      if (xVal < 0) {
+        throw new Error(`Cutout x position must be non-negative (got ${xVal}")`);
+      }
+      idx = parsed.nextIdx;
+    } else if (kw === 'z') {
+      if (seenZ) throw new Error('Duplicate "z" clause in cutout command');
+      seenZ = true;
+      const parsed = consumeCutoutClauseTokens(tokens, idx + 1, new Set(['x']), vars);
+      if (!parsed.raw) throw new Error('Expected length expression after "z"');
+      zVal = evaluateNumericExpressionWithUnit(parsed.raw, vars, 'length').value;
+      if (zVal < 0) {
+        throw new Error(`Cutout z position must be non-negative (got ${zVal}")`);
+      }
+      idx = parsed.nextIdx;
+    } else if (kw === 'from') {
+      const dir = tokens[idx + 1]?.toLowerCase();
+      if (dir === 'left' || dir === 'right') {
+        if (seenXFrom) throw new Error('Duplicate "from left|right" clause in cutout command');
+        seenXFrom = true;
+        xFrom = dir;
+        idx += 2;
+      } else if (dir === 'back' || dir === 'front') {
+        if (seenZFrom) throw new Error('Duplicate "from back|front" clause in cutout command');
+        seenZFrom = true;
+        zFrom = dir;
+        idx += 2;
+      } else {
+        throw new Error(
+          `Invalid cutout direction "${tokens[idx + 1] ?? ''}": expected "left", "right", "back", or "front"`,
+        );
+      }
+    } else if (kw === 'size') {
+      if (seenSize) throw new Error('Duplicate "size" clause in cutout command');
+      seenSize = true;
+      const softStops = new Set<string>();
+      if (!seenX) softStops.add('x');
+      if (!seenZ) softStops.add('z');
+      const parsed = consumeCutoutClauseTokens(tokens, idx + 1, softStops, vars);
+      if (!parsed.raw) throw new Error('Expected "<dx> <dz>" after "size"');
+      const [dxExpr, dzExpr] = evaluateNumericExpressionPair(parsed.raw, vars, 'length');
+      dxVal = dxExpr.value;
+      dzVal = dzExpr.value;
+      if (dxVal <= 0) {
+        throw new Error(`Cutout dx size must be positive (got ${dxVal}")`);
+      }
+      if (dzVal <= 0) {
+        throw new Error(`Cutout dz size must be positive (got ${dzVal}")`);
+      }
+      idx = parsed.nextIdx;
+    } else if (kw === 'depth') {
+      if (seenDepth) throw new Error('Duplicate "depth" clause in cutout command');
+      seenDepth = true;
+      const softStops = new Set<string>();
+      if (!seenX) softStops.add('x');
+      if (!seenZ) softStops.add('z');
+      const parsed = consumeCutoutClauseTokens(tokens, idx + 1, softStops, vars);
+      if (!parsed.raw) throw new Error('Expected length expression after "depth"');
+      depthVal = evaluateNumericExpressionWithUnit(parsed.raw, vars, 'length').value;
+      if (depthVal <= 0) {
+        throw new Error(`Cutout depth must be positive (got ${depthVal}")`);
+      }
+      idx = parsed.nextIdx;
+    } else {
+      throw new Error(`Unexpected token "${tokens[idx]}" in cutout command`);
+    }
+  }
+
+  if (xVal === undefined) {
+    throw new Error('Missing required "x <pos>" clause in cutout command');
+  }
+  if (zVal === undefined) {
+    throw new Error('Missing required "z <pos>" clause in cutout command');
+  }
+  if (dxVal === undefined || dzVal === undefined) {
+    throw new Error('Missing required "size <dx> <dz>" clause in cutout command');
+  }
+
+  return {
+    kind: 'cutout',
+    lineNumber,
+    x: xVal,
+    xFrom,
+    z: zVal,
+    zFrom,
+    dx: dxVal,
+    dz: dzVal,
+    depth: depthVal,
+  };
+}
+
 /**
  * Parse a Cut DSL script into AST statements and run static checks:
  * - Calling `roll`/`trim`/`crosscut`/`rip` with no active piece
@@ -617,9 +1002,18 @@ export function parseCutScript(
         case 'rip':
           stmt = parseRipLine(cleaned, lineNumber, vars);
           break;
+        case 'dado':
+          stmt = parseDadoLine(tokens, lineNumber, vars);
+          break;
+        case 'groove':
+          stmt = parseGrooveLine(tokens, lineNumber, vars);
+          break;
+        case 'cutout':
+          stmt = parseCutoutLine(tokens, lineNumber, vars);
+          break;
         default:
           throw new Error(
-            `Unknown command "${tokens[0]}" (expected stock, select, roll, trim, crosscut, rip, or variable assignment)`,
+            `Unknown command "${tokens[0]}" (expected stock, select, roll, trim, crosscut, rip, dado, groove, cutout, or variable assignment)`,
           );
       }
       parsedStatements.push(stmt);
@@ -707,16 +1101,19 @@ export function parseCutScript(
         break;
       }
 
-      case 'trim': {
+      case 'trim':
+      case 'dado':
+      case 'groove':
+      case 'cutout': {
         if (!hasActive) {
           diagnostics.push({
             lineNumber: stmt.lineNumber,
             severity: 'error',
-            message: `trim requires an active piece; declare 'stock' or 'select' a piece first`,
+            message: `${stmt.kind} requires an active piece; declare 'stock' or 'select' a piece first`,
           });
           continue;
         }
-        // trim preserves active piece in place
+        // trim/dado/groove/cutout preserve active piece in place
         validStatements.push(stmt);
         break;
       }

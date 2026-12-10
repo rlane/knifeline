@@ -31,7 +31,17 @@ import {
 } from '../viewport/CutPreviewScene';
 import { DslHelpModal } from './DslHelpModal';
 
-const PRIMARY_KEYWORDS = new Set(['stock', 'select', 'roll', 'trim', 'crosscut', 'rip']);
+const PRIMARY_KEYWORDS = new Set([
+  'stock',
+  'select',
+  'roll',
+  'trim',
+  'crosscut',
+  'rip',
+  'dado',
+  'groove',
+  'cutout',
+]);
 const MODIFIER_KEYWORDS = new Set([
   'from',
   'left',
@@ -41,6 +51,9 @@ const MODIFIER_KEYWORDS = new Set([
   'miter',
   'bevel',
   'as',
+  'width',
+  'depth',
+  'size',
 ]);
 
 const cutDslLanguage = StreamLanguage.define({
@@ -227,6 +240,13 @@ function summarizePartEndCuts(part: ConvexPart): string | null {
 
   for (const face of part.faces) {
     if (face.origin !== 'cut' || !face.cutMeta) continue;
+    if (
+      face.cutMeta.kind === 'dado' ||
+      face.cutMeta.kind === 'groove' ||
+      face.cutMeta.kind === 'cutout'
+    ) {
+      continue;
+    }
     if (face.normal.x < bestLeftX) {
       bestLeftX = face.normal.x;
       leftCut = face.cutMeta;
@@ -262,6 +282,13 @@ function summarizePartEndCuts(part: ConvexPart): string | null {
   // Fallback: check any angled rip bevel cut face
   for (const face of part.faces) {
     if (face.origin === 'cut' && face.cutMeta) {
+      if (
+        face.cutMeta.kind === 'dado' ||
+        face.cutMeta.kind === 'groove' ||
+        face.cutMeta.kind === 'cutout'
+      ) {
+        continue;
+      }
       const label = formatSingleAngleCut(face.cutMeta);
       if (label) return label;
     }

@@ -84,6 +84,8 @@ const KEPT_WOOD_HEX = 0xd9b07e;
 const DISCARDED_HEX = 0x6b7280;
 const AMBER_HEX = 0xe08e45;
 const AMBER_EDGE_HEX = 0xf5a962;
+const JOINERY_HEX = 0x38bdf8;
+const JOINERY_EDGE_HEX = 0x7dd3fc;
 const EDGE_DARK_HEX = 0x1b1f26;
 const EDGE_DISCARDED_HEX = 0x94a3b8;
 
@@ -181,6 +183,8 @@ export class CutPreviewScene {
   private readonly selectedEdgeMaterial: THREE.LineBasicMaterial;
   private readonly cutPlaneFillMaterial: THREE.MeshBasicMaterial;
   private readonly cutPlaneOutlineMaterial: THREE.LineBasicMaterial;
+  private readonly joineryPlaneFillMaterial: THREE.MeshBasicMaterial;
+  private readonly joineryPlaneOutlineMaterial: THREE.LineBasicMaterial;
 
   // Picking & animation state
   private readonly raycaster = new THREE.Raycaster();
@@ -344,6 +348,24 @@ export class CutPreviewScene {
       color: AMBER_EDGE_HEX,
       transparent: true,
       opacity: 0.92,
+      depthWrite: false,
+    });
+
+    this.joineryPlaneFillMaterial = new THREE.MeshBasicMaterial({
+      color: JOINERY_HEX,
+      transparent: true,
+      opacity: 0.3,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+
+    this.joineryPlaneOutlineMaterial = new THREE.LineBasicMaterial({
+      color: JOINERY_EDGE_HEX,
+      transparent: true,
+      opacity: 0.95,
       depthWrite: false,
     });
 
@@ -644,6 +666,8 @@ export class CutPreviewScene {
     this.selectedEdgeMaterial.dispose();
     this.cutPlaneFillMaterial.dispose();
     this.cutPlaneOutlineMaterial.dispose();
+    this.joineryPlaneFillMaterial.dispose();
+    this.joineryPlaneOutlineMaterial.dispose();
     this.orbitPivot.geometry.dispose();
     this.orbitPivot.material.dispose();
 
@@ -790,17 +814,32 @@ export class CutPreviewScene {
 
     const basis = new THREE.Matrix4().makeBasis(uAxis, vAxis, n);
 
-    // Give the slicing plane generous visual overhang around the board cross-section
-    const quadWidth = Math.max(cutPlane.size.width + 2.5, 6);
-    const quadHeight = Math.max(cutPlane.size.height + 3.0, 5.5);
+    const isJoinery =
+      cutPlane.kind === 'dado' ||
+      cutPlane.kind === 'groove' ||
+      cutPlane.kind === 'cutout';
+
+    // Give slicing planes generous overhang; keep joinery highlights tightly fitted
+    const quadWidth = isJoinery
+      ? Math.max(cutPlane.size.width + 0.4, 0.75)
+      : Math.max(cutPlane.size.width + 2.5, 6);
+    const quadHeight = isJoinery
+      ? Math.max(cutPlane.size.height + 0.4, 0.75)
+      : Math.max(cutPlane.size.height + 3.0, 5.5);
 
     const planeGeo = new THREE.PlaneGeometry(quadWidth, quadHeight);
-    const planeMesh = new THREE.Mesh(planeGeo, this.cutPlaneFillMaterial);
+    const planeMesh = new THREE.Mesh(
+      planeGeo,
+      isJoinery ? this.joineryPlaneFillMaterial : this.cutPlaneFillMaterial,
+    );
     planeMesh.renderOrder = 5;
     planeMesh.raycast = () => {};
 
     const outlineGeo = new THREE.EdgesGeometry(planeGeo);
-    const outline = new THREE.LineSegments(outlineGeo, this.cutPlaneOutlineMaterial);
+    const outline = new THREE.LineSegments(
+      outlineGeo,
+      isJoinery ? this.joineryPlaneOutlineMaterial : this.cutPlaneOutlineMaterial,
+    );
     outline.renderOrder = 6;
     outline.raycast = () => {};
 

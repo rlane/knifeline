@@ -72,6 +72,8 @@ const COLORS = {
   amberBg: [254, 243, 199] as Rgb,
   woodFill: [245, 230, 211] as Rgb,
   woodStroke: [120, 53, 15] as Rgb,
+  joineryFill: [233, 211, 184] as Rgb,
+  joineryThroughFill: [215, 222, 232] as Rgb,
   trackBg: [226, 232, 240] as Rgb,
   hatchStroke: [203, 213, 225] as Rgb,
   yieldGreen: [21, 128, 61] as Rgb,
@@ -1244,6 +1246,52 @@ function drawBoardDiagramCard(
           segX + bl.x2 * pxPerInch,
           barY + bl.z2 * barH,
         );
+      }
+      doc.setLineDashPattern([], 0);
+    }
+
+    // Crisp dashed top-down joinery overlays (dados, grooves, rabbets, cutouts)
+    if (seg.joineryOverlays && seg.joineryOverlays.length > 0) {
+      setDraw(doc, COLORS.woodStroke);
+      doc.setLineWidth(0.009);
+      doc.setLineDashPattern([0.04, 0.025], 0);
+      for (const ov of seg.joineryOverlays) {
+        const ox = segX + ov.xMin * pxPerInch;
+        const ow = Math.max(0.015, (ov.xMax - ov.xMin) * pxPerInch);
+        const oy = barY + ov.zMin * barH;
+        const oh = Math.max(0.015, (ov.zMax - ov.zMin) * barH);
+        setFill(doc, ov.isThrough ? COLORS.joineryThroughFill : COLORS.joineryFill);
+
+        if (ov.kind === 'dado' && ov.miterDeg && Math.abs(ov.miterDeg) > 0.05) {
+          const boardW = board.rippedWidth ?? board.stockProfile.width;
+          const minEdgeIn = Math.min(ow * 0.2, 0.015);
+          const dxSkew = Math.min(
+            Math.max(0, ow - minEdgeIn),
+            Math.abs(Math.tan((ov.miterDeg * Math.PI) / 180)) * boardW * pxPerInch,
+          );
+          const pts =
+            ov.miterDeg > 0
+              ? [
+                  { x: ox, y: oy },
+                  { x: ox + ow - dxSkew, y: oy },
+                  { x: ox + ow, y: oy + oh },
+                  { x: ox + dxSkew, y: oy + oh },
+                ]
+              : [
+                  { x: ox + dxSkew, y: oy },
+                  { x: ox + ow, y: oy },
+                  { x: ox + ow - dxSkew, y: oy + oh },
+                  { x: ox, y: oy + oh },
+                ];
+          const deltas = [
+            [pts[1].x - pts[0].x, pts[1].y - pts[0].y],
+            [pts[2].x - pts[1].x, pts[2].y - pts[1].y],
+            [pts[3].x - pts[2].x, pts[3].y - pts[2].y],
+          ];
+          doc.lines(deltas, pts[0].x, pts[0].y, [1, 1], 'FD', true);
+        } else {
+          doc.rect(ox, oy, ow, oh, 'FD');
+        }
       }
       doc.setLineDashPattern([], 0);
     }

@@ -395,30 +395,10 @@ function combineDivUnits(a: ExprUnit, b: ExprUnit): ExprUnit {
   return b === 'scalar' ? a : b;
 }
 
-/**
- * Evaluate a Cut DSL numeric expression and return both its value and inferred unit tag
- * (`'length' | 'angle' | 'scalar'`).
- *
- * Throws a clear Error on syntax error, undefined variable, division by zero,
- * mixed length/angle arithmetic, disallowed unit for `mode`, or non-finite result.
- */
-export function evaluateNumericExpressionWithUnit(
-  raw: string,
+function createExprParser(
+  tokens: Token[],
   vars: ReadonlyMap<string, ExprVarValue>,
-  mode: ExprMode = 'any',
-): EvaluatedExpr {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    throw new Error(
-      mode === 'length'
-        ? 'Empty length expression'
-        : mode === 'angle'
-          ? 'Empty angle expression'
-          : 'Empty expression',
-    );
-  }
-
-  const tokens = tokenize(trimmed, mode);
+): { peek: () => Token; parseExpr: () => EvaluatedExpr } {
   let idx = 0;
 
   const peek = (): Token => tokens[idx];
@@ -514,27 +494,89 @@ export function evaluateNumericExpressionWithUnit(
     throw new Error(`Unexpected operator "${tok.op}"`);
   };
 
-  const result = parseExpr();
-  const trailing = peek();
-  if (trailing.kind !== 'eof') {
-    throw new Error(`Unexpected token "${trailing.raw}"`);
-  }
+  return { peek, parseExpr };
+}
 
+function finalizeEvaluatedExpr(result: EvaluatedExpr, mode: ExprMode): EvaluatedExpr {
   if (!Number.isFinite(result.value)) {
     throw new Error('Expression evaluates to a non-finite number');
   }
-
   if (mode === 'length' && result.unit === 'angle') {
     throw new Error('Cannot use angle expression as a length');
   }
   if (mode === 'angle' && result.unit === 'length') {
     throw new Error('Cannot use length expression as an angle');
   }
-
   return {
     value: normalizeZero(result.value),
     unit: result.unit,
   };
+}
+
+/**
+ * Evaluate a Cut DSL numeric expression and return both its value and inferred unit tag
+ * (`'length' | 'angle' | 'scalar'`).
+ *
+ * Throws a clear Error on syntax error, undefined variable, division by zero,
+ * mixed length/angle arithmetic, disallowed unit for `mode`, or non-finite result.
+ */
+export function evaluateNumericExpressionWithUnit(
+  raw: string,
+  vars: ReadonlyMap<string, ExprVarValue>,
+  mode: ExprMode = 'any',
+): EvaluatedExpr {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new Error(
+      mode === 'length'
+        ? 'Empty length expression'
+        : mode === 'angle'
+          ? 'Empty angle expression'
+          : 'Empty expression',
+    );
+  }
+
+  const tokens = tokenize(trimmed, mode);
+  const { peek, parseExpr } = createExprParser(tokens, vars);
+
+  const result = parseExpr();
+  const trailing = peek();
+  if (trailing.kind !== 'eof') {
+    throw new Error(`Unexpected token "${trailing.raw}"`);
+  }
+
+  return finalizeEvaluatedExpr(result, mode);
+}
+
+/**
+ * Evaluate two adjacent whitespace-separated Cut DSL numeric expressions (e.g. `size <dx> <dz>`).
+ * Handles mixed numbers (`3 1/2" 1 1/2"`), fractions (`4" 3/4"`), variables (`joint_depth cheek`),
+ * and parenthesized or binary expressions (`(w + 1") 2"`, `(a + b) (c + d)`).
+ */
+export function evaluateNumericExpressionPair(
+  raw: string,
+  vars: ReadonlyMap<string, ExprVarValue>,
+  mode: ExprMode = 'length',
+): [EvaluatedExpr, EvaluatedExpr] {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new Error('Expected two size expressions "<dx> <dz>"');
+  }
+
+  const tokens = tokenize(trimmed, mode);
+  const { peek, parseExpr } = createExprParser(tokens, vars);
+
+  const first = parseExpr();
+  if (peek().kind === 'eof') {
+    throw new Error('Expected two size expressions "<dx> <dz>" (got only one)');
+  }
+  const second = parseExpr();
+  const trailing = peek();
+  if (trailing.kind !== 'eof') {
+    throw new Error(`Unexpected token "${trailing.raw}" in size clause`);
+  }
+
+  return [finalizeEvaluatedExpr(first, mode), finalizeEvaluatedExpr(second, mode)];
 }
 
 /**

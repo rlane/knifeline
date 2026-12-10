@@ -24,6 +24,8 @@ import type {
   CutListResult,
   EndCutSpec,
   Face,
+  JoineryFeatureMeta,
+  JoineryOverlay2D,
   OutlinePoint2D,
   PartInstance,
   PartsScheduleRow,
@@ -196,6 +198,11 @@ function isNegativeTrimFace(face: Face): boolean {
   );
 }
 
+function isJoineryCutFace(face: Face): boolean {
+  const k = face.cutMeta?.kind;
+  return k === 'dado' || k === 'groove' || k === 'cutout';
+}
+
 function isBetterPrimaryEndFace(candidate: Face, current: Face): boolean {
   const candAbsX = Math.abs(candidate.normal.x);
   const currAbsX = Math.abs(current.normal.x);
@@ -217,8 +224,9 @@ function isBetterPrimaryEndFace(candidate: Face, current: Face): boolean {
 }
 
 function selectEndFace(faces: Face[], side: 'left' | 'right'): Face | null {
-  const candidates = faces.filter((face) =>
-    side === 'left' ? face.normal.x < -0.1 : face.normal.x > 0.1,
+  const candidates = faces.filter(
+    (face) =>
+      !isJoineryCutFace(face) && (side === 'left' ? face.normal.x < -0.1 : face.normal.x > 0.1),
   );
   if (candidates.length === 0) {
     return null;
@@ -266,9 +274,14 @@ function extractPartEndCuts(part: ConvexPart): {
   const rightFace = selectEndFace(part.faces, 'right');
 
   const secondaryTrims: SecondaryTrimSpec[] = [];
+  const seenSecondaryKeys = new Set<string>();
+  const leftLine = leftFace?.cutMeta?.lineNumber;
+  const rightLine = rightFace?.cutMeta?.lineNumber;
+
   for (let i = 0; i < part.faces.length; i++) {
     const face = part.faces[i];
     if (face.origin !== 'cut') continue;
+    if (isJoineryCutFace(face)) continue;
     if (face === leftFace || face === rightFace) continue;
 
     let side: 'left' | 'right' | null = null;
@@ -279,10 +292,24 @@ function extractPartEndCuts(part: ConvexPart): {
     }
     if (!side) continue;
 
+    // Multi-cell parts (e.g. grooved/notched boards) split a single end-cut plane
+    // across multiple convex cells; skip co-origin fragments of the primary end cuts
+    // and deduplicate secondary trims by (side, lineNumber).
+    const faceLine = face.cutMeta?.lineNumber;
+    if (side === 'left' && leftLine !== undefined && faceLine === leftLine) continue;
+    if (side === 'right' && rightLine !== undefined && faceLine === rightLine) continue;
+
+    const lineNumber = faceLine ?? Number.MAX_SAFE_INTEGER;
+    if (faceLine !== undefined) {
+      const dedupKey = `${side}:${faceLine}`;
+      if (seenSecondaryKeys.has(dedupKey)) continue;
+      seenSecondaryKeys.add(dedupKey);
+    }
+
     secondaryTrims.push({
       side,
       distance: face.cutMeta?.kind === 'trim' ? face.cutMeta.distance : undefined,
-      lineNumber: face.cutMeta?.lineNumber ?? Number.MAX_SAFE_INTEGER,
+      lineNumber,
       rollDeg: normalizeRollAngle(face.cutMeta?.rollDeg),
       spec: faceToEndCutSpec(face, side),
     });
@@ -474,7 +501,12 @@ export function extractTopDownOutline(
   const bevelLines: BevelLine2D[] = [];
   for (let fi = 0; fi < part.faces.length; fi++) {
     const face = part.faces[fi];
-    if (face.origin !== 'cut' || Math.abs(face.normal.x) <= 0.1 || face.vertices.length < 3) {
+    if (
+      face.origin !== 'cut' ||
+      isJoineryCutFace(face) ||
+      Math.abs(face.normal.x) <= 0.1 ||
+      face.vertices.length < 3
+    ) {
       continue;
     }
     const hasNormalTiltY = Math.abs(face.normal.y) > 1e-3;
@@ -526,6 +558,56 @@ export function extractTopDownOutline(
     outline: cleaned,
     ...(bevelLines.length > 0 ? { bevelLines } : {}),
   };
+}
+
+function extractJoineryOverlays(
+  part: ConvexPart,
+  isWidthRipped: boolean,
+  stockMinX: number,
+  stockMinZ: number,
+  stockMaxZ: number,
+  cutLength: number,
+): JoineryOverlay2D[] {
+  const features = part.joineryFeatures;
+  if (!features || features.length === 0 || cutLength <= 1e-6) {
+    return [];
+  }
+
+  const stockW = part.stockProfile.width;
+  const useStockSpace =
+    !isWidthRipped &&
+    stockW > 1e-6 &&
+    stockMinZ >= -1e-3 &&
+    stockMaxZ <= stockW + 1e-3;
+  const spanZ = Math.max(part.dimensions.width, 1e-6);
+
+  const mapZ = (vz: number): number =>
+    useStockSpace ? clamp01(vz / stockW) : clamp01((vz - stockMinZ) / spanZ);
+
+  const overlays: JoineryOverlay2D[] = [];
+  const sorted = features.slice().sort((a, b) => a.lineNumber - b.lineNumber);
+  for (let i = 0; i < sorted.length; i++) {
+    const feat = sorted[i];
+    const xMin = round5(Math.max(0, Math.min(cutLength, feat.xMin - stockMinX)));
+    const xMax = round5(Math.max(0, Math.min(cutLength, feat.xMax - stockMinX)));
+    const zMin = round5(mapZ(feat.zMin));
+    const zMax = round5(mapZ(feat.zMax));
+    if (xMax - xMin <= 1e-4 || zMax - zMin <= 1e-4) continue;
+    const normRoll = normalizeRollAngle(feat.rollDeg);
+    const effectiveMiterDeg =
+      normRoll === 0 ? feat.miterDeg : normRoll === 180 ? -feat.miterDeg : 0;
+    overlays.push({
+      kind: feat.kind,
+      xMin,
+      xMax,
+      zMin,
+      zMax,
+      isThrough: feat.isThrough,
+      ...(Math.abs(effectiveMiterDeg) > ANGLE_ZERO_EPS ? { miterDeg: effectiveMiterDeg } : {}),
+    });
+  }
+
+  return overlays;
 }
 
 /**
@@ -600,6 +682,8 @@ interface DemandItem {
   rightKx: number;
   outline?: OutlinePoint2D[];
   bevelLines?: BevelLine2D[];
+  joineryOverlays?: JoineryOverlay2D[];
+  joineryFeatures?: JoineryFeatureMeta[];
 }
 
 interface PartDemand {
@@ -624,6 +708,8 @@ interface PartDemand {
   rightKx: number;
   outline?: OutlinePoint2D[];
   bevelLines?: BevelLine2D[];
+  joineryOverlays?: JoineryOverlay2D[];
+  joineryFeatures?: JoineryFeatureMeta[];
   instanceIds: string[];
 }
 
@@ -1470,12 +1556,14 @@ function buildBoardCutSteps(
       seg.rightEnd.isSquare &&
       item.secondaryTrims.length === 0;
 
+    const hasJoinery = Boolean(item.joineryFeatures && item.joineryFeatures.length > 0);
     if (isFullBoardUncut) {
       segSteps.push({
         kind: 'use-full',
-        description: isBoardRipped
-          ? `Use full length (${formatInchesFraction(seg.cutLength)}, no crosscuts)`
-          : `Use full board (${formatInchesFraction(seg.cutLength)}, no cuts)`,
+        description:
+          isBoardRipped || hasJoinery
+            ? `Use full length (${formatInchesFraction(seg.cutLength)}, no crosscuts)`
+            : `Use full board (${formatInchesFraction(seg.cutLength)}, no cuts)`,
         partId: seg.partId,
       });
     } else {
@@ -1557,6 +1645,18 @@ function buildBoardCutSteps(
       }
     }
 
+    // Step D: Joinery operations (dados, grooves, cutouts) on this piece in authored order
+    if (item.joineryFeatures && item.joineryFeatures.length > 0) {
+      for (let j = 0; j < item.joineryFeatures.length; j++) {
+        const feat = item.joineryFeatures[j];
+        segSteps.push({
+          kind: feat.kind,
+          description: `${seg.partId}: ${feat.stepDescription}`,
+          partId: seg.partId,
+        });
+      }
+    }
+
     if (segSteps.length > 0) {
       for (let k = segSteps.length - 1; k >= 0; k--) {
         if (segSteps[k].kind !== 'roll') {
@@ -1620,6 +1720,9 @@ function buildBoardCutPlan(
         rightEnd: item.rightEnd,
         ...(item.outline ? { outline: item.outline } : {}),
         ...(item.bevelLines && item.bevelLines.length > 0 ? { bevelLines: item.bevelLines } : {}),
+        ...(item.joineryOverlays && item.joineryOverlays.length > 0
+          ? { joineryOverlays: item.joineryOverlays }
+          : {}),
       });
       placedPieces.push({
         item,
@@ -1816,6 +1919,12 @@ function buildStockUnitsForGroup(group: DemandGroup): StockUnit[] {
             rightKx: pd.rightKx,
             outline: pd.outline,
             bevelLines: pd.bevelLines,
+            ...(pd.joineryOverlays && pd.joineryOverlays.length > 0
+              ? { joineryOverlays: pd.joineryOverlays }
+              : {}),
+            ...(pd.joineryFeatures && pd.joineryFeatures.length > 0
+              ? { joineryFeatures: pd.joineryFeatures }
+              : {}),
           },
           offsetInUnit,
           endInUnit,
@@ -2038,6 +2147,18 @@ export function optimizeCutList(
           ? stockCenterZ - part.dimensions.width / 2
           : 0;
       const stockMaxZ = stockMinZ + part.dimensions.width;
+      const joineryFeatures =
+        part.joineryFeatures && part.joineryFeatures.length > 0
+          ? part.joineryFeatures.slice().sort((a, b) => a.lineNumber - b.lineNumber)
+          : undefined;
+      const joineryOverlays = extractJoineryOverlays(
+        part,
+        isWidthRipped,
+        stockMinX,
+        stockMinZ,
+        stockMaxZ,
+        cutLength,
+      );
 
       partDemand = {
         part,
@@ -2063,6 +2184,8 @@ export function optimizeCutList(
         rightKx,
         outline: shape.outline,
         bevelLines: shape.bevelLines,
+        ...(joineryOverlays.length > 0 ? { joineryOverlays } : {}),
+        ...(joineryFeatures ? { joineryFeatures } : {}),
         instanceIds: [],
       };
       group.partDemands.set(part.id, partDemand);

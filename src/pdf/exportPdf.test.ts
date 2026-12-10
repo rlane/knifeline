@@ -600,4 +600,68 @@ crosscut 24" as slat`;
     expect(buildPlanPdfFileName('Shop Workbench #2!')).toBe('shop-workbench-2-plan.pdf');
     expect(buildPlanPdfFileName('   ')).toBe('knifeline-plan.pdf');
   });
+
+  it('draws dashed joinery overlays and prints detailed WinAnsi-safe dado, rabbet, groove, and cutout shop steps', () => {
+    const dsl = `
+      stock 1x12 8'
+      crosscut 36" as side_panel
+      select side_panel
+      dado 0" width 3/4" depth 3/8"
+      dado 12" width 3/4" depth 3/8"
+      groove 0" width 1/2" depth 3/8" from back
+
+      stock 2x4 8'
+      crosscut 36" as cross_beam
+      select cross_beam
+      dado 12" width 3 1/2" depth 3/4" miter 45
+
+      stock 2x4 8'
+      crosscut 24" as bridle_fork
+      select bridle_fork
+      roll 90
+      cutout x 0" z 1/2" size 3 1/2" 1/2"
+    `;
+    const evalRes = evaluateCutScript(dsl, 0.125);
+    expect(evalRes.diagnostics).toEqual([]);
+
+    const instances: PartInstance[] = [
+      makeInstance('i-side', 'side_panel', 'side_panel #1'),
+      makeInstance('i-beam', 'cross_beam', 'cross_beam #1'),
+      makeInstance('i-fork', 'bridle_fork', 'bridle_fork #1'),
+    ];
+    const cutList = optimizeCutList(evalRes.parts, instances, 0.125);
+
+    const doc = generatePlanPdf({
+      projectName: 'Joinery Cabinet',
+      kerf: 0.125,
+      cutList,
+      capturedViews: makeStubCapturedViews({ length: 36, width: 12, height: 36 }),
+      date: new Date('2026-12-10T12:00:00Z'),
+    });
+
+    const rawPdf = doc.output();
+    const decodedPdf = decodePdfStreams(rawPdf);
+    expect(rawPdf.startsWith('%PDF-')).toBe(true);
+
+    // Dashed PDF stroke operator emitted for joinery overlays and cleanly reset
+    expect(rawPdf).toMatch(/\[[0-9.]+ [0-9.]+\] 0\.? d/);
+    expect(rawPdf).toMatch(/\[\] 0\.? d/);
+
+    // Detailed self-contained WinAnsi-safe shop steps
+    expect(decodedPdf).toContain(
+      'side_panel: End rabbet 3/4" wide x 3/8" deep at left end (top face)',
+    );
+    expect(decodedPdf).toContain(
+      'side_panel: Dado 3/4" wide x 3/8" deep at 12" from left end (top face, full width)',
+    );
+    expect(decodedPdf).toContain(
+      'side_panel: Edge rabbet 1/2" wide x 3/8" deep along back edge (top face, full length)',
+    );
+    expect(decodedPdf).toContain(
+      'cross_beam: Dado 3 1/2" wide x 3/4" deep at 12" from left end (top face, 45 deg miter, full width)',
+    );
+    expect(decodedPdf).toContain(
+      'bridle_fork: Cutout 3 1/2" x 1/2" through at 0" from left, 1/2" from back (back edge (after Roll 90 deg))',
+    );
+  });
 });

@@ -23,7 +23,7 @@ export interface StockProfile {
 export interface CutMeta {
   /** 1-based line number in the DSL script */
   lineNumber: number;
-  kind: 'crosscut' | 'rip' | 'trim';
+  kind: 'crosscut' | 'rip' | 'trim' | 'dado' | 'groove' | 'cutout';
   miterDeg: number;
   bevelDeg: number;
   /** Which side of the kept piece this cut face sits on */
@@ -62,13 +62,38 @@ export interface PartEdge {
   length: number;
 }
 
+export interface ConvexCell {
+  faces: Face[];
+}
+
+export interface JoineryFeatureMeta {
+  kind: 'dado' | 'groove' | 'cutout';
+  lineNumber: number;
+  /** Stock-local axis-aligned extents along grain X and flat width Z (for board diagram overlays) */
+  xMin: number;
+  xMax: number;
+  zMin: number;
+  zMax: number;
+  /** Cut depth in inches */
+  depth: number;
+  isThrough: boolean;
+  miterDeg: number;
+  rollDeg: number;
+  /** Full self-contained shop instruction text for PDF checklist */
+  stepDescription: string;
+}
+
 export interface ConvexPart {
   /** Part name from DSL (or internal preview ID for discarded/anonymous pieces) */
   id: string;
   /** Source lumber cross-section profile */
   stockProfile: StockProfile;
-  /** Guaranteed watertight convex polyhedron, centered around (0, 0, 0) */
+  /** Guaranteed watertight outer boundary faces, centered around (0, 0, 0) */
   faces: Face[];
+  /** Convex-cell decomposition for non-convex parts (if omitted, part is a single cell `{ faces: part.faces }`) */
+  cells?: ConvexCell[];
+  /** Recorded joinery features (dados, grooves, cutouts) for Cut List diagrams & PDF steps */
+  joineryFeatures?: JoineryFeatureMeta[];
   /** Exact dimensions in original stock grain frame (X=length, Y=thickness, Z=width) */
   dimensions: {
     length: number;
@@ -289,7 +314,7 @@ export interface CutPlaneMeta {
   lineNumber: number;
   /** 0-based stock board index for multi-stock +Z layout */
   stockIndex: number;
-  kind: 'crosscut' | 'rip' | 'trim';
+  kind: 'crosscut' | 'rip' | 'trim' | 'dado' | 'groove' | 'cutout';
   /** Unit normal of the cut plane in stock-local coordinates */
   normal: Vec3;
   /** Plane constant d in (normal · p = d), stock-local coordinates */

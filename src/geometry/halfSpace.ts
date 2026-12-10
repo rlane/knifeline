@@ -10,7 +10,15 @@
  * - Area-weighted polygon centroids, exact divergence-theorem volume, and local-origin centering
  */
 
-import type { ConvexPart, CutMeta, Face, StockProfile, Vec3 } from '../types.ts';
+import type {
+  ConvexCell,
+  ConvexPart,
+  CutMeta,
+  Face,
+  JoineryFeatureMeta,
+  StockProfile,
+  Vec3,
+} from '../types.ts';
 
 export const GEOM_EPS = 1e-6;
 
@@ -231,15 +239,24 @@ export function computePolygonCentroid(vertices: readonly Vec3[], normal: Vec3):
 }
 
 /**
- * Compute exact signed volume of a closed CCW polyhedron via the divergence theorem.
+ * Return the convex-cell decomposition of a part. Single-cell parts omit `part.cells`
+ * and are represented as `[{ faces: part.faces }]` for 100% backwards compatibility.
  */
-export function computePartVolume(part: ConvexPart): number {
-  if (part.faces.length === 0 || part.faces[0].vertices.length === 0) {
+export function getPartCells(part: ConvexPart): ConvexCell[] {
+  return part.cells && part.cells.length > 0 ? part.cells : [{ faces: part.faces }];
+}
+
+/**
+ * Compute exact signed volume of a closed CCW polyhedron (or single convex cell)
+ * via the divergence theorem.
+ */
+export function computeCellVolume(faces: readonly Face[]): number {
+  if (faces.length === 0 || faces[0].vertices.length === 0) {
     return 0;
   }
-  const ref = part.faces[0].vertices[0];
+  const ref = faces[0].vertices[0];
   let vol6 = 0;
-  for (const face of part.faces) {
+  for (const face of faces) {
     const verts = face.vertices;
     if (verts.length < 3) continue;
     const a = vecSub(verts[0], ref);
@@ -250,6 +267,18 @@ export function computePartVolume(part: ConvexPart): number {
     }
   }
   return vol6 / 6;
+}
+
+/**
+ * Compute exact volume of a single-cell or multi-cell ConvexPart by summing
+ * the exact signed divergence-theorem volume of all disjoint convex cells.
+ */
+export function computePartVolume(part: ConvexPart): number {
+  let total = 0;
+  for (const cell of getPartCells(part)) {
+    total += computeCellVolume(cell.faces);
+  }
+  return total;
 }
 
 // ---------------------------------------------------------------------------
@@ -456,6 +485,17 @@ export interface ClipResult {
   part: ConvexPart | null;
 }
 
+export interface CellClipResult {
+  status: 'clipped' | 'unchanged' | 'empty';
+  cell: ConvexCell | null;
+}
+
+export interface HalfSpacePlane {
+  /** Outward unit normal of the box being REMOVED (box interior satisfies normal · p <= d) */
+  normal: Vec3;
+  d: number;
+}
+
 export interface SplitResult {
   partA: ConvexPart | null;
   partB: ConvexPart | null;
@@ -523,7 +563,7 @@ function buildRightHandedPlaneBasis(nOut: Vec3): { u: Vec3; v: Vec3 } {
 }
 
 /**
- * Clip a convex polyhedron against the half-space:
+ * Clip a single convex cell against the half-space:
  *   outwardNormal · p <= planeDist
  *
  * Implements:
@@ -532,18 +572,18 @@ function buildRightHandedPlaneBasis(nOut: Vec3): { u: Vec3; v: Vec3 } {
  * 3. 3-state Sutherland-Hodgman face clipping with coplanar face deduplication
  * 4. Strictly right-handed CCW cut cap construction with area-weighted centroid
  */
-export function clipPartByHalfSpace(
-  part: ConvexPart,
+export function clipCellByHalfSpace(
+  cell: ConvexCell,
   outwardNormal: Vec3,
   planeDist: number,
   cutMeta?: CutMeta,
-): ClipResult {
+): CellClipResult {
   const nOut = vecNormalize(outwardNormal);
 
   // 1. Classify all vertices globally
   let minS = Infinity;
   let maxS = -Infinity;
-  for (const face of part.faces) {
+  for (const face of cell.faces) {
     for (const v of face.vertices) {
       const s = vecDot(nOut, v) - planeDist;
       if (s < minS) minS = s;
@@ -551,21 +591,25 @@ export function clipPartByHalfSpace(
     }
   }
 
-  // Coplanar / no-op guard: entire piece is already on the kept side
-  if (maxS <= GEOM_EPS) {
-    return { status: 'unchanged', part };
+  if (!Number.isFinite(minS)) {
+    return { status: 'empty', cell: null };
   }
 
-  // Empty guard: entire piece lies on or outside the cut plane
+  // Coplanar / no-op guard: entire cell is already on the kept side
+  if (maxS <= GEOM_EPS) {
+    return { status: 'unchanged', cell };
+  }
+
+  // Empty guard: entire cell lies on or outside the cut plane
   if (minS >= -GEOM_EPS) {
-    return { status: 'empty', part: null };
+    return { status: 'empty', cell: null };
   }
 
   // 2. Clip each existing face with 3-state Sutherland-Hodgman
   const newFaces: Face[] = [];
   const capPoints: Vec3[] = [];
 
-  for (const face of part.faces) {
+  for (const face of cell.faces) {
     const verts = face.vertices;
     const m = verts.length;
     if (m < 3) continue;
@@ -692,14 +736,389 @@ export function clipPartByHalfSpace(
     }
   }
 
-  if (newFaces.length < 4) {
-    return { status: 'empty', part: null };
+  if (newFaces.length < 4 || computeCellVolume(newFaces) <= 1e-11) {
+    return { status: 'empty', cell: null };
   }
 
-  const bbox = computeBoundingBox(newFaces);
-  const clippedPart: ConvexPart = {
-    ...part,
-    faces: newFaces,
+  return { status: 'clipped', cell: { faces: newFaces } };
+}
+
+// ---------------------------------------------------------------------------
+// Exact 2D Convex Polygon Subtraction & Outer-Face Extraction
+// ---------------------------------------------------------------------------
+
+interface Vec2 {
+  x: number;
+  y: number;
+}
+
+const OUTER_FACE_AREA_EPS = 1e-5;
+const COPLANAR_NORMAL_DOT_THRESHOLD = -0.9999;
+const COPLANAR_DIST_EPS = 1e-4;
+const FAST_REJECT_EPS = 1e-5;
+const POLY2D_OVERLAP_AREA_EPS = 1e-8;
+
+function signedArea2D(poly: readonly Vec2[]): number {
+  const n = poly.length;
+  if (n < 3) return 0;
+  let area2 = 0;
+  for (let i = 0; i < n; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % n];
+    area2 += a.x * b.y - b.x * a.y;
+  }
+  return area2 * 0.5;
+}
+
+function deduplicateAdjacent2D(points: readonly Vec2[], eps: number): Vec2[] {
+  const epsSq = eps * eps;
+  const out: Vec2[] = [];
+  for (const p of points) {
+    if (out.length === 0) {
+      out.push(p);
+    } else {
+      const prev = out[out.length - 1];
+      const dx = p.x - prev.x;
+      const dy = p.y - prev.y;
+      if (dx * dx + dy * dy > epsSq) {
+        out.push(p);
+      }
+    }
+  }
+  while (out.length > 1) {
+    const first = out[0];
+    const last = out[out.length - 1];
+    const dx = first.x - last.x;
+    const dy = first.y - last.y;
+    if (dx * dx + dy * dy <= epsSq) {
+      out.pop();
+    } else {
+      break;
+    }
+  }
+  return out;
+}
+
+/**
+ * Clip a CCW convex 2D polygon against the half-space:
+ *   nx * x + ny * y <= d
+ */
+function clipPolygon2DByHalfSpace(
+  poly: readonly Vec2[],
+  nx: number,
+  ny: number,
+  d: number,
+): Vec2[] | null {
+  const m = poly.length;
+  if (m < 3) return null;
+
+  const dists = new Array<number>(m);
+  const states = new Array<-1 | 0 | 1>(m);
+  let minS = Infinity;
+  let maxS = -Infinity;
+
+  for (let i = 0; i < m; i++) {
+    const s = nx * poly[i].x + ny * poly[i].y - d;
+    dists[i] = s;
+    if (s < minS) minS = s;
+    if (s > maxS) maxS = s;
+    states[i] = classifyDistance(s);
+  }
+
+  if (maxS <= GEOM_EPS) {
+    return poly as Vec2[];
+  }
+  if (minS >= -GEOM_EPS) {
+    return null;
+  }
+
+  const out: Vec2[] = [];
+  for (let i = 0; i < m; i++) {
+    const next = (i + 1) % m;
+    const a = poly[i];
+    const b = poly[next];
+    const sA = dists[i];
+    const sB = dists[next];
+    const stA = states[i];
+    const stB = states[next];
+
+    if (stA === -1) {
+      if (stB === -1 || stB === 0) {
+        out.push(b);
+      } else {
+        const t = -sA / (sB - sA);
+        out.push({ x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y) });
+      }
+    } else if (stA === 0) {
+      if (stB === -1 || stB === 0) {
+        out.push(b);
+      }
+    } else {
+      if (stB === -1) {
+        const t = -sA / (sB - sA);
+        out.push({ x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y) });
+        out.push(b);
+      } else if (stB === 0) {
+        out.push(b);
+      }
+    }
+  }
+
+  const clean = deduplicateAdjacent2D(out, GEOM_EPS);
+  if (clean.length < 3 || signedArea2D(clean) <= 1e-10) {
+    return null;
+  }
+  return clean;
+}
+
+/**
+ * Subtract a CCW convex 2D polygon `polyB` from a CCW convex 2D polygon `polyA`,
+ * returning exact disjoint CCW convex 2D polygons whose union is `polyA \ polyB`.
+ */
+function subtractConvexPolygon2D(polyA: Vec2[], polyB: readonly Vec2[]): Vec2[][] {
+  // Build outward unit edge half-spaces of CCW convex polyB (interior satisfies n·p <= d)
+  const edges: Array<{ nx: number; ny: number; d: number }> = [];
+  const nb = polyB.length;
+  for (let i = 0; i < nb; i++) {
+    const a = polyB[i];
+    const b = polyB[(i + 1) % nb];
+    const ex = b.x - a.x;
+    const ey = b.y - a.y;
+    const len = Math.hypot(ex, ey);
+    if (len <= GEOM_EPS) continue;
+    // Right-hand normal of CCW edge points outward from polyB
+    const nx = ey / len;
+    const ny = -ex / len;
+    const d = nx * a.x + ny * a.y;
+    edges.push({ nx, ny, d });
+  }
+  if (edges.length < 3) {
+    return [polyA];
+  }
+
+  // Fast reject: if all vertices of polyA lie on or outside ANY edge of polyB
+  for (const edge of edges) {
+    let allOutside = true;
+    for (const v of polyA) {
+      if (edge.nx * v.x + edge.ny * v.y < edge.d - FAST_REJECT_EPS) {
+        allOutside = false;
+        break;
+      }
+    }
+    if (allOutside) {
+      return [polyA];
+    }
+  }
+
+  // Sequential 2D half-space partition of polyA across edges of polyB
+  let rem: Vec2[] | null = polyA;
+  const pieces: Vec2[][] = [];
+
+  for (const edge of edges) {
+    const outside = clipPolygon2DByHalfSpace(rem, -edge.nx, -edge.ny, -edge.d);
+    const inside = clipPolygon2DByHalfSpace(rem, edge.nx, edge.ny, edge.d);
+    if (outside !== null && signedArea2D(outside) > POLY2D_OVERLAP_AREA_EPS) {
+      pieces.push(outside);
+    }
+    if (inside === null || signedArea2D(inside) <= POLY2D_OVERLAP_AREA_EPS) {
+      // Zero-area overlap -> keep polyA untouched without unnecessary fragmentation
+      return [polyA];
+    }
+    rem = inside;
+  }
+
+  // Discard final `rem` (the overlapping region polyA ∩ polyB)
+  return pieces;
+}
+
+interface IndexedFaceMeta {
+  cellIndex: number;
+  face: Face;
+  planeD: number;
+  minX: number;
+  minY: number;
+  minZ: number;
+  maxX: number;
+  maxY: number;
+  maxZ: number;
+}
+
+/**
+ * Extract clean exposed outer boundary faces from a disjoint convex-cell decomposition.
+ * Removes all internal shared interfaces between adjacent cells using exact 2D convex
+ * polygon subtraction on anti-parallel coplanar face pairs.
+ */
+export function extractOuterFaces(cells: readonly ConvexCell[]): Face[] {
+  if (cells.length === 0) {
+    return [];
+  }
+  if (cells.length === 1) {
+    return cells[0].faces;
+  }
+
+  const allFaces: IndexedFaceMeta[] = [];
+  for (let ci = 0; ci < cells.length; ci++) {
+    for (const face of cells[ci].faces) {
+      if (face.vertices.length < 3) continue;
+      let minX = Infinity;
+      let minY = Infinity;
+      let minZ = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      let maxZ = -Infinity;
+      for (const v of face.vertices) {
+        if (v.x < minX) minX = v.x;
+        if (v.y < minY) minY = v.y;
+        if (v.z < minZ) minZ = v.z;
+        if (v.x > maxX) maxX = v.x;
+        if (v.y > maxY) maxY = v.y;
+        if (v.z > maxZ) maxZ = v.z;
+      }
+      allFaces.push({
+        cellIndex: ci,
+        face,
+        planeD: vecDot(face.normal, face.centroid),
+        minX,
+        minY,
+        minZ,
+        maxX,
+        maxY,
+        maxZ,
+      });
+    }
+  }
+
+  const outFaces: Face[] = [];
+
+  for (let i = 0; i < allFaces.length; i++) {
+    const a = allFaces[i];
+    const fA = a.face;
+
+    // Gather all anti-parallel coplanar faces from OTHER cells whose AABBs touch/overlap
+    const opposing: Face[] = [];
+    for (let j = 0; j < allFaces.length; j++) {
+      const b = allFaces[j];
+      if (b.cellIndex === a.cellIndex) continue;
+
+      if (vecDot(fA.normal, b.face.normal) >= COPLANAR_NORMAL_DOT_THRESHOLD) {
+        continue;
+      }
+      if (Math.abs(vecDot(fA.normal, b.face.centroid) - a.planeD) >= COPLANAR_DIST_EPS) {
+        continue;
+      }
+      if (
+        a.maxX + COPLANAR_DIST_EPS < b.minX ||
+        b.maxX + COPLANAR_DIST_EPS < a.minX ||
+        a.maxY + COPLANAR_DIST_EPS < b.minY ||
+        b.maxY + COPLANAR_DIST_EPS < a.minY ||
+        a.maxZ + COPLANAR_DIST_EPS < b.minZ ||
+        b.maxZ + COPLANAR_DIST_EPS < a.minZ
+      ) {
+        continue;
+      }
+      opposing.push(b.face);
+    }
+
+    if (opposing.length === 0) {
+      if (computePolygonArea(fA.vertices, fA.normal) > OUTER_FACE_AREA_EPS) {
+        outFaces.push({
+          ...fA,
+          id: `f${outFaces.length}`,
+        });
+      }
+      continue;
+    }
+
+    // Project fA and each opposing fB onto fA's right-handed 2D tangent basis (u × v = +fA.normal)
+    const origin = fA.centroid;
+    const { u, v } = buildRightHandedPlaneBasis(fA.normal);
+    const project = (p: Vec3): Vec2 => {
+      const rel = vecSub(p, origin);
+      return { x: vecDot(rel, u), y: vecDot(rel, v) };
+    };
+
+    let polyA = deduplicateAdjacent2D(fA.vertices.map(project), GEOM_EPS);
+    if (polyA.length < 3) continue;
+    if (signedArea2D(polyA) < 0) {
+      polyA = polyA.slice().reverse();
+    }
+    if (signedArea2D(polyA) <= OUTER_FACE_AREA_EPS) continue;
+
+    let remaining: Vec2[][] = [polyA];
+
+    for (const fB of opposing) {
+      let polyB = deduplicateAdjacent2D(fB.vertices.map(project), GEOM_EPS);
+      if (polyB.length < 3) continue;
+      if (signedArea2D(polyB) < 0) {
+        polyB = polyB.slice().reverse();
+      }
+      if (signedArea2D(polyB) <= 1e-10) continue;
+
+      const nextRemaining: Vec2[][] = [];
+      for (const poly of remaining) {
+        const sub = subtractConvexPolygon2D(poly, polyB);
+        for (const piece of sub) {
+          if (piece.length >= 3 && signedArea2D(piece) > OUTER_FACE_AREA_EPS) {
+            nextRemaining.push(piece);
+          }
+        }
+      }
+      remaining = nextRemaining;
+      if (remaining.length === 0) break;
+    }
+
+    // Lift surviving convex 2D polygons back into 3D Faces
+    for (const poly of remaining) {
+      if (poly.length < 3 || signedArea2D(poly) <= OUTER_FACE_AREA_EPS) continue;
+      const verts3D = poly.map((pt) =>
+        vecAdd(origin, vecAdd(vecScale(u, pt.x), vecScale(v, pt.y))),
+      );
+      if (computePolygonArea(verts3D, fA.normal) <= OUTER_FACE_AREA_EPS) continue;
+      outFaces.push({
+        id: `f${outFaces.length}`,
+        normal: fA.normal,
+        vertices: verts3D,
+        centroid: computePolygonCentroid(verts3D, fA.normal),
+        origin: fA.origin,
+        cutMeta: fA.cutMeta,
+      });
+    }
+  }
+
+  return outFaces;
+}
+
+function clipJoineryFeatures(
+  features: readonly JoineryFeatureMeta[] | undefined,
+  bbox: BoundingBox3,
+): JoineryFeatureMeta[] | undefined {
+  if (!features || features.length === 0) {
+    return undefined;
+  }
+  const kept: JoineryFeatureMeta[] = [];
+  for (const f of features) {
+    const xMin = Math.max(f.xMin, bbox.min.x);
+    const xMax = Math.min(f.xMax, bbox.max.x);
+    const zMin = Math.max(f.zMin, bbox.min.z);
+    const zMax = Math.min(f.zMax, bbox.max.z);
+    if (xMax - xMin > 1e-4 && zMax - zMin > 1e-4) {
+      kept.push({ ...f, xMin, xMax, zMin, zMax });
+    }
+  }
+  return kept.length > 0 ? kept : undefined;
+}
+
+function buildPartFromCells(
+  part: ConvexPart,
+  cells: ConvexCell[],
+  outerFaces: Face[],
+  joineryFeatures?: JoineryFeatureMeta[],
+): ConvexPart {
+  const bbox = computeBoundingBox(outerFaces);
+  const { cells: _oldCells, joineryFeatures: _oldJoinery, ...rest } = part;
+  const result: ConvexPart = {
+    ...rest,
+    faces: outerFaces,
     dimensions: {
       length: bbox.size.x,
       thickness: bbox.size.y,
@@ -710,8 +1129,174 @@ export function clipPartByHalfSpace(
       explodeOffset: { ...part.previewTransform.explodeOffset },
     },
   };
+  if (cells.length > 1) {
+    result.cells = cells;
+  }
+  if (joineryFeatures && joineryFeatures.length > 0) {
+    result.joineryFeatures = joineryFeatures;
+  }
+  return result;
+}
 
-  return { status: 'clipped', part: clippedPart };
+/**
+ * Exact CSG subtraction of a convex volume (defined as the intersection of half-spaces
+ * `plane.normal · p <= plane.d`) from a single-cell or multi-cell `ConvexPart`.
+ *
+ * Partitions every intersecting convex cell sequentially across `volumePlanes`,
+ * discards the interior pocket, and extracts clean outer boundary faces with
+ * zero internal shared faces.
+ */
+export function subtractConvexVolumeFromPart(
+  part: ConvexPart,
+  volumePlanes: readonly HalfSpacePlane[],
+  cutMeta: CutMeta,
+): ClipResult {
+  if (volumePlanes.length === 0) {
+    return { status: 'unchanged', part };
+  }
+
+  const planes: HalfSpacePlane[] = volumePlanes.map((p) => {
+    const len = vecLength(p.normal);
+    if (len <= GEOM_EPS) {
+      throw new Error('Cannot normalize zero-length plane normal');
+    }
+    return {
+      normal: { x: p.normal.x / len, y: p.normal.y / len, z: p.normal.z / len },
+      d: p.d / len,
+    };
+  });
+
+  const cells = getPartCells(part);
+  const nextCells: ConvexCell[] = [];
+  let anyChanged = false;
+
+  for (const cell of cells) {
+    // Fast reject: if for ANY plane (n_i, d_i), all vertices of cell satisfy n_i · v >= d_i - 1e-5
+    let separated = false;
+    for (const plane of planes) {
+      let allOutside = true;
+      for (const face of cell.faces) {
+        for (const v of face.vertices) {
+          if (vecDot(plane.normal, v) < plane.d - FAST_REJECT_EPS) {
+            allOutside = false;
+            break;
+          }
+        }
+        if (!allOutside) break;
+      }
+      if (allOutside) {
+        separated = true;
+        break;
+      }
+    }
+
+    if (separated) {
+      nextCells.push(cell);
+      continue;
+    }
+
+    // Sequential partition across volumePlanes
+    let rem: ConvexCell | null = cell;
+    const pieces: ConvexCell[] = [];
+
+    for (const plane of planes) {
+      const outside = clipCellByHalfSpace(rem, vecNeg(plane.normal), -plane.d, cutMeta);
+      const inside = clipCellByHalfSpace(rem, plane.normal, plane.d);
+
+      if (outside.status !== 'empty' && outside.cell !== null) {
+        pieces.push(outside.cell);
+      }
+      if (inside.status === 'empty' || inside.cell === null) {
+        rem = null;
+        break;
+      }
+      rem = inside.cell;
+    }
+
+    // If cell ∩ volume is empty (or negligible grazing contact), keep original cell unfragmented
+    if (rem === null || computeCellVolume(rem.faces) <= 1e-10) {
+      nextCells.push(cell);
+      continue;
+    }
+
+    // Discard final `rem` (cell ∩ removed volume) and keep outside pieces
+    anyChanged = true;
+    for (const piece of pieces) {
+      nextCells.push(piece);
+    }
+  }
+
+  if (nextCells.length === 0) {
+    return { status: 'empty', part: null };
+  }
+
+  if (!anyChanged) {
+    return { status: 'unchanged', part };
+  }
+
+  const outerFaces = extractOuterFaces(nextCells);
+  if (outerFaces.length < 4) {
+    return { status: 'empty', part: null };
+  }
+
+  const bbox = computeBoundingBox(outerFaces);
+  const clippedJoinery = clipJoineryFeatures(part.joineryFeatures, bbox);
+
+  return {
+    status: 'clipped',
+    part: buildPartFromCells(part, nextCells, outerFaces, clippedJoinery),
+  };
+}
+
+/**
+ * Clip a single-cell or multi-cell polyhedron against the half-space:
+ *   outwardNormal · p <= planeDist
+ *
+ * Clips every cell in `getPartCells(part)`, drops empty cells, recomputes
+ * exposed outer faces via `extractOuterFaces`, and clips/retains joinery metadata.
+ */
+export function clipPartByHalfSpace(
+  part: ConvexPart,
+  outwardNormal: Vec3,
+  planeDist: number,
+  cutMeta?: CutMeta,
+): ClipResult {
+  const cells = getPartCells(part);
+  const nextCells: ConvexCell[] = [];
+  let anyChanged = false;
+
+  for (const cell of cells) {
+    const res = clipCellByHalfSpace(cell, outwardNormal, planeDist, cutMeta);
+    if (res.status === 'empty' || res.cell === null) {
+      anyChanged = true;
+      continue;
+    }
+    if (res.status === 'clipped') {
+      anyChanged = true;
+    }
+    nextCells.push(res.cell);
+  }
+
+  if (nextCells.length === 0) {
+    return { status: 'empty', part: null };
+  }
+
+  if (!anyChanged) {
+    return { status: 'unchanged', part };
+  }
+
+  const outerFaces = extractOuterFaces(nextCells);
+  if (outerFaces.length < 4) {
+    return { status: 'empty', part: null };
+  }
+
+  const bbox = computeBoundingBox(outerFaces);
+  const clippedJoinery = clipJoineryFeatures(part.joineryFeatures, bbox);
+
+  return {
+    status: 'clipped',
+    part: buildPartFromCells(part, nextCells, outerFaces, clippedJoinery),
+  };
 }
 
 /**
@@ -744,24 +1329,31 @@ export function splitPartByPlane(
 
 /**
  * Re-zero a stock-space ConvexPart so its axis-aligned bounding-box center
- * sits at local (0, 0, 0), while recording `previewTransform.stockCenter`
- * and exact `dimensions` in the stock grain frame.
+ * sits at local (0, 0, 0), translating both `faces` and all `cells` while
+ * recording `previewTransform.stockCenter` and exact `dimensions` in the stock grain frame.
  */
 export function centerPartOrigin(part: ConvexPart): ConvexPart {
   const bbox = computeBoundingBox(part.faces);
   const c = bbox.center;
 
-  const centeredFaces: Face[] = part.faces.map((face, idx) => {
-    const shiftedVerts = face.vertices.map((v) => vecSub(v, c));
-    return {
-      ...face,
-      id: `f${idx}`,
-      vertices: shiftedVerts,
-      centroid: computePolygonCentroid(shiftedVerts, face.normal),
-    };
-  });
+  const shiftFaces = (faces: readonly Face[]): Face[] =>
+    faces.map((face, idx) => {
+      const shiftedVerts = face.vertices.map((v) => vecSub(v, c));
+      return {
+        ...face,
+        id: `f${idx}`,
+        vertices: shiftedVerts,
+        centroid: computePolygonCentroid(shiftedVerts, face.normal),
+      };
+    });
 
-  return {
+  const centeredFaces = shiftFaces(part.faces);
+  const centeredCells =
+    part.cells && part.cells.length > 0
+      ? part.cells.map((cell) => ({ faces: shiftFaces(cell.faces) }))
+      : undefined;
+
+  const result: ConvexPart = {
     ...part,
     faces: centeredFaces,
     dimensions: {
@@ -774,4 +1366,10 @@ export function centerPartOrigin(part: ConvexPart): ConvexPart {
       explodeOffset: { ...part.previewTransform.explodeOffset },
     },
   };
+
+  if (centeredCells) {
+    result.cells = centeredCells;
+  }
+
+  return result;
 }

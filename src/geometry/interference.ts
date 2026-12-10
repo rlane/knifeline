@@ -1,16 +1,21 @@
 /**
- * Exact Pairwise 3D Convex Interference Volume Detection.
+ * Exact Pairwise 3D Convex & Non-Convex (Convex-Cell) Interference Volume Detection.
  *
- * Computes exact watertight convex intersection polyhedra in world coordinates
- * using a fast shrunk-AABB broad-phase filter followed by sequential half-space
- * clipping (`clipPartByHalfSpace`) and divergence-theorem volume evaluation.
+ * Computes exact watertight intersection polyhedra in world coordinates using:
+ * 1. Fast shrunk outer-AABB broad-phase filter (`INTERFERENCE_AABB_EPS`)
+ * 2. Per-cell world AABB broad-phase filter across all cell pairs `(cellA, cellB)`
+ * 3. Sequential convex half-space clipping (`clipCellByHalfSpace`) and
+ *    divergence-theorem volume evaluation (`INTERFERENCE_VOLUME_EPS`)
+ * 4. Exact outer-face extraction (`extractOuterFaces`) for multi-cell overlap volumes
  */
 
-import type { ConvexPart, Face, PartInstance, Vec3 } from '../types.ts';
+import type { ConvexCell, ConvexPart, Face, PartInstance, Vec3 } from '../types.ts';
 import {
-  clipPartByHalfSpace,
+  clipCellByHalfSpace,
   computeBoundingBox,
-  computePartVolume,
+  computeCellVolume,
+  extractOuterFaces,
+  getPartCells,
   vecDot,
   vecNormalize,
 } from './halfSpace.ts';
@@ -18,7 +23,7 @@ import {
 export interface InterferenceVolume {
   instanceIdA: string;
   instanceIdB: string;
-  /** Exact convex intersection polyhedron in WORLD coordinates */
+  /** Exact intersection polyhedron (single- or multi-cell) in WORLD coordinates */
   overlapPart: ConvexPart;
   /** Overlap volume in cubic inches (> INTERFERENCE_VOLUME_EPS) */
   volume: number;
@@ -37,6 +42,9 @@ export const INTERFERENCE_AABB_EPS = 1e-3;
  */
 export const INTERFERENCE_VOLUME_EPS = 1e-4;
 
+/** Per-cell minimum volume threshold to ignore degenerate zero-volume slivers */
+const CELL_OVERLAP_VOLUME_EPS = 1e-7;
+
 type QuatTuple = readonly [number, number, number, number];
 
 const QUAT_EPS = 1e-12;
@@ -53,6 +61,12 @@ interface WorldAABB {
 interface WorldHalfSpace {
   normal: Vec3;
   offset: number;
+}
+
+interface WorldCellEntry {
+  cell: ConvexCell;
+  aabb: WorldAABB;
+  halfSpaces: WorldHalfSpace[];
 }
 
 function normalizeQuat(q: readonly [number, number, number, number]): QuatTuple {
@@ -148,6 +162,32 @@ function computeWorldAABB(part: ConvexPart, instance: PartInstance): WorldAABB |
   return { minX, minY, minZ, maxX, maxY, maxZ };
 }
 
+function computeFacesAABB(faces: readonly Face[]): WorldAABB | null {
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+
+  for (const face of faces) {
+    for (const v of face.vertices) {
+      if (v.x < minX) minX = v.x;
+      if (v.y < minY) minY = v.y;
+      if (v.z < minZ) minZ = v.z;
+      if (v.x > maxX) maxX = v.x;
+      if (v.y > maxY) maxY = v.y;
+      if (v.z > maxZ) maxZ = v.z;
+    }
+  }
+
+  if (!Number.isFinite(minX)) {
+    return null;
+  }
+
+  return { minX, minY, minZ, maxX, maxY, maxZ };
+}
+
 function aabbsOverlap(a: WorldAABB, b: WorldAABB, eps: number): boolean {
   return (
     a.maxX - b.minX > eps &&
@@ -159,37 +199,12 @@ function aabbsOverlap(a: WorldAABB, b: WorldAABB, eps: number): boolean {
   );
 }
 
-function extractWorldHalfSpaces(
-  part: ConvexPart,
-  instance: PartInstance,
-): WorldHalfSpace[] {
-  const q = normalizeQuat(instance.quaternion);
-  const pos = instance.position;
-  const planes: WorldHalfSpace[] = [];
-
-  for (const face of part.faces) {
-    if (face.vertices.length === 0) continue;
-    const normal = vecNormalize(rotateVecByQuat(face.normal, q));
-    const v0 = transformPoint(face.vertices[0], q, pos);
-    const offset = vecDot(normal, v0);
-    planes.push({ normal, offset });
-  }
-
-  return planes;
-}
-
-/**
- * Transform all face vertices, outward normals, and centroids of a ConvexPart
- * into world coordinates using `instance.position` and `instance.quaternion`.
- */
-export function transformPartToWorld(
-  part: ConvexPart,
-  instance: PartInstance,
-): ConvexPart {
-  const q = normalizeQuat(instance.quaternion);
-  const pos = instance.position;
-
-  const worldFaces: Face[] = part.faces.map((face) => {
+function transformFacesToWorld(
+  faces: readonly Face[],
+  q: QuatTuple,
+  pos: readonly [number, number, number],
+): Face[] {
+  return faces.map((face) => {
     const worldNormal = vecNormalize(rotateVecByQuat(face.normal, q));
     const worldVertices = face.vertices.map((v) => transformPoint(v, q, pos));
     const worldCentroid = transformPoint(face.centroid, q, pos);
@@ -201,10 +216,64 @@ export function transformPartToWorld(
       centroid: worldCentroid,
     };
   });
+}
+
+function extractHalfSpacesFromWorldFaces(worldFaces: readonly Face[]): WorldHalfSpace[] {
+  const planes: WorldHalfSpace[] = [];
+  for (const face of worldFaces) {
+    if (face.vertices.length === 0) continue;
+    const offset = vecDot(face.normal, face.vertices[0]);
+    planes.push({ normal: face.normal, offset });
+  }
+  return planes;
+}
+
+function buildWorldCellEntries(
+  part: ConvexPart,
+  instance: PartInstance,
+): WorldCellEntry[] {
+  const q = normalizeQuat(instance.quaternion);
+  const pos = instance.position;
+  const cells = getPartCells(part);
+  const entries: WorldCellEntry[] = [];
+
+  for (const cell of cells) {
+    if (cell.faces.length < 4) continue;
+    const worldFaces = transformFacesToWorld(cell.faces, q, pos);
+    const aabb = computeFacesAABB(worldFaces);
+    if (!aabb) continue;
+    const halfSpaces = extractHalfSpacesFromWorldFaces(worldFaces);
+    if (halfSpaces.length < 4) continue;
+    entries.push({
+      cell: { faces: worldFaces },
+      aabb,
+      halfSpaces,
+    });
+  }
+
+  return entries;
+}
+
+/**
+ * Transform all face vertices, outward normals, centroids, and convex cells of
+ * a ConvexPart into world coordinates using `instance.position` and `instance.quaternion`.
+ */
+export function transformPartToWorld(
+  part: ConvexPart,
+  instance: PartInstance,
+): ConvexPart {
+  const q = normalizeQuat(instance.quaternion);
+  const pos = instance.position;
+
+  const worldFaces = transformFacesToWorld(part.faces, q, pos);
+  const worldCells =
+    part.cells && part.cells.length > 0
+      ? part.cells.map((cell) => ({ faces: transformFacesToWorld(cell.faces, q, pos) }))
+      : undefined;
 
   const bbox = computeBoundingBox(worldFaces);
 
-  return {
+  const result: ConvexPart = {
     ...part,
     faces: worldFaces,
     dimensions: {
@@ -217,46 +286,104 @@ export function transformPartToWorld(
       explodeOffset: { ...part.previewTransform.explodeOffset },
     },
   };
+
+  if (worldCells) {
+    result.cells = worldCells;
+  }
+
+  return result;
 }
 
-function clipWorldPartAgainstHalfSpaces(
-  worldPartA: ConvexPart,
-  instIdA: string,
+function clipWorldCellAgainstHalfSpaces(
+  worldCellA: ConvexCell,
   halfSpacesB: readonly WorldHalfSpace[],
-  instIdB: string,
-): InterferenceVolume | null {
-  if (worldPartA.faces.length < 4 || halfSpacesB.length < 4) {
+): { cell: ConvexCell; volume: number } | null {
+  if (worldCellA.faces.length < 4 || halfSpacesB.length < 4) {
     return null;
   }
 
-  let clipped: ConvexPart = worldPartA;
+  let clipped: ConvexCell = worldCellA;
 
   for (const plane of halfSpacesB) {
-    const res = clipPartByHalfSpace(clipped, plane.normal, plane.offset);
-    if (res.status === 'empty' || res.part === null) {
+    const res = clipCellByHalfSpace(clipped, plane.normal, plane.offset);
+    if (res.status === 'empty' || res.cell === null) {
       return null;
     }
-    clipped = res.part;
+    clipped = res.cell;
   }
 
-  const volume = computePartVolume(clipped);
-  if (volume <= INTERFERENCE_VOLUME_EPS) {
+  const volume = computeCellVolume(clipped.faces);
+  if (volume <= CELL_OVERLAP_VOLUME_EPS) {
     return null;
+  }
+
+  return { cell: clipped, volume };
+}
+
+function intersectWorldCellEntries(
+  cellsA: readonly WorldCellEntry[],
+  templatePartA: ConvexPart,
+  instIdA: string,
+  cellsB: readonly WorldCellEntry[],
+  instIdB: string,
+): InterferenceVolume | null {
+  const overlapCells: ConvexCell[] = [];
+  let totalVolume = 0;
+
+  for (const cA of cellsA) {
+    for (const cB of cellsB) {
+      if (!aabbsOverlap(cA.aabb, cB.aabb, INTERFERENCE_AABB_EPS)) {
+        continue;
+      }
+      const hit = clipWorldCellAgainstHalfSpaces(cA.cell, cB.halfSpaces);
+      if (hit !== null) {
+        overlapCells.push(hit.cell);
+        totalVolume += hit.volume;
+      }
+    }
+  }
+
+  if (overlapCells.length === 0 || totalVolume <= INTERFERENCE_VOLUME_EPS) {
+    return null;
+  }
+
+  const outerFaces = extractOuterFaces(overlapCells);
+  if (outerFaces.length < 4) {
+    return null;
+  }
+
+  const bbox = computeBoundingBox(outerFaces);
+  const { cells: _oldCells, joineryFeatures: _oldJoinery, ...rest } = templatePartA;
+  const overlapPart: ConvexPart = {
+    ...rest,
+    id: `interference:${instIdA}:${instIdB}`,
+    faces: outerFaces,
+    dimensions: {
+      length: bbox.size.x,
+      thickness: bbox.size.y,
+      width: bbox.size.z,
+    },
+    previewTransform: {
+      stockCenter: bbox.center,
+      explodeOffset: { x: 0, y: 0, z: 0 },
+    },
+  };
+
+  if (overlapCells.length > 1) {
+    overlapPart.cells = overlapCells;
   }
 
   return {
     instanceIdA: instIdA,
     instanceIdB: instIdB,
-    overlapPart: {
-      ...clipped,
-      id: `interference:${instIdA}:${instIdB}`,
-    },
-    volume,
+    overlapPart,
+    volume: totalVolume,
   };
 }
 
 /**
- * Compute exact 3D convex interference volume between two placed part instances.
+ * Compute exact 3D interference volume between two placed part instances
+ * (supporting both single-cell convex parts and multi-cell non-convex joinery parts).
  * Returns `null` if the parts are separated, merely touching/mated, or share
  * <= `INTERFERENCE_VOLUME_EPS` cubic inches of overlap.
  */
@@ -276,15 +403,16 @@ export function computePairInterference(
     return null;
   }
 
-  const worldA = transformPartToWorld(partA, instA);
-  const halfSpacesB = extractWorldHalfSpaces(partB, instB);
+  const cellsA = buildWorldCellEntries(partA, instA);
+  const cellsB = buildWorldCellEntries(partB, instB);
 
-  return clipWorldPartAgainstHalfSpaces(worldA, instA.id, halfSpacesB, instB.id);
+  return intersectWorldCellEntries(cellsA, partA, instA.id, cellsB, instB.id);
 }
 
 /**
- * Compute all pairwise 3D convex interferences across an assembly of instances.
- * Precomputes world AABBs once and checks all unordered pairs (i, j) with i < j.
+ * Compute all pairwise 3D interferences across an assembly of instances.
+ * Precomputes outer world AABBs once, lazily decomposes into world cells only for
+ * broad-phase overlapping pairs, and tests every `(cellA, cellB)` pair.
  */
 export function computeAssemblyInterferences(
   parts: Map<string, ConvexPart>,
@@ -294,8 +422,7 @@ export function computeAssemblyInterferences(
     instance: PartInstance;
     part: ConvexPart;
     aabb: WorldAABB;
-    worldPart?: ConvexPart;
-    halfSpaces?: WorldHalfSpace[];
+    worldCells?: WorldCellEntry[];
   }
 
   const entries: ResolvedEntry[] = [];
@@ -317,17 +444,18 @@ export function computeAssemblyInterferences(
         continue;
       }
 
-      if (!entryA.worldPart) {
-        entryA.worldPart = transformPartToWorld(entryA.part, entryA.instance);
+      if (!entryA.worldCells) {
+        entryA.worldCells = buildWorldCellEntries(entryA.part, entryA.instance);
       }
-      if (!entryB.halfSpaces) {
-        entryB.halfSpaces = extractWorldHalfSpaces(entryB.part, entryB.instance);
+      if (!entryB.worldCells) {
+        entryB.worldCells = buildWorldCellEntries(entryB.part, entryB.instance);
       }
 
-      const overlap = clipWorldPartAgainstHalfSpaces(
-        entryA.worldPart,
+      const overlap = intersectWorldCellEntries(
+        entryA.worldCells,
+        entryA.part,
         entryA.instance.id,
-        entryB.halfSpaces,
+        entryB.worldCells,
         entryB.instance.id,
       );
       if (overlap !== null) {

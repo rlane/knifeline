@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import type { ConvexPart, PartInstance, StockProfile, Vec3 } from '../types.ts';
+import type { ConvexPart, CutMeta, PartInstance, StockProfile, Vec3 } from '../types.ts';
 import {
   anchorCutPlane,
   centerPartOrigin,
@@ -11,10 +11,13 @@ import {
   computePolygonArea,
   createBoxPart,
   splitPartByPlane,
+  subtractConvexVolumeFromPart,
+  vec3,
   vecDistSq,
   vecDot,
   vecNeg,
 } from './halfSpace.ts';
+import type { HalfSpacePlane } from './halfSpace.ts';
 import {
   INTERFERENCE_AABB_EPS,
   INTERFERENCE_VOLUME_EPS,
@@ -482,6 +485,206 @@ describe('3D convex interference volume detection', () => {
     assertWatertightConvexPolyhedron(clashResults[0].overlapPart);
 
     const { geometry } = buildPartGeometry(clashResults[0].overlapPart);
+    expect(geometry.getAttribute('position').count).toBeGreaterThan(0);
+    geometry.dispose();
+  });
+});
+
+function makeBoxPlanes(
+  xMin: number,
+  xMax: number,
+  yMin: number,
+  yMax: number,
+  zMin: number,
+  zMax: number,
+): HalfSpacePlane[] {
+  return [
+    { normal: vec3(-1, 0, 0), d: -xMin },
+    { normal: vec3(1, 0, 0), d: xMax },
+    { normal: vec3(0, -1, 0), d: -yMin },
+    { normal: vec3(0, 1, 0), d: yMax },
+    { normal: vec3(0, 0, -1), d: -zMin },
+    { normal: vec3(0, 0, 1), d: zMax },
+  ];
+}
+
+function applyWorldTransform(
+  inst: PartInstance,
+  worldQuat: THREE.Quaternion,
+  worldOffset: THREE.Vector3,
+): PartInstance {
+  const pos = new THREE.Vector3(...inst.position).applyQuaternion(worldQuat).add(worldOffset);
+  const q = worldQuat.clone().multiply(new THREE.Quaternion(...inst.quaternion));
+  return {
+    ...inst,
+    position: [pos.x, pos.y, pos.z],
+    quaternion: [q.x, q.y, q.z, q.w],
+  };
+}
+
+describe('non-convex convex-cell 3D interference detection (joinery)', () => {
+  const dadoMeta: CutMeta = { lineNumber: 3, kind: 'dado', miterDeg: 0, bevelDeg: 0 };
+  const cutoutMeta: CutMeta = { lineNumber: 4, kind: 'cutout', miterDeg: 0, bevelDeg: 0 };
+
+  it('dado joint: 3/4" shelf seated flush inside 3/4" x 3/8" dado -> 0 interferences; shifted 0.05" deeper -> 1 interference', () => {
+    const rawSide = createBoxPart('side', PROFILE_2X4, 24);
+    const dadoedSide = centerPartOrigin(
+      subtractConvexVolumeFromPart(
+        rawSide,
+        makeBoxPlanes(10, 10.75, 1.125, 2.0, -1, 4.5),
+        dadoMeta,
+      ).part!,
+    );
+    expect(dadoedSide.cells).toBeDefined();
+
+    const shelfProfile: StockProfile = { label: '1x4', thickness: 0.75, width: 3.5 };
+    const shelf = centerPartOrigin(createBoxPart('shelf', shelfProfile, 12));
+
+    const parts = new Map<string, ConvexPart>([
+      ['side', dadoedSide],
+      ['shelf', shelf],
+    ]);
+
+    // Dado in centered side local coords: x in [-2, -1.25], y in [0.375, 0.75], z in [-1.75, 1.75]
+    // Rotate shelf +90 deg around Z so 12" length stands along +Y and 0.75" thickness runs along X
+    const qShelf = quatFromAxisAngle(0, 0, 1, 90);
+    const sideInst = makeInstance('side-1', 'side', [0, 0, 0], [0, 0, 0, 1]);
+    const shelfFlush = makeInstance('shelf-1', 'shelf', [-1.625, 6.375, 0], qShelf);
+
+    // Axis-aligned flush dado -> 0 interferences
+    expect(computePairInterference(dadoedSide, sideInst, shelf, shelfFlush)).toBeNull();
+    expect(computeAssemblyInterferences(parts, [sideInst, shelfFlush])).toEqual([]);
+
+    // Arbitrary 3D rotation of the entire joint (so cell AABBs overlap!) -> still 0 interferences
+    const rot3D = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.4, -0.55, 0.3, 'XYZ'));
+    const shift3D = new THREE.Vector3(5, 3, -4);
+    const sideRot = applyWorldTransform(sideInst, rot3D, shift3D);
+    const shelfRot = applyWorldTransform(shelfFlush, rot3D, shift3D);
+    expect(computeAssemblyInterferences(parts, [sideRot, shelfRot])).toEqual([]);
+
+    // Shift shelf 0.05" deeper into dado floor -> exactly 1 interference with exact volume
+    const shelfDeep = makeInstance('shelf-1', 'shelf', [-1.625, 6.375 - 0.05, 0], qShelf);
+    const clashes = computeAssemblyInterferences(parts, [sideInst, shelfDeep]);
+    expect(clashes).toHaveLength(1);
+    expect(clashes[0].instanceIdA).toBe('side-1');
+    expect(clashes[0].instanceIdB).toBe('shelf-1');
+    expect(clashes[0].volume).toBeCloseTo(0.75 * 0.05 * 3.5, 5);
+    assertWatertightConvexPolyhedron(clashes[0].overlapPart);
+  });
+
+  it('half-lap joint: two 2x4s with 3/4" end half-laps mated face-to-face -> 0 interferences; shifted 0.1" closer -> 1 interference', () => {
+    const rawBoard = createBoxPart('lap', PROFILE_2X4, 24);
+    // Remove top half (y in [0.75, 1.5]) over left 3.5" end (x in [0, 3.5])
+    const lapBoard = centerPartOrigin(
+      subtractConvexVolumeFromPart(
+        rawBoard,
+        makeBoxPlanes(-1, 3.5, 0.75, 2.0, -1, 4.5),
+        cutoutMeta,
+      ).part!,
+    );
+    expect(lapBoard.cells).toBeDefined();
+
+    const parts = new Map<string, ConvexPart>([['lap', lapBoard]]);
+
+    // Board A occupies world [0, 24] x [0, 1.5] x [0, 3.5]; lap pocket at [0, 3.5] x [0.75, 1.5] x [0, 3.5]
+    const instA = makeInstance('lap-a', 'lap', [12, 0.75, 1.75], [0, 0, 0, 1]);
+
+    // Board B flipped upside-down (180 deg around X) and rotated -90 deg around Y:
+    // occupies world [0, 3.5] x [0, 1.5] x [0, 24], with tongue at [0, 3.5] x [0.75, 1.5] x [0, 3.5]
+    const qB = new THREE.Quaternion()
+      .setFromAxisAngle(new THREE.Vector3(0, 1, 0), -Math.PI / 2)
+      .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI));
+    const quatB: [number, number, number, number] = [qB.x, qB.y, qB.z, qB.w];
+    const instBMated = makeInstance('lap-b', 'lap', [1.75, 0.75, 12], quatB);
+
+    // Mated face-to-face -> 0 interferences
+    expect(computeAssemblyInterferences(parts, [instA, instBMated])).toEqual([]);
+
+    // Rotated 3D assembly -> still 0 interferences
+    const rot3D = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.3, 0.7, 0.2, 'XYZ'));
+    const shift3D = new THREE.Vector3(-3, 8, 2);
+    expect(
+      computeAssemblyInterferences(parts, [
+        applyWorldTransform(instA, rot3D, shift3D),
+        applyWorldTransform(instBMated, rot3D, shift3D),
+      ]),
+    ).toEqual([]);
+
+    // Shift Board B 0.1" down into Board A's lap cheek -> exactly 1 interference (volume = 3.5 * 3.5 * 0.1)
+    const instBClashY = makeInstance('lap-b', 'lap', [1.75, 0.65, 12], quatB);
+    const clashY = computeAssemblyInterferences(parts, [instA, instBClashY]);
+    expect(clashY).toHaveLength(1);
+    expect(clashY[0].volume).toBeCloseTo(3.5 * 3.5 * 0.1, 5);
+
+    // Shift Board B 0.1" closer along -Z into Board A's shoulder -> exactly 1 interference (volume = 3.5 * 0.75 * 0.1)
+    const instBClashZ = makeInstance('lap-b', 'lap', [1.75, 0.75, 11.9], quatB);
+    const clashZ = computeAssemblyInterferences(parts, [instA, instBClashZ]);
+    expect(clashZ).toHaveLength(1);
+    expect(clashZ[0].volume).toBeCloseTo(3.5 * 0.75 * 0.1, 5);
+  });
+
+  it('bridle joint: 2x4 bridle tenon (1/2" center tongue) seated inside 2x4 bridle fork (1/2" center slot) -> 0 interferences; shifted -> 1 interference', () => {
+    // Bridle fork: 24" 2x4 with 1/2" center slot removed at x in [0, 3.5], y in [0.5, 1.0]
+    const rawFork = createBoxPart('fork', PROFILE_2X4, 24);
+    const fork = centerPartOrigin(
+      subtractConvexVolumeFromPart(
+        rawFork,
+        makeBoxPlanes(-1, 3.5, 0.5, 1.0, -1, 4.5),
+        cutoutMeta,
+      ).part!,
+    );
+
+    // Bridle tenon: 24" 2x4 with upper cheek (y in [1.0, 1.5]) and lower cheek (y in [0, 0.5]) removed at x in [0, 3.5]
+    const rawTenon = createBoxPart('tenon', PROFILE_2X4, 24);
+    const tenonHalf = subtractConvexVolumeFromPart(
+      rawTenon,
+      makeBoxPlanes(-1, 3.5, 1.0, 2.0, -1, 4.5),
+      cutoutMeta,
+    ).part!;
+    const tenon = centerPartOrigin(
+      subtractConvexVolumeFromPart(
+        tenonHalf,
+        makeBoxPlanes(-1, 3.5, -1, 0.5, -1, 4.5),
+        cutoutMeta,
+      ).part!,
+    );
+
+    expect(fork.cells).toBeDefined();
+    expect(tenon.cells).toBeDefined();
+
+    const parts = new Map<string, ConvexPart>([
+      ['fork', fork],
+      ['tenon', tenon],
+    ]);
+
+    // Fork at world [0, 24] x [0, 1.5] x [0, 3.5]; slot at [0, 3.5] x [0.5, 1.0] x [0, 3.5]
+    const forkInst = makeInstance('fork-1', 'fork', [12, 0.75, 1.75], [0, 0, 0, 1]);
+
+    // Tenon rotated -90 deg around Y: occupies [0, 3.5] x [0, 1.5] x [0, 24], tongue at [0, 3.5] x [0.5, 1.0] x [0, 3.5]
+    const qTenon = quatFromAxisAngle(0, 1, 0, -90);
+    const tenonSeated = makeInstance('tenon-1', 'tenon', [1.75, 0.75, 12], qTenon);
+
+    // Cleanly seated bridle joint -> 0 interferences
+    expect(computeAssemblyInterferences(parts, [forkInst, tenonSeated])).toEqual([]);
+
+    // Rotated 3D assembly -> still 0 interferences
+    const rot3D = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.25, 0.65, -0.4, 'XYZ'));
+    const shift3D = new THREE.Vector3(2, -1, 6);
+    expect(
+      computeAssemblyInterferences(parts, [
+        applyWorldTransform(forkInst, rot3D, shift3D),
+        applyWorldTransform(tenonSeated, rot3D, shift3D),
+      ]),
+    ).toEqual([]);
+
+    // Shift tenon 0.1" into fork shoulder along -Z (hits BOTH upper & lower cheeks -> 2 overlap cells merged into 1 InterferenceVolume!)
+    const tenonClash = makeInstance('tenon-1', 'tenon', [1.75, 0.75, 11.9], qTenon);
+    const clashes = computeAssemblyInterferences(parts, [forkInst, tenonClash]);
+    expect(clashes).toHaveLength(1);
+    expect(clashes[0].volume).toBeCloseTo(3.5 * 1.0 * 0.1, 5);
+    expect(computePartVolume(clashes[0].overlapPart)).toBeCloseTo(3.5 * 1.0 * 0.1, 5);
+
+    const { geometry } = buildPartGeometry(clashes[0].overlapPart);
     expect(geometry.getAttribute('position').count).toBeGreaterThan(0);
     geometry.dispose();
   });

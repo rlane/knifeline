@@ -4076,18 +4076,19 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await page.getByTestId('drawing-export-error-ok').click();
     await expect(errorDialog).toHaveCount(0);
 
-    // 7b. Concave L-shape (6 connected lines with an interior 270° reflex corner)
+    // 7b. Non-orthogonal angled concave V-notch (7 connected lines with an angled reflex notch)
     await page.getByTestId('drawing-tool-line').click();
-    const lPts: Array<[number, number]> = [
-      [-32, -8],
-      [-20, -8],
-      [-20, -2],
-      [-26, -2],
-      [-26, 10],
-      [-32, 10],
-      [-32, -8],
+    const vNotchPts: Array<[number, number]> = [
+      [-34, -8],
+      [-18, -8],
+      [-18, 4],
+      [-24, 4],
+      [-26, 0],
+      [-28, 4],
+      [-34, 4],
+      [-34, -8],
     ];
-    for (const [wx, wy] of lPts) {
+    for (const [wx, wy] of vNotchPts) {
       const sp = await toScreen(wx, wy);
       await page.mouse.click(sp.x, sp.y);
     }
@@ -4097,13 +4098,13 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
       (document.activeElement as HTMLElement | null)?.blur?.();
     });
     await page.keyboard.press('x');
-    const lInside = await toScreen(-29, 0);
-    await page.mouse.move(lInside.x, lInside.y);
+    const vInside = await toScreen(-31, -2);
+    await page.mouse.move(vInside.x, vInside.y);
     await expect(page.getByTestId('drawing-export-hover-overlay')).toHaveAttribute(
       'data-export-valid',
       'false',
     );
-    await page.mouse.click(lInside.x, lInside.y);
+    await page.mouse.click(vInside.x, vInside.y);
 
     await expect(errorDialog).toBeVisible();
     await expect(errorDialog).toContainText(/concave|slots/i);
@@ -6070,6 +6071,344 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
       'Solved',
     );
     await expect(page.getByTestId('assembly-overall-dims')).toContainText('38"');
+
+    await tracker.assertClean(page);
+  });
+
+  test('Journey 22: Joinery (dado, groove, cutout), Pocket Depth (U) & On-Edge 1x/2x export, dashed Cut List & 3 Joinery Gallery projects', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    const tracker = await attachErrorTrackers(page);
+    await page.goto('/');
+
+    // 1. Switch to Drawing (`W`) and draw a 24" × 9 1/4" (1x10) board with a 3/4" vertical dado strip
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('w');
+    await expect(page.getByTestId('drawing-workspace')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineDrawingTest));
+
+    const toScreen = async (wx: number, wy: number) =>
+      page.evaluate(
+        ({ x, y }) => window.__knifelineDrawingTest!.worldToScreen(x, y),
+        { x: wx, y: wy },
+      );
+
+    const getLineMidScreen = async (lineId: string) =>
+      page.evaluate((id: string) => {
+        const st = window.__knifelineDrawingTest!.getState();
+        const ln = st.lines.find((l) => l.id === id)!;
+        const p1 = st.points.find((p) => p.id === ln.p1Id)!;
+        const p2 = st.points.find((p) => p.id === ln.p2Id)!;
+        return window.__knifelineDrawingTest!.worldToScreen(
+          (p1.x + p2.x) * 0.5,
+          (p1.y + p2.y) * 0.5,
+        );
+      }, lineId);
+
+    // Draw outer rectangle ~24" × 9 1/4" centered around origin
+    await page.getByTestId('drawing-tool-rectangle').click();
+    const rBL = await toScreen(-12, -4.5);
+    const rTR = await toScreen(12, 4.75);
+    await page.mouse.click(rBL.x, rBL.y);
+    await page.mouse.click(rTR.x, rTR.y);
+
+    const rectState = await page.evaluate(() =>
+      window.__knifelineDrawingTest!.getState(),
+    );
+    expect(rectState.lines).toHaveLength(4);
+    const [botLineId, , , leftLineId] = rectState.lines.map((l) => l.id);
+
+    // Lock exact 24" × 9 1/4" board dimensions with Smart Dimension (`D`)
+    await page.keyboard.press('d');
+    const botMid = await getLineMidScreen(botLineId);
+    await page.mouse.click(botMid.x, botMid.y);
+    const botPlace = await toScreen(0, -6.5);
+    await page.mouse.click(botPlace.x, botPlace.y);
+    const dimInput = page.getByTestId('drawing-canvas-value-input');
+    await expect(dimInput).toBeVisible();
+    await dimInput.fill('24"');
+    await dimInput.press('Enter');
+
+    await page.keyboard.press('d');
+    const leftMid = await getLineMidScreen(leftLineId);
+    await page.mouse.click(leftMid.x, leftMid.y);
+    const leftPlace = await toScreen(-13.8, 0.125);
+    await page.mouse.click(leftPlace.x, leftPlace.y);
+    await expect(dimInput).toBeVisible();
+    await dimInput.fill('9 1/4"');
+    await dimInput.press('Enter');
+    await page.keyboard.press('Escape');
+
+    // Read solved outer rectangle bounds so our vertical dado divider lines meet the edges cleanly
+    const rectBounds = await page.evaluate(() => {
+      const st = window.__knifelineDrawingTest!.getState();
+      const xs = st.points.map((p) => p.x);
+      const ys = st.points.map((p) => p.y);
+      return {
+        minX: Math.min(...xs),
+        maxX: Math.max(...xs),
+        minY: Math.min(...ys),
+        maxY: Math.max(...ys),
+      };
+    });
+    expect(rectBounds.maxX - rectBounds.minX).toBeCloseTo(24, 2);
+    expect(rectBounds.maxY - rectBounds.minY).toBeCloseTo(9.25, 2);
+
+    const dadoX1 = rectBounds.minX + 10;
+    const dadoX2 = dadoX1 + 0.75;
+    const midY = (rectBounds.minY + rectBounds.maxY) * 0.5;
+
+    // Draw two vertical dado divider lines across full 9 1/4" width (3/4" dado strip)
+    await page.getByTestId('drawing-tool-line').click();
+    const d1b = await toScreen(dadoX1, rectBounds.minY);
+    const d1t = await toScreen(dadoX1, rectBounds.maxY);
+    await page.mouse.click(d1b.x, d1b.y);
+    await page.mouse.click(d1t.x, d1t.y);
+    await page.keyboard.press('Escape');
+
+    await page.getByTestId('drawing-tool-line').click();
+    const d2b = await toScreen(dadoX2, rectBounds.minY);
+    const d2t = await toScreen(dadoX2, rectBounds.maxY);
+    await page.mouse.click(d2b.x, d2b.y);
+    await page.mouse.click(d2t.x, d2t.y);
+    await page.keyboard.press('Escape');
+
+    // Enforce exact 3/4" dado width between the two vertical divider lines via Smart Dimension (`D`)
+    const dadoLineIds = await page.evaluate(() => {
+      const st = window.__knifelineDrawingTest!.getState();
+      return st.lines.slice(-2).map((l) => l.id);
+    });
+    expect(dadoLineIds).toHaveLength(2);
+    await page.keyboard.press('d');
+    const dl1Mid = await getLineMidScreen(dadoLineIds[0]);
+    const dl2Mid = await getLineMidScreen(dadoLineIds[1]);
+    await page.mouse.click(dl1Mid.x, dl1Mid.y);
+    await page.mouse.click(dl2Mid.x, dl2Mid.y);
+    const dadoDimPlace = await toScreen((dadoX1 + dadoX2) * 0.5, rectBounds.maxY + 2.0);
+    await page.mouse.click(dadoDimPlace.x, dadoDimPlace.y);
+    await expect(dimInput).toBeVisible();
+    await dimInput.fill('3/4"');
+    await dimInput.press('Enter');
+    await page.keyboard.press('Escape');
+
+    // Compute exact solved center of the dado strip
+    const dadoStripCenter = await page.evaluate((ids: string[]) => {
+      const st = window.__knifelineDrawingTest!.getState();
+      const l1 = st.lines.find((l) => l.id === ids[0])!;
+      const l2 = st.lines.find((l) => l.id === ids[1])!;
+      const pts = [l1.p1Id, l1.p2Id, l2.p1Id, l2.p2Id].map(
+        (pid) => st.points.find((p) => p.id === pid)!,
+      );
+      const cx = pts.reduce((s, p) => s + p.x, 0) / pts.length;
+      const cy = pts.reduce((s, p) => s + p.y, 0) / pts.length;
+      return { cx, cy };
+    }, dadoLineIds);
+
+    // Press `u` (`Pocket [U]`), click inside the dado strip, set Partial Depth `3/8"`
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('u');
+    await expect(page.getByTestId('drawing-tool-pocket')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    const dadoClick = await toScreen(dadoStripCenter.cx, dadoStripCenter.cy);
+    await page.mouse.click(dadoClick.x, dadoClick.y);
+
+    const pocketPopover = page.getByTestId('pocket-depth-popover');
+    await expect(pocketPopover).toBeVisible();
+    await expect(page.getByTestId('pocket-mode-partial')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    const pocketInput = page.getByTestId('pocket-depth-input');
+    await pocketInput.fill('3/8"');
+    await page.getByTestId('pocket-depth-apply').click();
+    await expect(pocketPopover).toHaveCount(0);
+
+    // Verify hatched pocket polygon & `↓ 3/8"` centroid badge appear!
+    const pocketPolys = page.locator('[data-testid="drawing-pocket-regions"] polygon');
+    await expect(pocketPolys).toHaveCount(1);
+    await expect(pocketPolys.first()).toHaveAttribute('fill', 'url(#pocket-hatch-partial)');
+    await expect(page.getByTestId('drawing-pocket-badges')).toContainText('↓ 3/8"');
+
+    // Frame Drawing nicely and capture `drawing-pocket-depth.png`
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('0');
+    await page.mouse.move(10, 10);
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    await maybeCaptureScreenshot(page, 'drawing-pocket-depth.png');
+
+    // Click `Export [X]` inside the board, select `1x (3/4")`, verify `stock 1x10` + `dado ... depth 3/8"`, export to Cut Editor -> 0 diagnostics
+    await page.keyboard.press('x');
+    const solidBoardPt = await toScreen(rectBounds.minX + 4, midY);
+    await page.mouse.click(solidBoardPt.x, solidBoardPt.y);
+
+    const exportModal = page.getByTestId('drawing-export-modal');
+    await expect(exportModal).toBeVisible();
+    await page.getByTestId('export-thickness-1x').click();
+    await expect(page.getByTestId('export-thickness-1x')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    const dslPreview = page.getByTestId('drawing-export-dsl-preview');
+    await expect(dslPreview).toContainText('stock 1x10');
+    await expect(dslPreview).toContainText('dado');
+    await expect(dslPreview).toContainText('depth 3/8"');
+
+    await page.getByTestId('drawing-export-submit').click();
+    await expect(exportModal).toHaveCount(0);
+    await expect(page.getByTestId('cut-dsl-editor')).toBeVisible();
+    await expect(page.getByTestId('cut-diagnostics-banner')).toHaveCount(0);
+
+    // 2. Open Project Gallery (`topbar-gallery-button`) -> assert all 7 project cards exist
+    const galleryBtn = page.getByTestId('topbar-gallery-button');
+    await galleryBtn.click();
+    const galleryModal = page.getByTestId('gallery-modal');
+    await expect(galleryModal).toBeVisible();
+
+    for (const id of [
+      'sawhorse',
+      'shop-table',
+      'z-brace-gate',
+      'step-stool',
+      'dado-bookshelf',
+      'half-lap-frame',
+      'bridle-joint-frame',
+    ]) {
+      await expect(page.getByTestId(`gallery-card-${id}`)).toBeAttached();
+    }
+
+    // 2a. Load `dado-bookshelf` -> verify Assembly renders with 0 interferences (`gallery-dado-bookshelf.png`)
+    const dadoCard = page.getByTestId('gallery-card-dado-bookshelf');
+    await dadoCard.scrollIntoViewIfNeeded();
+    await dadoCard.click();
+    await expect(galleryModal).toHaveCount(0);
+    await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineAssemblyTest));
+
+    const assemblyCanvas = page.locator('[data-testid="assembly-viewport"] canvas');
+    await assertCanvasHasRenderedPixels(page, assemblyCanvas);
+    await waitForAssemblyCameraSettled(page);
+    expect(
+      await page.evaluate(() => window.__knifelineAssemblyTest!.getInterferenceCount()),
+    ).toBe(0);
+    await maybeCaptureScreenshot(page, 'gallery-dado-bookshelf.png');
+
+    // Switch to Cut List (`L`) -> verify SVG dashed joinery overlays & detailed PDF shop checklist (`End rabbet`, `Dado`, `Groove`)
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('l');
+    const pdfIframe = page.locator('iframe[title="Knifeline PDF Plan Preview"]');
+    await expect(pdfIframe).toBeVisible({ timeout: 15_000 });
+
+    const joineryOverlays = page.locator('[data-testid="joinery-overlay"]');
+    const overlayCount = await joineryOverlays.count();
+    expect(overlayCount).toBeGreaterThanOrEqual(10);
+    await expect(joineryOverlays.first()).toHaveAttribute('stroke-dasharray', '3 2');
+
+    // Inspect live PDF blob to verify detailed WinAnsi shop checklist steps (`End rabbet`, `Dado`, `Groove`)
+    const pdfText = await page.evaluate(async () => {
+      const iframe = document.querySelector<HTMLIFrameElement>(
+        'iframe[title="Knifeline PDF Plan Preview"]',
+      );
+      if (!iframe?.src) return '';
+      const res = await fetch(iframe.src);
+      const buf = await res.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let raw = '';
+      for (let i = 0; i < bytes.length; i++) {
+        raw += String.fromCharCode(bytes[i]);
+      }
+      return raw.replace(/\\\(/g, '(').replace(/\\\)/g, ')').replace(/\\\\/g, '\\');
+    });
+    expect(pdfText).toContain('End rabbet');
+    expect(pdfText).toContain('Dado');
+    expect(pdfText).toContain('Groove');
+
+    await maybeCaptureScreenshot(page, 'cutlist-joinery-dashed.png');
+
+    // 2b. Load `half-lap-frame` -> verify Drawing solves cleanly, test On-Edge export, then Assembly 0 interferences
+    await galleryBtn.click();
+    await expect(galleryModal).toBeVisible();
+    const halfLapCard = page.getByTestId('gallery-card-half-lap-frame');
+    await halfLapCard.scrollIntoViewIfNeeded();
+    await halfLapCard.click();
+    await expect(galleryModal).toHaveCount(0);
+    await expect(page.getByTestId('drawing-workspace')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineDrawingTest));
+    await expect(page.getByTestId('drawing-solver-status')).toContainText('Solved');
+
+    const halfLapStatus = await page.evaluate(() => {
+      const st = window.__knifelineDrawingTest!.getState();
+      return { status: st.status, conflicts: st.conflictedIds.length };
+    });
+    expect(halfLapStatus.status).toBe('solved');
+    expect(halfLapStatus.conflicts).toBe(0);
+
+    // Wait for auto-fit frames, then test `Export [X]` with `On Edge` toggle on the 1 1/2" rail profile
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    await page.keyboard.press('x');
+    const railSolidPt = await toScreen(12, 0.75);
+    await page.mouse.click(railSolidPt.x, railSolidPt.y);
+
+    await expect(exportModal).toBeVisible();
+    await page.getByTestId('export-orient-on-edge').click();
+    await expect(page.getByTestId('export-orient-on-edge')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect(dslPreview).toContainText('stock 2x4');
+    await expect(dslPreview).toContainText('dado');
+    await expect(dslPreview).toContainText('depth 3/4"');
+
+    await page.getByTestId('drawing-export-cancel').click();
+    await expect(exportModal).toHaveCount(0);
+
+    // Switch to Assembly (`A`) -> verify 0 interferences (`gallery-half-lap-frame.png`)
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('a');
+    await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineAssemblyTest));
+    await assertCanvasHasRenderedPixels(page, assemblyCanvas);
+    await waitForAssemblyCameraSettled(page);
+    expect(
+      await page.evaluate(() => window.__knifelineAssemblyTest!.getInterferenceCount()),
+    ).toBe(0);
+    await maybeCaptureScreenshot(page, 'gallery-half-lap-frame.png');
+
+    // 2c. Load `bridle-joint-frame` -> verify Assembly renders with 0 interferences (`gallery-bridle-frame.png`)
+    await galleryBtn.click();
+    await expect(galleryModal).toBeVisible();
+    const bridleCard = page.getByTestId('gallery-card-bridle-joint-frame');
+    await bridleCard.scrollIntoViewIfNeeded();
+    await bridleCard.click();
+    await expect(galleryModal).toHaveCount(0);
+    await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineAssemblyTest));
+    await assertCanvasHasRenderedPixels(page, assemblyCanvas);
+    await waitForAssemblyCameraSettled(page);
+    expect(
+      await page.evaluate(() => window.__knifelineAssemblyTest!.getInterferenceCount()),
+    ).toBe(0);
+    await maybeCaptureScreenshot(page, 'gallery-bridle-frame.png');
 
     await tracker.assertClean(page);
   });

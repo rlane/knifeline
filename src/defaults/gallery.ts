@@ -56,6 +56,8 @@ const Q_RX_90 = quatFromAxisAngle(1, 0, 0, 90);
 const Q_RY_90 = quatFromAxisAngle(0, 1, 0, 90);
 const Q_RY_180 = quatFromAxisAngle(0, 1, 0, 180);
 const Q_RZ_90 = quatFromAxisAngle(0, 0, 1, 90);
+const Q_RZ_NEG90 = quatFromAxisAngle(0, 0, 1, -90);
+const Q_RZ_180 = quatFromAxisAngle(0, 0, 1, 180);
 
 // ---------------------------------------------------------------------------
 // 2. Parametric Shop Table (48" × 24" × 30")
@@ -916,6 +918,797 @@ function buildStepStoolProject(): ProjectFile {
 }
 
 // ---------------------------------------------------------------------------
+// 5. Dado & Rabbet Bookshelf (1x10 casework, end rabbets, shelf dados & rear groove)
+// ---------------------------------------------------------------------------
+
+function buildDadoBookshelfProject(): ProjectFile {
+  const CASE_H = 36;
+  const SHELF_W = 30;
+  const BOARD_W = 9.25; // 1x10 actual width
+  const BOARD_T = 0.75; // 1x10 actual thickness
+  const DADO_D = 0.375; // 3/8" dado/rabbet/groove depth
+  const GROOVE_OFFSET = 0.375; // 3/8" from back edge
+  const GROOVE_W = 0.25; // 1/4" wide back-panel groove
+
+  const GROOVE_Y_TOP = BOARD_W - GROOVE_OFFSET; // 8.875"
+  const GROOVE_Y_BOT = GROOVE_Y_TOP - GROOVE_W; // 8.625"
+
+  // Symmetrical 11" shelf bays:
+  // [0, 0.75] bottom rabbet, [11.75, 12.5] shelf 1 dado, [23.5, 24.25] shelf 2 dado, [35.25, 36] top rabbet
+  const RAB_L_X = BOARD_T; // 0.75"
+  const D1_L_X = 11.75;
+  const D1_R_X = D1_L_X + BOARD_T; // 12.5"
+  const D2_L_X = 23.5;
+  const D2_R_X = D2_L_X + BOARD_T; // 24.25"
+  const RAB_R_X = CASE_H - BOARD_T; // 35.25"
+
+  const drawing: DrawingDocument = {
+    points: [
+      // 1x10 upright plan view outer corners (X in [0, 36], Y in [0, 9.25])
+      { id: 'pBL', x: 0, y: 0 },
+      { id: 'pBR', x: CASE_H, y: 0 },
+      { id: 'pTR', x: CASE_H, y: BOARD_W },
+      { id: 'pTL', x: 0, y: BOARD_W },
+
+      // Full-length 1/4" rear back-panel groove (Y in [8.625, 8.875])
+      { id: 'pGBL', x: 0, y: GROOVE_Y_BOT },
+      { id: 'pGBR', x: CASE_H, y: GROOVE_Y_BOT },
+      { id: 'pGTL', x: 0, y: GROOVE_Y_TOP },
+      { id: 'pGTR', x: CASE_H, y: GROOVE_Y_TOP },
+
+      // End rabbet & shelf dado walls (Y in [0, 8.625] meeting rear groove front edge)
+      { id: 'pRabLB', x: RAB_L_X, y: 0 },
+      { id: 'pRabLT', x: RAB_L_X, y: GROOVE_Y_BOT },
+      { id: 'pD1LB', x: D1_L_X, y: 0 },
+      { id: 'pD1LT', x: D1_L_X, y: GROOVE_Y_BOT },
+      { id: 'pD1RB', x: D1_R_X, y: 0 },
+      { id: 'pD1RT', x: D1_R_X, y: GROOVE_Y_BOT },
+      { id: 'pD2LB', x: D2_L_X, y: 0 },
+      { id: 'pD2LT', x: D2_L_X, y: GROOVE_Y_BOT },
+      { id: 'pD2RB', x: D2_R_X, y: 0 },
+      { id: 'pD2RT', x: D2_R_X, y: GROOVE_Y_BOT },
+      { id: 'pRabRB', x: RAB_R_X, y: 0 },
+      { id: 'pRabRT', x: RAB_R_X, y: GROOVE_Y_BOT },
+
+      // Construction reference segments for named Drawing variables shelf_w & dado_d
+      { id: 'pSW_L', x: 3, y: -3.5 },
+      { id: 'pSW_R', x: 3 + SHELF_W, y: -3.5 },
+      { id: 'pDD_B', x: 0, y: -3.5 },
+      { id: 'pDD_T', x: 0, y: -3.5 + DADO_D },
+    ],
+    lines: [
+      // Upright perimeter
+      { id: 'b_bot', p1Id: 'pBL', p2Id: 'pBR' },
+      { id: 'b_right', p1Id: 'pBR', p2Id: 'pTR' },
+      { id: 'b_top', p1Id: 'pTR', p2Id: 'pTL' },
+      { id: 'b_left', p1Id: 'pTL', p2Id: 'pBL' },
+
+      // Rear groove lines
+      { id: 'g_bot', p1Id: 'pGBL', p2Id: 'pGBR' },
+      { id: 'g_top', p1Id: 'pGTL', p2Id: 'pGTR' },
+
+      // Rabbet & dado walls
+      { id: 'rab_l', p1Id: 'pRabLB', p2Id: 'pRabLT' },
+      { id: 'd1_l', p1Id: 'pD1LB', p2Id: 'pD1LT' },
+      { id: 'd1_r', p1Id: 'pD1RB', p2Id: 'pD1RT' },
+      { id: 'd2_l', p1Id: 'pD2LB', p2Id: 'pD2LT' },
+      { id: 'd2_r', p1Id: 'pD2RB', p2Id: 'pD2RT' },
+      { id: 'rab_r', p1Id: 'pRabRB', p2Id: 'pRabRT' },
+
+      // Construction variable references
+      { id: 'l_shelf_w', p1Id: 'pSW_L', p2Id: 'pSW_R', construction: true },
+      { id: 'l_dado_d', p1Id: 'pDD_B', p2Id: 'pDD_T', construction: true },
+    ],
+    circles: [],
+    texts: [
+      {
+        id: 't_bookshelf',
+        x: 0.5,
+        y: 12.2,
+        text: '1x10 UPRIGHT PLAN VIEW (36" × 9 1/4") — RABBETS, DADOS & REAR GROOVE',
+      },
+    ],
+    constraints: [
+      // Outer 1x10 board rectangle
+      { id: 'c_fix_bl', kind: 'fix', entityIds: ['pBL'], x: 0, y: 0 },
+      { id: 'c_h_bot', kind: 'horizontal', entityIds: ['b_bot'] },
+      { id: 'c_h_top', kind: 'horizontal', entityIds: ['b_top'] },
+      { id: 'c_v_left', kind: 'vertical', entityIds: ['b_left'] },
+      { id: 'c_v_right', kind: 'vertical', entityIds: ['b_right'] },
+      {
+        id: 'c_case_h',
+        kind: 'length',
+        entityIds: ['b_bot'],
+        value: CASE_H,
+        name: 'case_h',
+        labelOffset: { dx: 0, dy: -1.6 },
+      },
+      {
+        id: 'c_board_w',
+        kind: 'length',
+        entityIds: ['b_left'],
+        value: BOARD_W,
+        labelOffset: { dx: -3.2, dy: 0 },
+      },
+
+      // Rear groove (1/4" wide, 3/8" from back edge)
+      { id: 'c_pol_gbl', kind: 'point-on-line', entityIds: ['pGBL', 'b_left'] },
+      { id: 'c_pol_gbr', kind: 'point-on-line', entityIds: ['pGBR', 'b_right'] },
+      { id: 'c_pol_gtl', kind: 'point-on-line', entityIds: ['pGTL', 'b_left'] },
+      { id: 'c_pol_gtr', kind: 'point-on-line', entityIds: ['pGTR', 'b_right'] },
+      { id: 'c_h_gbot', kind: 'horizontal', entityIds: ['g_bot'] },
+      { id: 'c_h_gtop', kind: 'horizontal', entityIds: ['g_top'] },
+      {
+        id: 'c_g_off',
+        kind: 'distance',
+        entityIds: ['b_top', 'g_top'],
+        value: GROOVE_OFFSET,
+        labelOffset: { dx: -8, dy: 1.5 },
+      },
+      {
+        id: 'c_g_w',
+        kind: 'distance',
+        entityIds: ['g_top', 'g_bot'],
+        value: GROOVE_W,
+        labelOffset: { dx: 8, dy: 1.5 },
+      },
+
+      // End rabbets & interior shelf dados
+      { id: 'c_v_rabl', kind: 'vertical', entityIds: ['rab_l'] },
+      { id: 'c_v_d1l', kind: 'vertical', entityIds: ['d1_l'] },
+      { id: 'c_v_d1r', kind: 'vertical', entityIds: ['d1_r'] },
+      { id: 'c_v_d2l', kind: 'vertical', entityIds: ['d2_l'] },
+      { id: 'c_v_d2r', kind: 'vertical', entityIds: ['d2_r'] },
+      { id: 'c_v_rabr', kind: 'vertical', entityIds: ['rab_r'] },
+
+      { id: 'c_pol_rablb', kind: 'point-on-line', entityIds: ['pRabLB', 'b_bot'] },
+      { id: 'c_pol_rablt', kind: 'point-on-line', entityIds: ['pRabLT', 'g_bot'] },
+      { id: 'c_pol_d1lb', kind: 'point-on-line', entityIds: ['pD1LB', 'b_bot'] },
+      { id: 'c_pol_d1lt', kind: 'point-on-line', entityIds: ['pD1LT', 'g_bot'] },
+      { id: 'c_pol_d1rb', kind: 'point-on-line', entityIds: ['pD1RB', 'b_bot'] },
+      { id: 'c_pol_d1rt', kind: 'point-on-line', entityIds: ['pD1RT', 'g_bot'] },
+      { id: 'c_pol_d2lb', kind: 'point-on-line', entityIds: ['pD2LB', 'b_bot'] },
+      { id: 'c_pol_d2lt', kind: 'point-on-line', entityIds: ['pD2LT', 'g_bot'] },
+      { id: 'c_pol_d2rb', kind: 'point-on-line', entityIds: ['pD2RB', 'b_bot'] },
+      { id: 'c_pol_d2rt', kind: 'point-on-line', entityIds: ['pD2RT', 'g_bot'] },
+      { id: 'c_pol_rabrb', kind: 'point-on-line', entityIds: ['pRabRB', 'b_bot'] },
+      { id: 'c_pol_rabrt', kind: 'point-on-line', entityIds: ['pRabRT', 'g_bot'] },
+
+      {
+        id: 'c_dist_rabl',
+        kind: 'distance',
+        entityIds: ['b_left', 'rab_l'],
+        value: BOARD_T,
+        labelOffset: { dx: 0, dy: 2.2 },
+      },
+      {
+        id: 'c_dist_d1pos',
+        kind: 'distance',
+        entityIds: ['b_left', 'd1_l'],
+        value: D1_L_X,
+        labelOffset: { dx: 0, dy: -2.2 },
+      },
+      {
+        id: 'c_dist_d1w',
+        kind: 'distance',
+        entityIds: ['d1_l', 'd1_r'],
+        value: BOARD_T,
+        labelOffset: { dx: 0, dy: 2.2 },
+      },
+      {
+        id: 'c_dist_d2pos',
+        kind: 'distance',
+        entityIds: ['b_left', 'd2_l'],
+        value: D2_L_X,
+        labelOffset: { dx: 0, dy: -3.2 },
+      },
+      {
+        id: 'c_dist_d2w',
+        kind: 'distance',
+        entityIds: ['d2_l', 'd2_r'],
+        value: BOARD_T,
+        labelOffset: { dx: 0, dy: 2.2 },
+      },
+      {
+        id: 'c_dist_rabr',
+        kind: 'distance',
+        entityIds: ['rab_r', 'b_right'],
+        value: BOARD_T,
+        labelOffset: { dx: 0, dy: 2.2 },
+      },
+
+      // Named reference variables: shelf_w (30") and dado_d (3/8")
+      { id: 'c_fix_swl', kind: 'fix', entityIds: ['pSW_L'], x: 3, y: -3.5 },
+      { id: 'c_h_sw', kind: 'horizontal', entityIds: ['l_shelf_w'] },
+      {
+        id: 'c_shelf_w',
+        kind: 'length',
+        entityIds: ['l_shelf_w'],
+        value: SHELF_W,
+        name: 'shelf_w',
+        labelOffset: { dx: 0, dy: -1.4 },
+      },
+      { id: 'c_fix_ddb', kind: 'fix', entityIds: ['pDD_B'], x: 0, y: -3.5 },
+      { id: 'c_v_dd', kind: 'vertical', entityIds: ['l_dado_d'] },
+      {
+        id: 'c_dado_d',
+        kind: 'length',
+        entityIds: ['l_dado_d'],
+        value: DADO_D,
+        name: 'dado_d',
+        labelOffset: { dx: -3.6, dy: 0 },
+      },
+    ],
+    regionDepths: [
+      {
+        id: 'rd-rab-left',
+        edgeIds: ['b_bot', 'b_left', 'g_bot', 'rab_l'],
+        depth: DADO_D,
+        varName: 'dado_d',
+      },
+      {
+        id: 'rd-dado-1',
+        edgeIds: ['b_bot', 'd1_l', 'd1_r', 'g_bot'],
+        depth: DADO_D,
+        varName: 'dado_d',
+      },
+      {
+        id: 'rd-dado-2',
+        edgeIds: ['b_bot', 'd2_l', 'd2_r', 'g_bot'],
+        depth: DADO_D,
+        varName: 'dado_d',
+      },
+      {
+        id: 'rd-rab-right',
+        edgeIds: ['b_bot', 'b_right', 'g_bot', 'rab_r'],
+        depth: DADO_D,
+        varName: 'dado_d',
+      },
+      {
+        id: 'rd-rear-groove',
+        edgeIds: ['b_left', 'b_right', 'g_bot', 'g_top'],
+        depth: DADO_D,
+        varName: 'dado_d',
+      },
+    ],
+    gridSnap: { enabled: true, step: 0.125 },
+  };
+
+  const cutScript = [
+    '# Dado & Rabbet Bookshelf — live-linked from Drawing variables',
+    '# Drawing exports: case_h (36"), shelf_w (30"), dado_d (3/8")',
+    'board_t = 3/4"',
+    'shelf_len = shelf_w - 2 * (board_t - dado_d)',
+    '',
+    '# Left & right 1x10 uprights (36" tall) with end rabbets, 2 shelf dados & rear groove',
+    "stock 1x10 8'",
+    'crosscut case_h as upright',
+    'select upright',
+    'dado 0" width board_t depth dado_d',
+    'dado 11 3/4" width board_t depth dado_d',
+    'dado 23 1/2" width board_t depth dado_d',
+    'dado 0" width board_t depth dado_d from right',
+    'groove 3/8" width 1/4" depth dado_d from back',
+    '',
+    '# 1x10 top, bottom, and 2 interior shelves (seated 3/8" deep into uprights)',
+    "stock 1x10 8'",
+    'crosscut shelf_len as shelf',
+  ].join('\n');
+
+  // Assembly (30" wide X in [-15, +15], 36" tall Y in [0, 36], 9 1/4" deep Z in [-4.625, +4.625]):
+  // - Left upright:  R_z(-90°) maps local +Y (dados/groove) -> world +X (inward), local -Z (rear groove) -> world -Z (back)
+  // - Right upright: R_z(+90°) maps local +Y (dados/groove) -> world -X (inward), local -Z (rear groove) -> world -Z (back)
+  // - Shelves (29 1/4" long, X in [-14.625, +14.625]) seat flush 3/8" deep inside both uprights' rabbets & dados
+  const uprightCenterX = SHELF_W / 2 - BOARD_T / 2; // 14.625"
+  const uprightCenterY = CASE_H / 2; // 18.0"
+
+  const instances: PartInstance[] = [
+    {
+      id: 'db-upright-left',
+      label: 'upright (left)',
+      partId: 'upright',
+      position: [-uprightCenterX, uprightCenterY, 0],
+      quaternion: Q_RZ_NEG90,
+    },
+    {
+      id: 'db-upright-right',
+      label: 'upright (right)',
+      partId: 'upright',
+      position: [uprightCenterX, uprightCenterY, 0],
+      quaternion: Q_RZ_90,
+    },
+    {
+      id: 'db-shelf-bottom',
+      label: 'shelf (bottom)',
+      partId: 'shelf',
+      position: [0, BOARD_T / 2, 0],
+      quaternion: Q_IDENTITY,
+    },
+    {
+      id: 'db-shelf-1',
+      label: 'shelf (lower)',
+      partId: 'shelf',
+      position: [0, D1_L_X + BOARD_T / 2, 0],
+      quaternion: Q_IDENTITY,
+    },
+    {
+      id: 'db-shelf-2',
+      label: 'shelf (upper)',
+      partId: 'shelf',
+      position: [0, D2_L_X + BOARD_T / 2, 0],
+      quaternion: Q_IDENTITY,
+    },
+    {
+      id: 'db-shelf-top',
+      label: 'shelf (top)',
+      partId: 'shelf',
+      position: [0, CASE_H - BOARD_T / 2, 0],
+      quaternion: Q_IDENTITY,
+    },
+  ];
+
+  return {
+    schemaVersion: 1,
+    name: 'Dado & Rabbet Bookshelf',
+    settings: createStandardSettings(),
+    cutScript,
+    assembly: { instances },
+    drawing,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 6. Half-Lap Workbench Frame (2x4 interlocking half-laps on corner-notched 4x4 legs)
+// ---------------------------------------------------------------------------
+
+function buildHalfLapFrameProject(): ProjectFile {
+  const RAIL_LEN = 48;
+  const FRAME_D = 24;
+  const LEG_H = 30;
+  const BOARD_W = 3.5; // 2x4 & 4x4 actual width
+  const BOARD_T = 1.5; // 2x4 actual thickness
+  const LAP_D = 0.75; // 3/4" half-lap depth
+  const LEG_NOTCH_D = 2.0; // 2" deep L-notch in 4x4 leg leaving 1 1/2" outer cheek
+
+  const CENTER_LAP_X0 = (RAIL_LEN - BOARD_W) / 2; // 22.25"
+  const CENTER_LAP_X1 = CENTER_LAP_X0 + BOARD_W; // 25.75"
+  const RIGHT_LAP_X0 = RAIL_LEN - BOARD_W; // 44.5"
+
+  // Side-elevation profile of the 1 1/2"-thick 2x4 front rail (zero depth tags, ready for On-Edge export!)
+  const drawing: DrawingDocument = {
+    points: [
+      { id: 'p0', x: 0, y: 0 },
+      { id: 'p1', x: RAIL_LEN, y: 0 },
+      { id: 'p2', x: RAIL_LEN, y: LAP_D },
+      { id: 'p3', x: RIGHT_LAP_X0, y: LAP_D },
+      { id: 'p4', x: RIGHT_LAP_X0, y: BOARD_T },
+      { id: 'p5', x: CENTER_LAP_X1, y: BOARD_T },
+      { id: 'p6', x: CENTER_LAP_X1, y: LAP_D },
+      { id: 'p7', x: CENTER_LAP_X0, y: LAP_D },
+      { id: 'p8', x: CENTER_LAP_X0, y: BOARD_T },
+      { id: 'p9', x: BOARD_W, y: BOARD_T },
+      { id: 'p10', x: BOARD_W, y: LAP_D },
+      { id: 'p11', x: 0, y: LAP_D },
+    ],
+    lines: [
+      { id: 'l_bot', p1Id: 'p0', p2Id: 'p1' },
+      { id: 'l_r_end', p1Id: 'p1', p2Id: 'p2' },
+      { id: 'l_r_lap', p1Id: 'p2', p2Id: 'p3' },
+      { id: 'l_r_sh', p1Id: 'p3', p2Id: 'p4' },
+      { id: 'l_top_r', p1Id: 'p4', p2Id: 'p5' },
+      { id: 'l_c_rwall', p1Id: 'p5', p2Id: 'p6' },
+      { id: 'l_c_lap', p1Id: 'p6', p2Id: 'p7' },
+      { id: 'l_c_lwall', p1Id: 'p7', p2Id: 'p8' },
+      { id: 'l_top_l', p1Id: 'p8', p2Id: 'p9' },
+      { id: 'l_l_sh', p1Id: 'p9', p2Id: 'p10' },
+      { id: 'l_l_lap', p1Id: 'p10', p2Id: 'p11' },
+      { id: 'l_l_end', p1Id: 'p11', p2Id: 'p0' },
+    ],
+    circles: [],
+    texts: [
+      {
+        id: 't_halflap',
+        x: 1,
+        y: 4.5,
+        text: '2x4 FRONT RAIL SIDE ELEVATION (48" × 1 1/2") — EXPORT ON EDGE AS 2x4',
+      },
+    ],
+    constraints: [
+      { id: 'c_fix_0', kind: 'fix', entityIds: ['p0'], x: 0, y: 0 },
+
+      // Axis-aligned orthogonal profile
+      { id: 'c_h_bot', kind: 'horizontal', entityIds: ['l_bot'] },
+      { id: 'c_h_rlap', kind: 'horizontal', entityIds: ['l_r_lap'] },
+      { id: 'c_h_topr', kind: 'horizontal', entityIds: ['l_top_r'] },
+      { id: 'c_h_clap', kind: 'horizontal', entityIds: ['l_c_lap'] },
+      { id: 'c_h_topl', kind: 'horizontal', entityIds: ['l_top_l'] },
+      { id: 'c_h_llap', kind: 'horizontal', entityIds: ['l_l_lap'] },
+
+      { id: 'c_v_rend', kind: 'vertical', entityIds: ['l_r_end'] },
+      { id: 'c_v_rsh', kind: 'vertical', entityIds: ['l_r_sh'] },
+      { id: 'c_v_crw', kind: 'vertical', entityIds: ['l_c_rwall'] },
+      { id: 'c_v_clw', kind: 'vertical', entityIds: ['l_c_lwall'] },
+      { id: 'c_v_lsh', kind: 'vertical', entityIds: ['l_l_sh'] },
+      { id: 'c_v_lend', kind: 'vertical', entityIds: ['l_l_end'] },
+
+      // Driving parametric dimensions
+      {
+        id: 'c_rail_len',
+        kind: 'length',
+        entityIds: ['l_bot'],
+        value: RAIL_LEN,
+        name: 'rail_len',
+        labelOffset: { dx: 0, dy: -2.0 },
+      },
+      {
+        id: 'c_lap_w',
+        kind: 'length',
+        entityIds: ['l_l_lap'],
+        value: BOARD_W,
+        name: 'lap_w',
+        labelOffset: { dx: 0, dy: 2.2 },
+      },
+      {
+        id: 'c_lap_d',
+        kind: 'length',
+        entityIds: ['l_l_end'],
+        value: LAP_D,
+        name: 'lap_d',
+        labelOffset: { dx: -3.5, dy: 0 },
+      },
+
+      // Equal half-lap widths, equal depths (3/4" + 3/4" = 1 1/2"), and centered T-lap
+      { id: 'c_eq_clap', kind: 'equal', entityIds: ['l_c_lap', 'l_l_lap'] },
+      { id: 'c_eq_rlap', kind: 'equal', entityIds: ['l_r_lap', 'l_l_lap'] },
+      { id: 'c_eq_spans', kind: 'equal', entityIds: ['l_top_l', 'l_top_r'] },
+      { id: 'c_eq_lsh', kind: 'equal', entityIds: ['l_l_sh', 'l_l_end'] },
+      { id: 'c_eq_clw', kind: 'equal', entityIds: ['l_c_lwall', 'l_l_end'] },
+      { id: 'c_eq_crw', kind: 'equal', entityIds: ['l_c_rwall', 'l_l_end'] },
+      { id: 'c_eq_rend', kind: 'equal', entityIds: ['l_r_end', 'l_l_end'] },
+    ],
+    gridSnap: { enabled: true, step: 0.25 },
+  };
+
+  const cutScript = [
+    '# Half-Lap Workbench Frame — live-linked from Drawing variables',
+    '# Drawing exports: rail_len (48"), lap_w (3 1/2"), lap_d (3/4")',
+    'frame_d = 24"',
+    'leg_h = 30"',
+    'center_lap_x = (rail_len - lap_w) / 2',
+    '',
+    '# 2x4 front & back rails (48" long) with end half-laps & center T half-lap',
+    "stock 2x4 8'",
+    'crosscut rail_len as rail',
+    'select rail',
+    'dado 0" width lap_w depth lap_d',
+    'dado center_lap_x width lap_w depth lap_d',
+    'dado 0" width lap_w depth lap_d from right',
+    '',
+    '# 2x4 left, center & right cross-stiles (24" long) with end half-laps',
+    "stock 2x4 8'",
+    'crosscut frame_d as stile',
+    'select stile',
+    'dado 0" width lap_w depth lap_d',
+    'dado 0" width lap_w depth lap_d from right',
+    '',
+    '# 4x4 corner legs (30" tall) with top corner L-notches cradling the half-lap apron',
+    "stock 4x4 8'",
+    'crosscut leg_h as leg',
+    'select leg',
+    'cutout x 0" z 0" size 1 1/2" 2"',
+  ].join('\n');
+
+  // Assembly (48" wide X in [-24, +24], 27" deep outer legs Z in [-13.5, +13.5], 30" tall Y in [0, 30]):
+  // - Front/back rails lie flat (Y in [28.5, 30.0]) with top half-laps removed (lower half Y in [28.5, 29.25])
+  // - Left/center/right stiles lie flat inverted (Y in [28.5, 30.0]) with bottom half-laps removed (upper half Y in [29.25, 30.0])
+  // - 4x4 legs stand on Y = 0 with 1 1/2" tall x 2" deep top corner L-notches cradling the rails & stiles flush at Y = 30.0"
+  const frameCenterY = LEG_H - BOARD_T / 2; // 29.25"
+  const railCenterZ = FRAME_D / 2 - BOARD_W / 2; // 10.25" (rails span Z in [8.5, 12.0] and [-12.0, -8.5])
+  const stileCenterX = RAIL_LEN / 2 - BOARD_W / 2; // 22.25"
+  const legCenterZ = FRAME_D / 2 + (BOARD_W - LEG_NOTCH_D) - BOARD_W / 2; // 11.75" (Z in [10.0, 13.5], notch [10.0, 12.0])
+
+  const qStile = quatMultiply(Q_RZ_180, Q_RY_90);
+  const qLegFront = Q_RZ_NEG90;
+  const qLegBack = quatMultiply(Q_RY_180, Q_RZ_NEG90);
+
+  const instances: PartInstance[] = [
+    // 2 interlocking front/back rails
+    {
+      id: 'hl-rail-front',
+      label: 'rail (front)',
+      partId: 'rail',
+      position: [0, frameCenterY, railCenterZ],
+      quaternion: Q_IDENTITY,
+    },
+    {
+      id: 'hl-rail-back',
+      label: 'rail (back)',
+      partId: 'rail',
+      position: [0, frameCenterY, -railCenterZ],
+      quaternion: Q_IDENTITY,
+    },
+    // 3 interlocking cross-stiles (left, center, right)
+    {
+      id: 'hl-stile-left',
+      label: 'stile (left)',
+      partId: 'stile',
+      position: [-stileCenterX, frameCenterY, 0],
+      quaternion: qStile,
+    },
+    {
+      id: 'hl-stile-center',
+      label: 'stile (center)',
+      partId: 'stile',
+      position: [0, frameCenterY, 0],
+      quaternion: qStile,
+    },
+    {
+      id: 'hl-stile-right',
+      label: 'stile (right)',
+      partId: 'stile',
+      position: [stileCenterX, frameCenterY, 0],
+      quaternion: qStile,
+    },
+    // 4 corner-notched 4x4 legs
+    {
+      id: 'hl-leg-fl',
+      label: 'leg (front-left)',
+      partId: 'leg',
+      position: [-stileCenterX, LEG_H / 2, legCenterZ],
+      quaternion: qLegFront,
+    },
+    {
+      id: 'hl-leg-fr',
+      label: 'leg (front-right)',
+      partId: 'leg',
+      position: [stileCenterX, LEG_H / 2, legCenterZ],
+      quaternion: qLegFront,
+    },
+    {
+      id: 'hl-leg-bl',
+      label: 'leg (back-left)',
+      partId: 'leg',
+      position: [-stileCenterX, LEG_H / 2, -legCenterZ],
+      quaternion: qLegBack,
+    },
+    {
+      id: 'hl-leg-br',
+      label: 'leg (back-right)',
+      partId: 'leg',
+      position: [stileCenterX, LEG_H / 2, -legCenterZ],
+      quaternion: qLegBack,
+    },
+  ];
+
+  return {
+    schemaVersion: 1,
+    name: 'Half-Lap Workbench Frame',
+    settings: createStandardSettings(),
+    cutScript,
+    assembly: { instances },
+    drawing,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 7. Bridle-Joint Frame & Stretcher (2x4 corner tenon/fork bridle joints + slotted stretcher)
+// ---------------------------------------------------------------------------
+
+function buildBridleJointFrameProject(): ProjectFile {
+  const RAIL_LEN = 30;
+  const STILE_H = 24;
+  const BOARD_W = 3.5; // 2x4 actual width (fork/tenon depth)
+  const BOARD_T = 1.5; // 2x4 actual thickness
+  const SLOT_W = 0.5; // 1/2" cheek / 1/2" slot / 1/2" cheek
+
+  const SLOT_X = STILE_H - BOARD_W; // 20.5"
+  const SLOT_Y_BOT = (BOARD_T - SLOT_W) / 2; // 0.5"
+  const SLOT_Y_TOP = SLOT_Y_BOT + SLOT_W; // 1.0"
+  const MID_Y = BOARD_T / 2; // 0.75"
+
+  // Clean 2x4 edge profile showing the 1/2" bridle fork slot centered via Midpoint constraint
+  const drawing: DrawingDocument = {
+    points: [
+      { id: 'pBL', x: 0, y: 0 },
+      { id: 'pBR', x: STILE_H, y: 0 },
+      { id: 'pSlotB_Out', x: STILE_H, y: SLOT_Y_BOT },
+      { id: 'pSlotB_In', x: SLOT_X, y: SLOT_Y_BOT },
+      { id: 'pSlotT_In', x: SLOT_X, y: SLOT_Y_TOP },
+      { id: 'pSlotT_Out', x: STILE_H, y: SLOT_Y_TOP },
+      { id: 'pTR', x: STILE_H, y: BOARD_T },
+      { id: 'pTL', x: 0, y: BOARD_T },
+
+      // Centerline & midpoint anchors centering the 1/2" fork slot
+      { id: 'pMidL', x: 0, y: MID_Y },
+      { id: 'pMidR', x: STILE_H, y: MID_Y },
+      { id: 'pSlotMid', x: SLOT_X, y: MID_Y },
+
+      // Named reference line for rail_len (30")
+      { id: 'pRL_L', x: 0, y: -3.0 },
+      { id: 'pRL_R', x: RAIL_LEN, y: -3.0 },
+    ],
+    lines: [
+      // Stile edge outline with open right-end bridle fork slot
+      { id: 'l_bot', p1Id: 'pBL', p2Id: 'pBR' },
+      { id: 'l_cheek_b', p1Id: 'pBR', p2Id: 'pSlotB_Out' },
+      { id: 'l_slot_b', p1Id: 'pSlotB_Out', p2Id: 'pSlotB_In' },
+      { id: 'l_slot_back', p1Id: 'pSlotB_In', p2Id: 'pSlotT_In' },
+      { id: 'l_slot_t', p1Id: 'pSlotT_In', p2Id: 'pSlotT_Out' },
+      { id: 'l_cheek_t', p1Id: 'pSlotT_Out', p2Id: 'pTR' },
+      { id: 'l_top', p1Id: 'pTR', p2Id: 'pTL' },
+      { id: 'l_left', p1Id: 'pTL', p2Id: 'pBL' },
+
+      // Construction references for Midpoint centering & rail_len variable
+      { id: 'l_end_ref', p1Id: 'pBR', p2Id: 'pTR', construction: true },
+      { id: 'l_center', p1Id: 'pMidL', p2Id: 'pMidR', construction: true },
+      { id: 'l_rail_len', p1Id: 'pRL_L', p2Id: 'pRL_R', construction: true },
+    ],
+    circles: [],
+    texts: [
+      {
+        id: 't_bridle',
+        x: 0.5,
+        y: 4.5,
+        text: '2x4 BRIDLE FORK EDGE PROFILE (1/2" CHEEK · 1/2" SLOT · 1/2" CHEEK)',
+      },
+    ],
+    constraints: [
+      { id: 'c_fix_bl', kind: 'fix', entityIds: ['pBL'], x: 0, y: 0 },
+
+      // Orthogonal profile
+      { id: 'c_h_bot', kind: 'horizontal', entityIds: ['l_bot'] },
+      { id: 'c_h_top', kind: 'horizontal', entityIds: ['l_top'] },
+      { id: 'c_h_sb', kind: 'horizontal', entityIds: ['l_slot_b'] },
+      { id: 'c_h_st', kind: 'horizontal', entityIds: ['l_slot_t'] },
+      { id: 'c_v_left', kind: 'vertical', entityIds: ['l_left'] },
+      { id: 'c_v_cb', kind: 'vertical', entityIds: ['l_cheek_b'] },
+      { id: 'c_v_ct', kind: 'vertical', entityIds: ['l_cheek_t'] },
+      { id: 'c_v_sback', kind: 'vertical', entityIds: ['l_slot_back'] },
+      { id: 'c_v_endref', kind: 'vertical', entityIds: ['l_end_ref'] },
+
+      // Driving dimensions
+      {
+        id: 'c_stile_h',
+        kind: 'length',
+        entityIds: ['l_bot'],
+        value: STILE_H,
+        name: 'stile_h',
+        labelOffset: { dx: 0, dy: -1.4 },
+      },
+      {
+        id: 'c_board_t',
+        kind: 'length',
+        entityIds: ['l_left'],
+        value: BOARD_T,
+        labelOffset: { dx: -3.2, dy: 0 },
+      },
+      {
+        id: 'c_slot_d',
+        kind: 'length',
+        entityIds: ['l_slot_t'],
+        value: BOARD_W,
+        name: 'slot_d',
+        labelOffset: { dx: 0, dy: 1.8 },
+      },
+      {
+        id: 'c_slot_w',
+        kind: 'length',
+        entityIds: ['l_slot_back'],
+        value: SLOT_W,
+        name: 'slot_w',
+        labelOffset: { dx: -3.2, dy: 0 },
+      },
+
+      // Midpoint constraints keeping the 1/2" bridle fork slot perfectly centered
+      { id: 'c_mid_l', kind: 'midpoint', entityIds: ['pMidL', 'l_left'] },
+      { id: 'c_mid_r', kind: 'midpoint', entityIds: ['pMidR', 'l_end_ref'] },
+      { id: 'c_mid_slot', kind: 'midpoint', entityIds: ['pSlotMid', 'l_slot_back'] },
+      { id: 'c_pol_smid', kind: 'point-on-line', entityIds: ['pSlotMid', 'l_center'] },
+
+      // Named reference variable rail_len (30")
+      { id: 'c_fix_rl', kind: 'fix', entityIds: ['pRL_L'], x: 0, y: -3.0 },
+      { id: 'c_h_rl', kind: 'horizontal', entityIds: ['l_rail_len'] },
+      {
+        id: 'c_rail_len',
+        kind: 'length',
+        entityIds: ['l_rail_len'],
+        value: RAIL_LEN,
+        name: 'rail_len',
+        labelOffset: { dx: 0, dy: -1.4 },
+      },
+    ],
+    gridSnap: { enabled: true, step: 0.125 },
+  };
+
+  const cutScript = [
+    '# Bridle-Joint Frame & Stretcher — live-linked from Drawing variables',
+    '# Drawing exports: rail_len (30"), stile_h (24"), slot_w (1/2"), slot_d (3 1/2")',
+    'cheek_d = (1 1/2" - slot_w) / 2',
+    'stretcher_len = rail_len - 2 * slot_d',
+    '',
+    '# Top & bottom 2x4 rails (30" long) with two opposite 1/2" end cheeks forming 1/2" tenons',
+    "stock 2x4 8'",
+    'crosscut rail_len as rail',
+    'select rail',
+    'dado 0" width slot_d depth cheek_d',
+    'dado 0" width slot_d depth cheek_d from right',
+    'roll 180',
+    'dado 0" width slot_d depth cheek_d',
+    'dado 0" width slot_d depth cheek_d from right',
+    '',
+    '# Left & right 2x4 stiles (24" tall) with rolled centered 1/2" bridle fork slots',
+    "stock 2x4 8'",
+    'crosscut stile_h as stile',
+    'select stile',
+    'roll 90',
+    'cutout x 0" z cheek_d size slot_d slot_w',
+    'cutout x 0" from right z cheek_d size slot_d slot_w',
+    'roll -90',
+    '',
+    '# Center 2x4 cross-stretcher (23" span) with centered interior through-slot',
+    "stock 2x4 8'",
+    'crosscut stretcher_len as stretcher',
+    'select stretcher',
+    'cutout x 7 1/2" z 1 1/4" size 8" 1"',
+  ].join('\n');
+
+  // Assembly standing upright on Y = 0 in XY plane (X in [-15, +15], Y in [0, 24], Z in [-0.75, +0.75]):
+  // - Top & bottom rails (Q_RX_90): end tenons occupy Z in [-0.25, +0.25]
+  // - Left & right stiles (Q_RZ_90 * Q_RX_90): end fork cheeks occupy Z in [-0.75, -0.25] & [+0.25, +0.75]
+  // - Center stretcher spans X in [-11.5, +11.5] at mid-height Y = 12" with centered 8" x 1" through-slot
+  const qRail = Q_RX_90;
+  const qStile = quatMultiply(Q_RZ_90, Q_RX_90);
+  const stileCenterX = RAIL_LEN / 2 - BOARD_W / 2; // 13.25"
+
+  const instances: PartInstance[] = [
+    {
+      id: 'bj-rail-bottom',
+      label: 'rail (bottom)',
+      partId: 'rail',
+      position: [0, BOARD_W / 2, 0],
+      quaternion: qRail,
+    },
+    {
+      id: 'bj-rail-top',
+      label: 'rail (top)',
+      partId: 'rail',
+      position: [0, STILE_H - BOARD_W / 2, 0],
+      quaternion: qRail,
+    },
+    {
+      id: 'bj-stile-left',
+      label: 'stile (left)',
+      partId: 'stile',
+      position: [-stileCenterX, STILE_H / 2, 0],
+      quaternion: qStile,
+    },
+    {
+      id: 'bj-stile-right',
+      label: 'stile (right)',
+      partId: 'stile',
+      position: [stileCenterX, STILE_H / 2, 0],
+      quaternion: qStile,
+    },
+    {
+      id: 'bj-stretcher',
+      label: 'stretcher (center)',
+      partId: 'stretcher',
+      position: [0, STILE_H / 2, 0],
+      quaternion: qRail,
+    },
+  ];
+
+  return {
+    schemaVersion: 1,
+    name: 'Bridle-Joint Frame & Stretcher',
+    settings: createStandardSettings(),
+    cutScript,
+    assembly: { instances },
+    drawing,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Exported Project Gallery
 // ---------------------------------------------------------------------------
 
@@ -959,5 +1752,35 @@ export const GALLERY_PROJECTS: readonly GalleryProjectEntry[] = [
     tags: ['Drawing', 'Midpoint', 'Collinear', 'Rip & Trim'],
     initialMode: 'drawing',
     project: buildStepStoolProject(),
+  },
+  {
+    id: 'dado-bookshelf',
+    title: 'Dado & Rabbet Bookshelf',
+    subtitle: '1x10 bookshelf with end rabbets, shelf dados & rear groove',
+    description:
+      '1x10 casework bookshelf with top/bottom end rabbets, two shelf dados, a rear back-panel groove, and hatched Drawing pocket depths.',
+    tags: ['Dado', 'Groove', 'Rabbet', 'Pocket Depth', 'Assembly'],
+    initialMode: 'assembly',
+    project: buildDadoBookshelfProject(),
+  },
+  {
+    id: 'half-lap-frame',
+    title: 'Half-Lap Workbench Frame',
+    subtitle: '2x4 half-lap apron frame on corner-notched 4x4 legs',
+    description:
+      'Interlocking 2x4 end & center T half-lap frame seated in corner-notched 4x4 legs, with an On-Edge exportable side-elevation Drawing.',
+    tags: ['Half-Lap', 'Cutout', 'On-Edge Export', 'Assembly'],
+    initialMode: 'drawing',
+    project: buildHalfLapFrameProject(),
+  },
+  {
+    id: 'bridle-joint-frame',
+    title: 'Bridle-Joint Frame & Stretcher',
+    subtitle: '2x4 corner bridle joints (tenon + fork) & slotted stretcher',
+    description:
+      'Rectangular 2x4 frame joined by four corner bridle joints (tenons seated inside rolled fork slots) with a centered slotted stretcher.',
+    tags: ['Bridle Joint', 'Roll', 'Slot Cutout', 'Assembly'],
+    initialMode: 'assembly',
+    project: buildBridleJointFrameProject(),
   },
 ];

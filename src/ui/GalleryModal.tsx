@@ -69,7 +69,7 @@ export function GalleryModal({ open, onClose }: GalleryModalProps) {
         aria-label="Project Gallery"
         data-testid="gallery-modal"
         tabIndex={-1}
-        className="flex max-h-[84vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-[#2E3440] bg-[#181B20] text-[#E6E8EC] shadow-2xl focus:outline-none"
+        className="flex max-h-[86vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-[#2E3440] bg-[#181B20] text-[#E6E8EC] shadow-2xl focus:outline-none"
       >
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between border-b border-[#2E3440] bg-[#20242B] px-5 py-3.5">
@@ -137,8 +137,8 @@ export function GalleryModal({ open, onClose }: GalleryModalProps) {
           </button>
         </div>
 
-        {/* 2x2 Grid of Gallery Project Cards */}
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+        {/* Scrollable 2-Column Grid of Gallery Project Cards */}
+        <div className="min-h-0 flex-1 overflow-y-auto scroll-smooth px-5 py-4">
           <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
             {GALLERY_PROJECTS.map((entry) => (
               <button

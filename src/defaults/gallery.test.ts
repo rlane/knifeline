@@ -1,10 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { optimizeCutList } from '../cutlist/optimizer';
 import {
+  analyzeExportTarget,
+  extractPlanarRegions,
+  hitTestDrawingExportTarget,
+} from '../drawing/exportToCutDsl';
+import {
   applyConstraintLabelOffset,
   computeDrawingBounds,
   extractDrawingVariables,
   getConstraintAnchor,
+  getRegionEdgeKey,
 } from '../drawing/geometry';
 import { evaluateDrawingSolveStatus, solveDrawing } from '../drawing/solver';
 import { evaluateCutScript } from '../dsl/evaluator';
@@ -67,12 +73,15 @@ function getEntry(id: string): GalleryProjectEntry {
 }
 
 describe('Project Gallery (GALLERY_PROJECTS)', () => {
-  it('contains all 4 required gallery projects with unique IDs and valid metadata', () => {
+  it('contains all 7 required gallery projects with unique IDs and valid metadata', () => {
     expect(GALLERY_PROJECTS.map((p) => p.id)).toEqual([
       'sawhorse',
       'shop-table',
       'z-brace-gate',
       'step-stool',
+      'dado-bookshelf',
+      'half-lap-frame',
+      'bridle-joint-frame',
     ]);
 
     for (const entry of GALLERY_PROJECTS) {
@@ -465,6 +474,181 @@ describe('Project Gallery (GALLERY_PROJECTS)', () => {
       expect(eval14.diagnostics).toEqual([]);
       const expectedLeg14 = 12.5 / Math.cos((10 * Math.PI) / 180) + 3.5 * Math.tan((10 * Math.PI) / 180);
       expect(eval14.parts.get('leg')?.dimensions.length).toBeCloseTo(expectedLeg14, 2);
+    });
+
+    it('dado-bookshelf has variable-bound pocket regionDepths, 1x10 rabbets/dados/groove, flush seated shelves, dashed overlays & detailed shop steps', () => {
+      const entry = getEntry('dado-bookshelf');
+      expect(entry.initialMode).toBe('assembly');
+      expect(entry.tags).toEqual(['Dado', 'Groove', 'Rabbet', 'Pocket Depth', 'Assembly']);
+      expect(entry.project.drawing).toBeDefined();
+
+      const solved = solveDrawing(entry.project.drawing!);
+      const vars = extractDrawingVariables(solved.doc);
+      const byName = new Map(vars.map((v) => [v.name, v]));
+
+      expect(byName.get('case_h')?.value).toBeCloseTo(36, 4);
+      expect(byName.get('shelf_w')?.value).toBeCloseTo(30, 4);
+      expect(byName.get('dado_d')?.value).toBeCloseTo(0.375, 4);
+
+      // Every regionDepth matches a real planar region with varName 'dado_d'
+      const rds = solved.doc.regionDepths ?? [];
+      expect(rds.length).toBeGreaterThanOrEqual(3);
+      const planarKeys = new Set(
+        extractPlanarRegions(solved.doc).map((r) => getRegionEdgeKey(r.edgeIds)),
+      );
+      for (const rd of rds) {
+        expect(rd.depth).toBeCloseTo(0.375, 4);
+        expect(rd.varName).toBe('dado_d');
+        expect(planarKeys.has(getRegionEdgeKey(rd.edgeIds))).toBe(true);
+      }
+
+      const evaluation = evaluateCutScript(
+        entry.project.cutScript,
+        entry.project.settings.kerf,
+        { externalVars: buildExternalVars(solved.doc) },
+      );
+      expect(evaluation.diagnostics).toEqual([]);
+
+      const upright = evaluation.parts.get('upright')!;
+      const shelf = evaluation.parts.get('shelf')!;
+      expect(upright.stockProfile.label).toBe('1x10');
+      expect(upright.dimensions.length).toBeCloseTo(36, 4);
+      expect(upright.dimensions.width).toBeCloseTo(9.25, 4);
+      expect(upright.dimensions.thickness).toBeCloseTo(0.75, 4);
+      expect(shelf.dimensions.length).toBeCloseTo(29.25, 4);
+
+      // Overall envelope: 30" wide × 9 1/4" deep × 36" tall on Y = 0
+      const bounds = computeAssemblyBounds(
+        evaluation.parts,
+        entry.project.assembly.instances,
+      );
+      expect(bounds.minY).toBeCloseTo(0, 5);
+      expect(bounds.maxY).toBeCloseTo(36, 4);
+      expect(bounds.maxX - bounds.minX).toBeCloseTo(30, 4);
+      expect(bounds.maxZ - bounds.minZ).toBeCloseTo(9.25, 4);
+
+      // Cut List produces dashed joinery overlays & detailed shop steps (End rabbet, Dado, Groove)
+      const cutList = optimizeCutList(
+        evaluation.parts,
+        entry.project.assembly.instances,
+        entry.project.settings.kerf,
+      );
+      const uprightSegments = cutList.boards
+        .flatMap((b) => b.segments)
+        .filter((s) => s.partId === 'upright');
+      expect(uprightSegments).toHaveLength(2);
+      for (const seg of uprightSegments) {
+        expect(seg.joineryOverlays?.length).toBeGreaterThanOrEqual(5);
+      }
+      const allSteps = cutList.boards.flatMap((b) => b.steps.map((st) => st.description));
+      expect(allSteps.some((s) => s.includes('End rabbet'))).toBe(true);
+      expect(allSteps.some((s) => s.includes('Dado'))).toBe(true);
+      expect(allSteps.some((s) => s.includes('Groove'))).toBe(true);
+    });
+
+    it('half-lap-frame side elevation exports cleanly On Edge as 2x4 and interlocking assembly has 0 interferences & joinery overlays', () => {
+      const entry = getEntry('half-lap-frame');
+      expect(entry.initialMode).toBe('drawing');
+      expect(entry.tags).toEqual(['Half-Lap', 'Cutout', 'On-Edge Export', 'Assembly']);
+      expect(entry.project.drawing).toBeDefined();
+
+      const solved = solveDrawing(entry.project.drawing!);
+      expect(solved.doc.regionDepths ?? []).toEqual([]);
+
+      // Verify side-elevation rail is directly exportable On Edge as 2x4 with 3 half-lap dados!
+      const hit = hitTestDrawingExportTarget(solved.doc, 12, 0.75);
+      expect(hit?.kind).toBe('polygon');
+      const onEdge = analyzeExportTarget(hit!, solved.doc, '', {
+        thicknessFamily: '2x',
+        orientation: 'on-edge',
+        onEdgeStockLabel: '2x4',
+      });
+      expect(onEdge.ok).toBe(true);
+      if (onEdge.ok) {
+        expect(onEdge.canExportOnEdge).toBe(true);
+        expect(onEdge.stockLabel).toBe('2x4');
+        const exportedDsl = onEdge.buildDsl('exported_rail');
+        expect(exportedDsl).toContain('stock 2x4');
+        expect(exportedDsl).toContain('dado 0" width 3 1/2" depth 3/4"');
+        expect(exportedDsl).toContain('dado 22 1/4" width 3 1/2" depth 3/4"');
+        const exportedEval = evaluateCutScript(exportedDsl, entry.project.settings.kerf, {
+          externalVars: buildExternalVars(onEdge.updatedDrawing ?? solved.doc),
+        });
+        expect(exportedEval.diagnostics).toEqual([]);
+      }
+
+      const evaluation = evaluateCutScript(
+        entry.project.cutScript,
+        entry.project.settings.kerf,
+        { externalVars: buildExternalVars(solved.doc) },
+      );
+      expect(evaluation.diagnostics).toEqual([]);
+      expect(evaluation.parts.get('rail')?.stockProfile.label).toBe('2x4');
+      expect(evaluation.parts.get('stile')?.stockProfile.label).toBe('2x4');
+      expect(evaluation.parts.get('leg')?.stockProfile.label).toBe('4x4');
+
+      // Cut List produces joinery overlays and steps for rails, stiles, and notched 4x4 legs
+      const cutList = optimizeCutList(
+        evaluation.parts,
+        entry.project.assembly.instances,
+        entry.project.settings.kerf,
+      );
+      const joinerySegs = cutList.boards
+        .flatMap((b) => b.segments)
+        .filter((s) => (s.joineryOverlays?.length ?? 0) > 0);
+      expect(joinerySegs.length).toBeGreaterThanOrEqual(9);
+      const allSteps = cutList.boards.flatMap((b) => b.steps.map((st) => st.description));
+      expect(allSteps.some((s) => s.includes('End rabbet'))).toBe(true);
+      expect(allSteps.some((s) => s.includes('Dado'))).toBe(true);
+      expect(allSteps.some((s) => s.includes('Cutout'))).toBe(true);
+    });
+
+    it('bridle-joint-frame centers 1/2" fork slot via Midpoint, rolls tenons & forks cleanly, and produces joinery overlays & steps', () => {
+      const entry = getEntry('bridle-joint-frame');
+      expect(entry.initialMode).toBe('assembly');
+      expect(entry.tags).toEqual(['Bridle Joint', 'Roll', 'Slot Cutout', 'Assembly']);
+      expect(entry.project.drawing).toBeDefined();
+
+      const solved = solveDrawing(entry.project.drawing!);
+      expect(solved.doc.constraints.some((c) => c.kind === 'midpoint')).toBe(true);
+      const vars = extractDrawingVariables(solved.doc);
+      const byName = new Map(vars.map((v) => [v.name, v]));
+      expect(byName.get('rail_len')?.value).toBeCloseTo(30, 4);
+      expect(byName.get('stile_h')?.value).toBeCloseTo(24, 4);
+      expect(byName.get('slot_w')?.value).toBeCloseTo(0.5, 4);
+      expect(byName.get('slot_d')?.value).toBeCloseTo(3.5, 4);
+
+      const evaluation = evaluateCutScript(
+        entry.project.cutScript,
+        entry.project.settings.kerf,
+        { externalVars: buildExternalVars(solved.doc) },
+      );
+      expect(evaluation.diagnostics).toEqual([]);
+
+      // Overall envelope: 30" × 1 1/2" × 24" standing upright on Y = 0
+      const bounds = computeAssemblyBounds(
+        evaluation.parts,
+        entry.project.assembly.instances,
+      );
+      expect(bounds.minY).toBeCloseTo(0, 5);
+      expect(bounds.maxY).toBeCloseTo(24, 4);
+      expect(bounds.maxX - bounds.minX).toBeCloseTo(30, 4);
+      expect(bounds.maxZ - bounds.minZ).toBeCloseTo(1.5, 4);
+
+      // Cut List produces joinery overlays and Roll/End rabbet/Cutout shop checklist steps
+      const cutList = optimizeCutList(
+        evaluation.parts,
+        entry.project.assembly.instances,
+        entry.project.settings.kerf,
+      );
+      const joinerySegs = cutList.boards
+        .flatMap((b) => b.segments)
+        .filter((s) => (s.joineryOverlays?.length ?? 0) > 0);
+      expect(joinerySegs).toHaveLength(5);
+      const allSteps = cutList.boards.flatMap((b) => b.steps.map((st) => st.description));
+      expect(allSteps.some((s) => s.includes('End rabbet'))).toBe(true);
+      expect(allSteps.some((s) => s.includes('Cutout'))).toBe(true);
+      expect(allSteps.some((s) => s.includes('Roll'))).toBe(true);
     });
   });
 });

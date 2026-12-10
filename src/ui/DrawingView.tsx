@@ -24,6 +24,7 @@ import {
   isMeasurableConstraintKind,
   projectPointOntoLine,
   resolvePointAndLine,
+  validateDrawingVariableName,
   type DrawingEntityMaps,
 } from '../drawing/geometry';
 import {
@@ -781,6 +782,9 @@ export function DrawingView() {
   const drawingHoveredConstraintId = useProjectStore(
     (s) => s.drawingHoveredConstraintId,
   );
+  const selectedDrawingConstraintId = useProjectStore(
+    (s) => s.selectedDrawingConstraintId,
+  );
   const pastCount = useProjectStore((s) => s.drawingPast.length);
   const futureCount = useProjectStore((s) => s.drawingFuture.length);
 
@@ -789,6 +793,12 @@ export function DrawingView() {
   const setDrawingSelectedIds = useProjectStore((s) => s.setDrawingSelectedIds);
   const setDrawingHoveredConstraintId = useProjectStore(
     (s) => s.setDrawingHoveredConstraintId,
+  );
+  const setSelectedDrawingConstraintId = useProjectStore(
+    (s) => s.setSelectedDrawingConstraintId,
+  );
+  const setDrawingConstraintName = useProjectStore(
+    (s) => s.setDrawingConstraintName,
   );
   const setDrawingGridSnap = useProjectStore((s) => s.setDrawingGridSnap);
   const addDrawingPoint = useProjectStore((s) => s.addDrawingPoint);
@@ -840,12 +850,18 @@ export function DrawingView() {
   const closeExportModal = useCallback(() => setExportModalAnalysis(null), []);
   const closeExportError = useCallback(() => setExportErrorDialog(null), []);
   const handleConfirmExport = useCallback(
-    (dslBlock: string) => {
+    (partName: string) => {
+      if (!exportModalAnalysis) return;
+      const plan = exportModalAnalysis.buildExportPlan(
+        partName,
+        cutScript,
+        drawing,
+      );
       setExportModalAnalysis(null);
       setHoveredExport(null);
-      appendCutScriptBlock(dslBlock);
+      appendCutScriptBlock(plan.dsl, plan.updatedDrawing);
     },
-    [appendCutScriptBlock],
+    [appendCutScriptBlock, cutScript, drawing, exportModalAnalysis],
   );
 
   const [cursorWorld, setCursorWorld] = useState<{ x: number; y: number } | null>(
@@ -878,6 +894,12 @@ export function DrawingView() {
   // Selected text sidebar draft
   const [selectedTextDraft, setSelectedTextDraft] = useState('');
 
+  // Selected constraint variable name draft & validation state
+  const [constraintNameDraft, setConstraintNameDraft] = useState('');
+  const [constraintNameError, setConstraintNameError] = useState<string | null>(
+    null,
+  );
+
   // Live preview position while dragging a text node (so only 1 undo snapshot is recorded)
   const [dragTextPreview, setDragTextPreview] = useState<{
     id: string;
@@ -889,6 +911,7 @@ export function DrawingView() {
   const textCommittedRef = useRef(false);
   const sidebarEditCommittedRef = useRef(false);
   const canvasBadgeCommittedRef = useRef(false);
+  const skipNameBlurCommitRef = useRef(false);
   const viewRef = useRef<ViewTransform>(view);
   viewRef.current = view;
   const viewportSizeRef = useRef(viewportSize);
@@ -897,7 +920,7 @@ export function DrawingView() {
   const maps = useMemo(() => buildEntityMaps(drawing), [drawing]);
   const exportAnalysisCache = useMemo(
     () => new Map<string, DrawingExportAnalysis>(),
-    [drawing],
+    [drawing, cutScript],
   );
 
   const analyzeExportTargetCached = useCallback(
@@ -905,11 +928,11 @@ export function DrawingView() {
       const key = getExportTargetKey(target);
       const cached = exportAnalysisCache.get(key);
       if (cached) return cached;
-      const computed = analyzeExportTarget(target);
+      const computed = analyzeExportTarget(target, drawing, cutScript);
       exportAnalysisCache.set(key, computed);
       return computed;
     },
-    [exportAnalysisCache],
+    [cutScript, drawing, exportAnalysisCache],
   );
 
   useEffect(() => {
@@ -1094,6 +1117,76 @@ export function DrawingView() {
       setSelectedTextDraft(selectedSingleText.text);
     }
   }, [selectedSingleText?.id, selectedSingleText?.text]);
+
+  // Sync selected constraint into sidebar variable-naming draft
+  const selectedConstraint = useMemo(
+    () =>
+      selectedDrawingConstraintId
+        ? drawing.constraints.find((c) => c.id === selectedDrawingConstraintId) ??
+          null
+        : null,
+    [drawing.constraints, selectedDrawingConstraintId],
+  );
+
+  useEffect(() => {
+    skipNameBlurCommitRef.current = false;
+    setConstraintNameDraft(selectedConstraint?.name ?? '');
+    setConstraintNameError(null);
+  }, [selectedConstraint?.id, selectedConstraint?.name]);
+
+  const constraintNameValidation = useMemo(() => {
+    if (
+      !selectedConstraint ||
+      !isMeasurableConstraintKind(selectedConstraint.kind)
+    ) {
+      return { valid: true, normalized: '' };
+    }
+    return validateDrawingVariableName(
+      constraintNameDraft,
+      drawing,
+      selectedConstraint.id,
+    );
+  }, [constraintNameDraft, drawing, selectedConstraint]);
+
+  const activeConstraintNameError =
+    constraintNameError ??
+    (!constraintNameValidation.valid
+      ? (constraintNameValidation.error ?? 'Invalid variable name.')
+      : null);
+
+  const commitConstraintName = useCallback((): boolean => {
+    if (
+      !selectedConstraint ||
+      !isMeasurableConstraintKind(selectedConstraint.kind)
+    ) {
+      return false;
+    }
+    const check = validateDrawingVariableName(
+      constraintNameDraft,
+      drawing,
+      selectedConstraint.id,
+    );
+    if (!check.valid) {
+      setConstraintNameError(check.error ?? 'Invalid variable name.');
+      return false;
+    }
+    const res = setDrawingConstraintName(
+      selectedConstraint.id,
+      check.normalized || undefined,
+    );
+    if (!res.ok) {
+      setConstraintNameError(res.error ?? 'Could not update variable name.');
+      return false;
+    }
+    setConstraintNameDraft(check.normalized);
+    setConstraintNameError(null);
+    return true;
+  }, [
+    constraintNameDraft,
+    drawing,
+    selectedConstraint,
+    setDrawingConstraintName,
+  ]);
 
   // Clear in-progress drafts whenever tool changes
   const resetDrafts = useCallback(() => {
@@ -1317,8 +1410,12 @@ export function DrawingView() {
           const st = useProjectStore.getState();
           if (st.drawingTool !== 'select') {
             setDrawingTool('select');
-          } else if (st.drawingSelectedIds.length > 0) {
+          } else if (
+            st.drawingSelectedIds.length > 0 ||
+            st.selectedDrawingConstraintId !== null
+          ) {
             setDrawingSelectedIds([]);
+            setSelectedDrawingConstraintId(null);
           }
           break;
         }
@@ -1368,6 +1465,7 @@ export function DrawingView() {
     resetDrafts,
     setDrawingSelectedIds,
     setDrawingTool,
+    setSelectedDrawingConstraintId,
     textEdit,
     undoDrawing,
   ]);
@@ -1687,6 +1785,7 @@ export function DrawingView() {
           snap.y,
           snap.lineId ? { onLineId: snap.lineId } : undefined,
         );
+        setSelectedDrawingConstraintId(null);
         setDrawingSelectedIds([pt.id]);
         return;
       }
@@ -1756,6 +1855,7 @@ export function DrawingView() {
                 : { centerOnLineId: circleDraft.centerOnLineId },
             );
             if (created) {
+              setSelectedDrawingConstraintId(null);
               setDrawingSelectedIds([created.id]);
             }
           }
@@ -1786,6 +1886,7 @@ export function DrawingView() {
                 endOnLineId: snap.lineId ?? undefined,
               },
             );
+            setSelectedDrawingConstraintId(null);
             setDrawingSelectedIds(res.lineIds);
           }
           setRectDraft(null);
@@ -1874,6 +1975,7 @@ export function DrawingView() {
       }
 
       // Selection update (Shift toggles multi-select)
+      setSelectedDrawingConstraintId(null);
       if (event.shiftKey) {
         const next = selectedSet.has(hit.id)
           ? drawingSelectedIds.filter((id) => id !== hit.id)
@@ -1970,6 +2072,7 @@ export function DrawingView() {
       screenToWorld,
       selectedSet,
       setDrawingSelectedIds,
+      setSelectedDrawingConstraintId,
       snapScreenPoint,
       spaceHeld,
       view.panX,
@@ -2130,8 +2233,13 @@ export function DrawingView() {
 
       if (drag.kind === 'pan' && !drag.moved && event.button === 0) {
         // Click on empty canvas in Select mode clears selection
-        if (drawingTool === 'select' && drawingSelectedIds.length > 0) {
-          setDrawingSelectedIds([]);
+        if (drawingTool === 'select') {
+          if (drawingSelectedIds.length > 0) {
+            setDrawingSelectedIds([]);
+          }
+          if (selectedDrawingConstraintId !== null) {
+            setSelectedDrawingConstraintId(null);
+          }
         }
       }
 
@@ -2149,7 +2257,9 @@ export function DrawingView() {
       dragTextPreview,
       drawingSelectedIds.length,
       drawingTool,
+      selectedDrawingConstraintId,
       setDrawingSelectedIds,
+      setSelectedDrawingConstraintId,
       updateDrawingText,
     ],
   );
@@ -2190,13 +2300,20 @@ export function DrawingView() {
     if (textEdit.mode === 'create') {
       if (trimmed.length > 0) {
         const created = addDrawingText(textEdit.worldX, textEdit.worldY, trimmed);
+        setSelectedDrawingConstraintId(null);
         setDrawingSelectedIds([created.id]);
       }
     } else if (textEdit.textId && trimmed.length > 0) {
       updateDrawingText(textEdit.textId, trimmed);
     }
     setTextEdit(null);
-  }, [addDrawingText, setDrawingSelectedIds, textEdit, updateDrawingText]);
+  }, [
+    addDrawingText,
+    setDrawingSelectedIds,
+    setSelectedDrawingConstraintId,
+    textEdit,
+    updateDrawingText,
+  ]);
 
   // Sidebar inline value edit
   const startSidebarValueEdit = useCallback(
@@ -2342,19 +2459,25 @@ export function DrawingView() {
 
   // Precompute visual placement for all canvas constraint badges & dimension lines
   const constraintVisuals = useMemo(() => {
-    const placedBadges: Array<{ x: number; y: number }> = [];
-    const staggerBadge = (bx: number, by: number): { x: number; y: number } => {
+    const placedBadges: Array<{ x: number; y: number; w: number }> = [];
+    const staggerBadge = (
+      bx: number,
+      by: number,
+      badgeW: number,
+    ): { x: number; y: number } => {
       let x = bx;
       let y = by;
-      for (let attempt = 0; attempt < 8; attempt++) {
+      for (let attempt = 0; attempt < 10; attempt++) {
         const collides = placedBadges.some(
-          (p) => Math.abs(p.x - x) < 28 && Math.abs(p.y - y) < 20,
+          (p) =>
+            Math.abs(p.x - x) < (p.w + badgeW) * 0.5 + 4 &&
+            Math.abs(p.y - y) < 22,
         );
         if (!collides) break;
-        x += attempt % 2 === 0 ? 24 : -14;
-        y -= 18;
+        x += attempt % 2 === 0 ? 18 : -14;
+        y -= 22;
       }
-      placedBadges.push({ x, y });
+      placedBadges.push({ x, y, w: badgeW });
       return { x, y };
     };
 
@@ -2363,6 +2486,7 @@ export function DrawingView() {
         const isConflicted = conflictedSet.has(c.id);
         const isDriven = Boolean(c.driven);
         const isHovered = drawingHoveredConstraintId === c.id;
+        const isSelected = selectedDrawingConstraintId === c.id;
         const color = isConflicted
           ? '#EF4444'
           : isDriven
@@ -2391,10 +2515,19 @@ export function DrawingView() {
           measurable && liveVal !== null
             ? formatConstraintDisplay(c.kind, liveVal)
             : null;
-        const displayLabel = formatted ? formatted.primary : meta?.glyph ?? c.kind;
+        const varName = c.name?.trim() || null;
+        const displayLabel = formatted
+          ? varName
+            ? `${varName}: ${formatted.primary}`
+            : formatted.primary
+          : meta?.glyph ?? c.kind;
         const tooltip = formatted
-          ? `${meta?.label ?? c.kind}: ${formatted.exactTooltip} — Click to edit`
+          ? `${varName ? `${varName} · ` : ''}${meta?.label ?? c.kind}: ${formatted.exactTooltip} — Click to edit`
           : meta?.label ?? c.kind;
+        const estBadgeW = Math.max(
+          measurable ? 44 : 22,
+          displayLabel.length * 7.2 + 14,
+        );
 
         // 1. Length / 2-Point Distance dimension line
         if (
@@ -2445,7 +2578,7 @@ export function DrawingView() {
             const o2y = s2.y + ny * baseOffset;
             const rawMidX = (o1x + o2x) * 0.5 + (c.labelOffset?.dx ?? 0);
             const rawMidY = (o1y + o2y) * 0.5 + (c.labelOffset?.dy ?? 0);
-            const badgePos = staggerBadge(rawMidX, rawMidY);
+            const badgePos = staggerBadge(rawMidX, rawMidY, estBadgeW);
             return {
               c,
               visualKind: 'linear-dim' as const,
@@ -2456,6 +2589,7 @@ export function DrawingView() {
               displayLabel,
               tooltip,
               isHovered,
+              isSelected,
               isDriven,
               isConflicted,
               measurable,
@@ -2486,6 +2620,7 @@ export function DrawingView() {
             const badgePos = staggerBadge(
               (s1.x + s2.x) * 0.5 + (c.labelOffset?.dx ?? 0),
               (s1.y + s2.y) * 0.5 + (c.labelOffset?.dy ?? 0),
+              estBadgeW,
             );
             return {
               c,
@@ -2497,6 +2632,7 @@ export function DrawingView() {
               displayLabel,
               tooltip,
               isHovered,
+              isSelected,
               isDriven,
               isConflicted,
               measurable,
@@ -2561,6 +2697,7 @@ export function DrawingView() {
                 const badgePos = staggerBadge(
                   (s1.x + s2.x) * 0.5 + (c.labelOffset?.dx ?? 0),
                   (s1.y + s2.y) * 0.5 + (c.labelOffset?.dy ?? 0),
+                  estBadgeW,
                 );
                 return {
                   c,
@@ -2572,6 +2709,7 @@ export function DrawingView() {
                   displayLabel,
                   tooltip,
                   isHovered,
+                  isSelected,
                   isDriven,
                   isConflicted,
                   measurable,
@@ -2626,6 +2764,7 @@ export function DrawingView() {
               const badgePos = staggerBadge(
                 vs.x + Math.cos(bisector) * (arcR + 20),
                 vs.y + Math.sin(bisector) * (arcR + 20),
+                estBadgeW,
               );
               return {
                 c,
@@ -2637,6 +2776,7 @@ export function DrawingView() {
                 displayLabel,
                 tooltip,
                 isHovered,
+                isSelected,
                 isDriven,
                 isConflicted,
                 measurable,
@@ -2673,6 +2813,7 @@ export function DrawingView() {
             const badgePos = staggerBadge(
               rimX + Math.cos(ang) * 20,
               rimY + Math.sin(ang) * 20,
+              estBadgeW,
             );
             return {
               c,
@@ -2684,6 +2825,7 @@ export function DrawingView() {
               displayLabel,
               tooltip,
               isHovered,
+              isSelected,
               isDriven,
               isConflicted,
               measurable,
@@ -2710,7 +2852,7 @@ export function DrawingView() {
         } else {
           gy -= 14;
         }
-        const badgePos = staggerBadge(gx, gy);
+        const badgePos = staggerBadge(gx, gy, estBadgeW);
         return {
           c,
           visualKind: 'glyph' as const,
@@ -2721,6 +2863,7 @@ export function DrawingView() {
           displayLabel,
           tooltip,
           isHovered,
+          isSelected,
           isDriven,
           isConflicted,
           measurable,
@@ -2733,6 +2876,7 @@ export function DrawingView() {
     drawing,
     drawingHoveredConstraintId,
     maps,
+    selectedDrawingConstraintId,
     view.pxPerInch,
     worldToScreen,
   ]);
@@ -2977,6 +3121,7 @@ export function DrawingView() {
             <ul className="space-y-1.5">
               {drawing.constraints.map((c) => {
                 const isHovered = drawingHoveredConstraintId === c.id;
+                const isSelectedConstraint = selectedDrawingConstraintId === c.id;
                 const isConflicted = conflictedSet.has(c.id);
                 const isDriven = Boolean(c.driven);
                 const measurable = isMeasurableConstraintKind(c.kind);
@@ -3006,16 +3151,29 @@ export function DrawingView() {
                     : isDriven
                       ? 'border-[#38BDF8] bg-[#38BDF8]/15 ring-1 ring-[#38BDF8]/60'
                       : 'border-[#E08E45] bg-[#E08E45]/15 ring-1 ring-[#E08E45]/60'
-                  : 'border-[#2E3440] bg-[#181B20]/85 hover:border-[#454E5E]';
+                  : isSelectedConstraint
+                    ? isConflicted
+                      ? 'border-[#EF4444]/90 bg-[#EF4444]/12 ring-1 ring-[#EF4444]/45'
+                      : isDriven
+                        ? 'border-[#38BDF8]/85 bg-[#38BDF8]/12 ring-1 ring-[#38BDF8]/45'
+                        : 'border-[#E08E45]/85 bg-[#E08E45]/12 ring-1 ring-[#E08E45]/45'
+                    : 'border-[#2E3440] bg-[#181B20]/85 hover:border-[#454E5E]';
 
                 return (
                   <li
                     key={c.id}
                     data-testid={`drawing-constraint-row-${c.id}`}
                     data-highlighted={isHovered ? 'true' : 'false'}
+                    data-selected={isSelectedConstraint ? 'true' : 'false'}
                     onMouseEnter={() => setDrawingHoveredConstraintId(c.id)}
                     onMouseLeave={() => setDrawingHoveredConstraintId(null)}
-                    className={`rounded-lg border px-2.5 py-2 transition-colors ${rowHighlightClasses}`}
+                    onClick={() => {
+                      setSelectedDrawingConstraintId(c.id);
+                      if (drawingSelectedIds.length > 0) {
+                        setDrawingSelectedIds([]);
+                      }
+                    }}
+                    className={`cursor-pointer rounded-lg border px-2.5 py-2 transition-colors ${rowHighlightClasses}`}
                   >
                     <div className="flex items-center justify-between gap-1.5">
                       <div className="flex min-w-0 items-center gap-1.5">
@@ -3027,6 +3185,15 @@ export function DrawingView() {
                         <span className="truncate text-[11.5px] font-semibold text-[#E6E8EC]">
                           {meta?.label ?? c.kind}
                         </span>
+                        {c.name && (
+                          <span
+                            data-testid={`drawing-constraint-var-badge-${c.id}`}
+                            title={`Cut Editor variable: ${c.name}`}
+                            className="shrink-0 rounded border border-[#93C5FD]/45 bg-[#93C5FD]/15 px-1.5 py-px font-mono text-[10px] font-semibold text-[#BFDBFE]"
+                          >
+                            {c.name}
+                          </span>
+                        )}
                       </div>
 
                       <div className="flex shrink-0 items-center gap-1">
@@ -3034,7 +3201,10 @@ export function DrawingView() {
                           <button
                             type="button"
                             data-testid={`drawing-constraint-toggle-driven-${c.id}`}
-                            onClick={() => toggleDrawingConstraintDriven(c.id)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleDrawingConstraintDriven(c.id);
+                            }}
                             title={
                               isDriven
                                 ? 'Switch to Driving Constraint (amber)'
@@ -3052,7 +3222,10 @@ export function DrawingView() {
                         <button
                           type="button"
                           data-testid={`drawing-constraint-delete-${c.id}`}
-                          onClick={() => deleteDrawingConstraint(c.id)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            deleteDrawingConstraint(c.id);
+                          }}
                           aria-label={`Delete ${meta?.label ?? c.kind} constraint`}
                           title="Delete constraint"
                           className="flex h-5 w-5 cursor-pointer items-center justify-center rounded text-xs text-[#9AA2B1] transition-colors hover:bg-[#2E3440] hover:text-rose-300"
@@ -3076,12 +3249,14 @@ export function DrawingView() {
                               data-testid="drawing-constraint-value-input"
                               aria-label={`Edit ${meta?.label ?? c.kind} value`}
                               value={sidebarEditDraft}
+                              onClick={(e) => e.stopPropagation()}
                               onChange={(e) => {
                                 setSidebarEditDraft(e.target.value);
                                 setSidebarEditError(false);
                               }}
                               onBlur={() => commitSidebarValueEdit(c)}
                               onKeyDown={(e) => {
+                                e.stopPropagation();
                                 if (e.key === 'Enter') {
                                   e.preventDefault();
                                   commitSidebarValueEdit(c);
@@ -3101,7 +3276,10 @@ export function DrawingView() {
                             <button
                               type="button"
                               data-testid={`drawing-constraint-value-${c.id}`}
-                              onClick={() => startSidebarValueEdit(c)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                startSidebarValueEdit(c);
+                              }}
                               title={
                                 formatted
                                   ? `${formatted.exactTooltip} — Click to edit`
@@ -3139,7 +3317,7 @@ export function DrawingView() {
           )}
         </div>
 
-        {/* Bottom Compact Selected Entity Section */}
+        {/* Bottom Compact Selected Entity / Constraint Section */}
         <div
           data-testid="drawing-selected-panel"
           className="shrink-0 border-t border-[#2E3440] bg-[#181B20]/90 px-3.5 py-2.5"
@@ -3147,9 +3325,146 @@ export function DrawingView() {
           <div className="text-[10px] font-semibold tracking-wider text-[#9AA2B1] uppercase">
             Selection
           </div>
-          {!selectedSummary ? (
+          {selectedConstraint ? (
+            (() => {
+              const meta = CONSTRAINT_META_MAP.get(selectedConstraint.kind);
+              const measurable = isMeasurableConstraintKind(
+                selectedConstraint.kind,
+              );
+              const liveVal = measurable
+                ? evaluateConstraintValue(drawing, selectedConstraint)
+                : null;
+              const formatted =
+                measurable && liveVal !== null
+                  ? formatConstraintDisplay(selectedConstraint.kind, liveVal)
+                  : null;
+              return (
+                <div className="mt-1.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-xs font-semibold text-[#E6E8EC]">
+                          {meta?.label ?? selectedConstraint.kind}{' '}
+                          {selectedConstraint.driven ? 'Measure' : 'Constraint'}
+                        </span>
+                      </div>
+                      <div className="truncate font-mono text-[10.5px] text-[#9AA2B1]">
+                        {formatConstraintEntities(selectedConstraint)}
+                        {formatted ? ` · ${formatted.exactTooltip}` : ''}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="drawing-delete-selected-constraint"
+                      onClick={() =>
+                        deleteDrawingConstraint(selectedConstraint.id)
+                      }
+                      title="Delete constraint"
+                      className="shrink-0 cursor-pointer rounded border border-rose-500/40 bg-rose-500/10 px-2 py-1 text-[11px] font-medium text-rose-300 transition-colors hover:bg-rose-500/20"
+                    >
+                      Delete
+                    </button>
+                  </div>
+
+                  {measurable ? (
+                    <div>
+                      <label
+                        htmlFor="drawing-constraint-name-input"
+                        className="block text-[10.5px] font-medium text-[#9AA2B1]"
+                      >
+                        Variable Name (Cut Editor)
+                      </label>
+                      <div className="mt-1 flex items-center gap-1.5">
+                        <input
+                          id="drawing-constraint-name-input"
+                          type="text"
+                          data-testid="drawing-constraint-name-input"
+                          aria-label="Variable Name (Cut Editor)"
+                          aria-invalid={Boolean(activeConstraintNameError)}
+                          placeholder="e.g. brace_len"
+                          spellCheck={false}
+                          autoComplete="off"
+                          value={constraintNameDraft}
+                          onChange={(e) => {
+                            setConstraintNameDraft(e.target.value);
+                            setConstraintNameError(null);
+                          }}
+                          onBlur={() => {
+                            if (skipNameBlurCommitRef.current) {
+                              skipNameBlurCommitRef.current = false;
+                              return;
+                            }
+                            commitConstraintName();
+                          }}
+                          onKeyDown={(e) => {
+                            e.stopPropagation();
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              if (commitConstraintName()) {
+                                skipNameBlurCommitRef.current = true;
+                                e.currentTarget.blur();
+                              }
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              skipNameBlurCommitRef.current = true;
+                              setConstraintNameDraft(
+                                selectedConstraint.name ?? '',
+                              );
+                              setConstraintNameError(null);
+                              e.currentTarget.blur();
+                            }
+                          }}
+                          className={`min-w-0 flex-1 rounded bg-[#20242B] px-2 py-1 font-mono text-xs text-[#E6E8EC] ring-1 focus:outline-none ${
+                            activeConstraintNameError
+                              ? 'ring-[#EF4444] focus:ring-[#EF4444]'
+                              : 'ring-[#2E3440] focus:ring-[#E08E45]'
+                          }`}
+                        />
+                        {(selectedConstraint.name ||
+                          constraintNameDraft.trim().length > 0) && (
+                          <button
+                            type="button"
+                            data-testid="drawing-constraint-name-clear"
+                            title="Clear variable name"
+                            aria-label="Clear variable name"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              setDrawingConstraintName(
+                                selectedConstraint.id,
+                                undefined,
+                              );
+                              setConstraintNameDraft('');
+                              setConstraintNameError(null);
+                            }}
+                            className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded border border-[#2E3440] bg-[#20242B] text-xs text-[#9AA2B1] transition-colors hover:border-rose-500/60 hover:text-rose-300"
+                          >
+                            ×
+                          </button>
+                        )}
+                      </div>
+                      {activeConstraintNameError && (
+                        <p
+                          role="alert"
+                          data-testid="drawing-constraint-name-error"
+                          className="mt-1 text-[10.5px] leading-snug font-medium text-rose-400"
+                        >
+                          {activeConstraintNameError}
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="text-[10.5px] text-[#7B8494]">
+                      Geometric constraint · Only dimensional constraints can be
+                      named as Cut Editor variables.
+                    </p>
+                  )}
+                </div>
+              );
+            })()
+          ) : !selectedSummary ? (
             <p className="mt-1 text-[11px] text-[#7B8494]">
-              Nothing selected · Click geometry in Select (V)
+              Nothing selected · Click geometry in Select (V) or a constraint
+              above
             </p>
           ) : (
             <div className="mt-1.5 space-y-2">
@@ -3990,6 +4305,7 @@ export function DrawingView() {
                 textColor,
                 displayLabel,
                 isHovered,
+                isSelected,
                 isDriven,
                 measurable,
                 badgePos,
@@ -4184,6 +4500,10 @@ export function DrawingView() {
                     onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation();
+                      setSelectedDrawingConstraintId(c.id);
+                      if (drawingSelectedIds.length > 0) {
+                        setDrawingSelectedIds([]);
+                      }
                       if (measurable) {
                         startCanvasBadgeEdit(c, badgePos.x, badgePos.y);
                       }
@@ -4191,7 +4511,7 @@ export function DrawingView() {
                     className="cursor-pointer"
                   >
                     <title>{vis.tooltip}</title>
-                    {isHovered && (
+                    {(isHovered || isSelected) && (
                       <rect
                         x={-pillW / 2 - 3}
                         y={-pillH / 2 - 3}
@@ -4199,7 +4519,7 @@ export function DrawingView() {
                         height={pillH + 6}
                         rx={6}
                         fill={color}
-                        fillOpacity={0.28}
+                        fillOpacity={isHovered ? 0.28 : 0.16}
                       />
                     )}
                     <rect
@@ -4210,7 +4530,7 @@ export function DrawingView() {
                       rx={4}
                       fill={badgeBg}
                       stroke={color}
-                      strokeWidth={isHovered ? 2 : 1.1}
+                      strokeWidth={isHovered || isSelected ? 2 : 1.1}
                       strokeDasharray={isDriven ? '3 2' : undefined}
                     />
                     <text

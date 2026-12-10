@@ -464,6 +464,35 @@ export function DslHelpModal({ open, onClose }: DslHelpModalProps) {
                 <code className="font-mono text-[#F2C97D]">3-1/2&quot;</code> ={' '}
                 <code className="font-mono text-[#E6E8EC]">3 1/2&quot;</code>).
               </p>
+              <p>
+                <strong className="font-semibold text-[#E6E8EC]">
+                  Linked Drawing Variables:
+                </strong>{' '}
+                Named measurable constraints and measurements from the 2D{' '}
+                <strong className="font-medium text-[#E6E8EC]">Drawing (W)</strong>{' '}
+                workspace (such as auto-exported{' '}
+                <code className="font-mono text-[#93C5FD]">L1</code> /{' '}
+                <code className="font-mono text-[#93C5FD]">A1</code> or custom names
+                like <code className="font-mono text-[#93C5FD]">brace_len</code>) are
+                live-linked into the Cut Editor and shown in the{' '}
+                <strong className="font-medium text-[#E6E8EC]">Drawing Variables</strong>{' '}
+                bar above the script (click any pill to insert at the cursor). Editing
+                the Drawing immediately updates the Cut Editor and 3D Assembly.
+              </p>
+              <p className="text-[11px] text-[#9AA2B1]">
+                <strong className="font-medium text-[#E6E8EC]">
+                  Unit safety &amp; collisions:
+                </strong>{' '}
+                Drawing length variables (
+                <code className="font-mono text-[#93C5FD]">length</code>,{' '}
+                <code className="font-mono text-[#93C5FD]">distance</code>,{' '}
+                <code className="font-mono text-[#93C5FD]">radius</code>,{' '}
+                <code className="font-mono text-[#93C5FD]">diameter</code>) only evaluate
+                in length contexts and angle variables only in angle contexts (mixing
+                lengths and angles is rejected). Declaring a local script variable with
+                the same name as a Drawing variable produces a collision error — rename
+                either the Drawing variable or the script variable.
+              </p>
               <pre className="overflow-x-auto rounded-md border border-[#2E3440] bg-[#14171C] px-3 py-2 font-mono text-[11.5px] leading-5 text-[#E6E8EC]">
                 <code>
                   <span className="font-medium text-[#93C5FD]">table_w</span>{' '}

@@ -18,7 +18,11 @@ import {
   lineNumbers,
 } from '@codemirror/view';
 import { tags } from '@lezer/highlight';
-import { formatAngle, formatInches } from '../dsl/units';
+import {
+  formatAngle,
+  formatInches,
+  formatLengthWithDecimal,
+} from '../dsl/units';
 import { useProjectStore } from '../store/projectStore';
 import type { ConvexPart, CutMeta, CutPlaneMeta } from '../types';
 import {
@@ -315,6 +319,8 @@ function hasOpenDialog(): boolean {
 export function CutEditorView() {
   const cutScript = useProjectStore((s) => s.cutScript);
   const evaluation = useProjectStore((s) => s.evaluation);
+  const drawingVariables = useProjectStore((s) => s.drawingVariables);
+  const drawingSolveStatus = useProjectStore((s) => s.drawingSolve.status);
   const activeCursorLine = useProjectStore((s) => s.activeCursorLine);
   const cutPreviewExploded = useProjectStore((s) => s.cutPreviewExploded);
 
@@ -343,6 +349,18 @@ export function CutEditorView() {
     if (focusEditor) {
       view.focus();
     }
+  }, []);
+
+  const insertDrawingVariable = useCallback((varName: string) => {
+    const view = editorViewRef.current;
+    if (!view) return;
+    const { from, to } = view.state.selection.main;
+    view.dispatch({
+      changes: { from, to, insert: varName },
+      selection: { anchor: from + varName.length },
+      scrollIntoView: true,
+    });
+    view.focus();
   }, []);
 
   // Mount CodeMirror 6 once
@@ -605,6 +623,63 @@ export function CutEditorView() {
             <span>Syntax Help</span>
           </button>
         </div>
+
+        {/* Linked Drawing Variables Strip (when named Drawing variables exist) */}
+        {drawingVariables.length > 0 && (
+          <div
+            data-testid="cut-editor-drawing-vars"
+            className="shrink-0 border-b border-[#2E3440] bg-[#1C2026] px-3.5 py-2"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[10.5px] font-semibold tracking-wider text-[#9AA2B1] uppercase">
+                  Drawing Variables
+                </span>
+                <span className="rounded bg-[#20242B] px-1.5 py-px font-mono text-[10px] text-[#7B8494]">
+                  {drawingVariables.length}
+                </span>
+              </div>
+              {drawingSolveStatus === 'conflicted' ? (
+                <span
+                  data-testid="cut-editor-drawing-conflict-warning"
+                  className="inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-500/15 px-2 py-px text-[10px] font-semibold text-amber-200"
+                >
+                  <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                  Drawing conflicted — values may be approximate
+                </span>
+              ) : (
+                <span className="text-[10px] text-[#7B8494]">
+                  Click to insert at cursor
+                </span>
+              )}
+            </div>
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {drawingVariables.map((v) => {
+                const formattedVal =
+                  v.unit === 'angle'
+                    ? formatAngle(v.value)
+                    : formatLengthWithDecimal(v.value, 16, 3).combined;
+                return (
+                  <button
+                    key={v.name}
+                    type="button"
+                    data-testid={`drawing-var-pill-${v.name}`}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => insertDrawingVariable(v.name)}
+                    title={`Insert "${v.name}" at cursor (${v.unit === 'angle' ? 'angle' : 'length'}${v.driven ? ', Drawing measurement' : ', Drawing constraint'})`}
+                    className="inline-flex cursor-pointer items-baseline gap-1 rounded-md border border-[#93C5FD]/35 bg-[#20242B] px-2 py-0.5 font-mono text-[11px] transition-colors hover:border-[#E08E45] hover:bg-[#262B34]"
+                  >
+                    <span className="font-semibold text-[#93C5FD]">
+                      {v.name}
+                    </span>
+                    <span className="text-[#7B8494]">=</span>
+                    <span className="text-[#F2C97D]">{formattedVal}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* CodeMirror 6 DSL Editor */}
         <div

@@ -58,7 +58,7 @@ const SHORTCUT_SECTIONS: ReadonlyArray<ShortcutSection> = [
       {
         keys: ['X'],
         label: 'Export Shape to Cut Editor',
-        detail: 'Click inside a closed convex shape to synthesize 2x2–2x12 Cut DSL and open the Export preview modal',
+        detail: 'Click inside a closed convex shape to synthesize parametric 2x2–2x12 Cut DSL with live-linked L1/A1 Drawing variables',
       },
     ],
   },
@@ -79,6 +79,11 @@ const SHORTCUT_SECTIONS: ReadonlyArray<ShortcutSection> = [
         keys: ['Click Value'],
         label: 'Edit Dimension Inline',
         detail: 'Click any dimensional value in sidebar or canvas badge — accepts Imperial fractions (31 3/4", 2\' 6") & angles (15°)',
+      },
+      {
+        keys: ['Click Row'],
+        label: 'Name Variable (Cut Editor)',
+        detail: 'Select a measurable constraint/measurement row in the sidebar to assign a variable name (e.g. brace_len) live-linked to Cut Editor',
       },
       {
         keys: ['Hover'],

@@ -11,7 +11,7 @@ export interface DrawingExportModalProps {
   analysis: DrawingExportSuccess | null;
   existingCutScript: string;
   onClose: () => void;
-  onExport: (dslBlock: string) => void;
+  onExport: (partName: string) => void;
 }
 
 export function DrawingExportModal({
@@ -40,7 +40,7 @@ function DrawingExportModalContent({
   analysis: DrawingExportSuccess;
   existingCutScript: string;
   onClose: () => void;
-  onExport: (dslBlock: string) => void;
+  onExport: (partName: string) => void;
 }) {
   const suggestedName = useMemo(
     () => suggestUniquePartName(existingCutScript),
@@ -90,7 +90,7 @@ function DrawingExportModalContent({
         event.preventDefault();
         event.stopPropagation();
         if (validation.valid) {
-          onExport(analysis.buildDsl(partName));
+          onExport(partName.trim());
         }
       }
     };
@@ -107,7 +107,7 @@ function DrawingExportModalContent({
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
     if (!validation.valid) return;
-    onExport(analysis.buildDsl(partName));
+    onExport(partName.trim());
   };
 
   return (
@@ -244,6 +244,46 @@ function DrawingExportModalContent({
                 </p>
               )}
             </div>
+
+            {/* Live-Linked Drawing Variables Created */}
+            {analysis.createdVariables.length > 0 && (
+              <div data-testid="export-created-vars">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-[#CBD5E1]">
+                    Drawing Variables Created
+                  </span>
+                  <span className="font-mono text-[10.5px] text-[#7DD3FC]">
+                    Live-linked to Drawing
+                  </span>
+                </div>
+                <div className="mt-1.5 flex flex-wrap gap-1.5 rounded-lg border border-[#38BDF8]/30 bg-[#0F2533]/55 px-3 py-2">
+                  {analysis.createdVariables.map((v) => {
+                    const valueLabel =
+                      v.unit === 'angle'
+                        ? formatAngle(v.value)
+                        : formatLengthWithDecimal(v.value, 16, 3).combined;
+                    return (
+                      <span
+                        key={v.name}
+                        data-testid={`export-created-var-${v.name}`}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-[#93C5FD]/35 bg-[#181B20]/90 px-2 py-0.5 text-[11px]"
+                      >
+                        <span className="font-mono font-semibold text-[#93C5FD]">
+                          {v.name}
+                        </span>
+                        <span className="font-mono text-[#7B8494]">=</span>
+                        <span className="font-mono font-medium text-[#F2C97D]">
+                          {valueLabel}
+                        </span>
+                        <span className="text-[10px] text-[#9AA2B1]">
+                          · {v.description}
+                        </span>
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {/* Live Generated Cut DSL Preview */}
             <div>

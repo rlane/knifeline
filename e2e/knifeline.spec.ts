@@ -3810,14 +3810,17 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await expect(page.getByTestId('drawing-export-summary')).toContainText(
       '37.573"',
     );
+    const createdVarsBox = page.getByTestId('export-created-vars');
+    await expect(createdVarsBox).toBeVisible();
+    await expect(page.getByTestId('export-created-var-L1')).toContainText('L1');
+    await expect(page.getByTestId('export-created-var-L1')).toContainText('37.573"');
+    await expect(page.getByTestId('export-created-var-A1')).toContainText('A1');
+    await expect(page.getByTestId('export-created-var-A1')).toContainText('52.67°');
+
     const dslPreview = page.getByTestId('drawing-export-dsl-preview');
     await expect(dslPreview).toContainText('stock 2x4');
-    await expect(dslPreview).toContainText('trim left');
-    await expect(dslPreview).toContainText('crosscut');
-    await expect(dslPreview).toContainText('37.573"');
-
-    // 3. Capture export modal screenshot if KNIFELINE_SCREENSHOT_DIR is set
-    await maybeCaptureScreenshot(page, 'drawing-export-modal.png');
+    await expect(dslPreview).toContainText('trim left 0" miter A1');
+    await expect(dslPreview).toContainText('crosscut L1 miter A1 as');
 
     // Verify duplicate/invalid name validation blocks export cleanly
     const partNameInput = page.getByTestId('drawing-export-part-name-input');
@@ -3828,39 +3831,60 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     );
     await expect(exportSubmitBtn).toBeDisabled();
 
-    // 4. Type `diag_brace` (also confirms global `a`/`e` shortcuts are suppressed) and submit
+    // 3. Type `diag_brace` (also confirms global `a`/`e` shortcuts are suppressed),
+    //    capture export modal screenshot, and submit
     await partNameInput.fill('diag_brace');
     await expect(page.getByTestId('drawing-export-name-error')).toHaveCount(0);
     await expect(dslPreview).toContainText('# Exported from Drawing: diag_brace');
+    await expect(dslPreview).toContainText('trim left 0" miter A1');
     await expect(dslPreview).toContainText(
-      'crosscut 37.573" miter 52.67 as diag_brace',
+      'crosscut L1 miter A1 as diag_brace',
     );
     await expect(dslPreview).not.toContainText('->');
     await expect(exportSubmitBtn).toBeEnabled();
 
+    await maybeCaptureScreenshot(page, 'drawing-export-modal.png');
+
     await exportSubmitBtn.click();
 
-    // Assert app switches to Cut Editor with generated DSL and 0 diagnostics
+    // 4. Assert app switches to Cut Editor with parametric L1/A1 DSL, Drawing Variables bar, and 0 diagnostics
     const cmContent = page.locator('[data-testid="cut-dsl-editor"] .cm-content');
     await expect(cmContent).toBeVisible();
     const fullCutScript = await cmContent.innerText();
     expect(fullCutScript).toContain('# Exported from Drawing: diag_brace');
     expect(fullCutScript).toContain('stock 2x4');
-    expect(fullCutScript).toContain('crosscut 37.573" miter 52.67 as diag_brace');
+    expect(fullCutScript).toContain('trim left 0" miter A1');
+    expect(fullCutScript).toContain('crosscut L1 miter A1 as diag_brace');
     expect(fullCutScript).not.toContain('->');
     expect(fullCutScript).not.toContain('@');
     await expect(page.getByTestId('cut-diagnostics-banner')).toHaveCount(0);
-    await expect(page.getByTestId('part-chip-diag_brace')).toBeVisible();
 
-    // Switch to Assembly (`A`) and assert `diag_brace` is available in the Parts Library
+    const drawingVarsBar = page.getByTestId('cut-editor-drawing-vars');
+    await expect(drawingVarsBar).toBeVisible();
+    await expect(page.getByTestId('drawing-var-pill-L1')).toContainText('37 9/16"');
+    await expect(page.getByTestId('drawing-var-pill-L1')).toContainText('37.573"');
+    await expect(page.getByTestId('drawing-var-pill-A1')).toContainText('52.67°');
+    await expect(page.getByTestId('part-chip-diag_brace')).toBeVisible();
+    await expect(page.getByTestId('part-chip-diag_brace')).toContainText('37 9/16"');
+
+    // Switch to Assembly (`A`), verify `diag_brace` in Parts Library, and add an instance to Assembly
     await page.evaluate(() => {
       (document.activeElement as HTMLElement | null)?.blur?.();
     });
     await page.keyboard.press('a');
     await expect(page.getByTestId('assembly-viewport')).toBeVisible();
-    await expect(page.getByTestId('library-part-diag_brace')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineAssemblyTest));
+    const braceLibCard = page.getByTestId('library-part-diag_brace');
+    await expect(braceLibCard).toBeVisible();
+    await expect(braceLibCard).toContainText('37 9/16"');
+    await page.getByTestId('add-part-diag_brace').click();
+    await expect(braceLibCard).toContainText('×1');
+    const overallDimsBefore =
+      (await page.getByTestId('assembly-overall-dims').textContent()) ?? '';
 
-    // 5. Switch back to Drawing (`W`) and verify unsupported shape error dialogs
+    // 5. Live Parametric Propagation Test:
+    //    Switch back to Drawing (`W`), edit the 32" opening length constraint to 40",
+    //    and verify L1/A1, Cut Editor, and Assembly update live!
     await page.evaluate(() => {
       (document.activeElement as HTMLElement | null)?.blur?.();
     });
@@ -3868,19 +3892,149 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await expect(page.getByTestId('drawing-workspace')).toBeVisible();
     await page.waitForFunction(() => Boolean(window.__knifelineDrawingTest));
 
-    // Zoom out smoothly so we have generous room around the opening for 3 disjoint test shapes
+    await page.getByTestId(`drawing-constraint-value-${widthCn.id}`).click();
+    valInput = page.getByTestId('drawing-constraint-value-input');
+    await valInput.fill('40"');
+    await valInput.press('Enter');
+    await expect(valInput).toHaveCount(0);
+    await expect(page.getByTestId('drawing-solver-status')).toContainText('Solved');
+
+    // Switch to Cut Editor (`E`) -> L1 auto-updated to 44 9/16" (44.584"), A1 to 58.95°, 0 diagnostics
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('e');
+    await expect(page.getByTestId('cut-dsl-editor')).toBeVisible();
+    await expect(page.getByTestId('cut-diagnostics-banner')).toHaveCount(0);
+    await expect(page.getByTestId('drawing-var-pill-L1')).toContainText('44 9/16"');
+    await expect(page.getByTestId('drawing-var-pill-L1')).toContainText('44.584"');
+    await expect(page.getByTestId('drawing-var-pill-A1')).toContainText('58.95°');
+    await expect(page.getByTestId('part-chip-diag_brace')).toContainText('44 9/16"');
+
+    // Switch to Assembly (`A`) -> verify placed `diag_brace` and overall dimensions updated live!
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('a');
+    await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+    await expect(page.getByTestId('library-part-diag_brace')).toContainText(
+      '44 9/16"',
+    );
+    await expect(page.getByTestId('library-part-diag_brace')).toContainText('×1');
+    const overallDimsAfter =
+      (await page.getByTestId('assembly-overall-dims').textContent()) ?? '';
+    expect(overallDimsAfter).not.toEqual(overallDimsBefore);
+
+    // 6. Manual Naming + Collision Error Test:
+    //    Switch to Drawing (`W`), click the 40" length constraint row in the left sidebar,
+    //    assign Variable Name `frame_w`, and capture `drawing-named-vars.png`.
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('w');
+    await expect(page.getByTestId('drawing-workspace')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineDrawingTest));
+
+    const widthRow = page.getByTestId(`drawing-constraint-row-${widthCn.id}`);
+    await widthRow.click();
+    await expect(widthRow).toHaveAttribute('data-selected', 'true');
+
+    const varNameInput = page.getByTestId('drawing-constraint-name-input');
+    await expect(varNameInput).toBeVisible();
+    // Verify live validation rejects reserved keywords, and Escape cancels without saving/sticking error
+    await varNameInput.fill('stock');
+    await expect(page.getByTestId('drawing-constraint-name-error')).toContainText(
+      /reserved/i,
+    );
+    await varNameInput.press('Escape');
+    await expect(page.getByTestId('drawing-constraint-name-error')).toHaveCount(0);
+    await expect(varNameInput).toHaveValue('');
+
+    await varNameInput.fill('temp_cancel');
+    await varNameInput.press('Escape');
+    await expect(varNameInput).toHaveValue('');
+    await expect(
+      page.getByTestId(`drawing-constraint-var-badge-${widthCn.id}`),
+    ).toHaveCount(0);
+
+    await varNameInput.fill('frame_w');
+    await expect(page.getByTestId('drawing-constraint-name-error')).toHaveCount(0);
+    await varNameInput.press('Enter');
+
+    await expect(
+      page.getByTestId(`drawing-constraint-var-badge-${widthCn.id}`),
+    ).toHaveText('frame_w');
+    await expect(
+      page.getByTestId(`drawing-constraint-badge-${widthCn.id}`),
+    ).toContainText('frame_w: 40"');
+
+    // Frame Drawing nicely and capture `drawing-named-vars.png`
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+      const list = document.querySelector('[data-testid="drawing-constraints-list"]');
+      if (list) list.scrollTop = list.scrollHeight;
+    });
+    await page.mouse.move(10, 10);
+    await page.keyboard.press('0');
+    await maybeCaptureScreenshot(page, 'drawing-named-vars.png');
+
+    // Switch to Cut Editor (`E`), verify `frame_w` in Drawing Variables bar,
+    // capture `cut-editor-drawing-vars.png`, test `frame_w - 2"`, and test collision diagnostic
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('e');
+    await expect(page.getByTestId('cut-dsl-editor')).toBeVisible();
+    await expect(page.getByTestId('drawing-var-pill-frame_w')).toBeVisible();
+    await expect(page.getByTestId('drawing-var-pill-frame_w')).toContainText('40"');
+    await maybeCaptureScreenshot(page, 'cut-editor-drawing-vars.png');
+
+    // Verify clicking a Drawing Variable pill inserts its name into CodeMirror at cursor
+    const scriptBeforeInsert = await cmContent.innerText();
+    await replaceCodeMirrorContent(
+      page,
+      `${scriptBeforeInsert.trimEnd()}\n\nstock 2x4 8'\ncrosscut `,
+    );
+    await page.getByTestId('drawing-var-pill-frame_w').click();
+    await page.keyboard.type(' - 2" as rail_check\n');
+    await expect(page.getByTestId('cut-diagnostics-banner')).toHaveCount(0);
+    await expect(page.getByTestId('part-chip-rail_check')).toContainText('38"');
+
+    const withFrameExpr = await cmContent.innerText();
+    expect(withFrameExpr).toContain('crosscut frame_w - 2" as rail_check');
+
+    // Append colliding local script variable `frame_w = 10"` -> verify collision diagnostic
+    await replaceCodeMirrorContent(page, `${withFrameExpr.trimEnd()}\nframe_w = 10"\n`);
+    const collisionBanner = page.getByTestId('cut-diagnostics-banner');
+    await expect(collisionBanner).toBeVisible();
+    await expect(collisionBanner).toContainText('collides with a Drawing variable');
+
+    // Remove colliding line so diagnostics return to 0
+    await replaceCodeMirrorContent(page, withFrameExpr);
+    await expect(page.getByTestId('cut-diagnostics-banner')).toHaveCount(0);
+
+    // 7. Switch back to Drawing (`W`) and verify all 3 unsupported shape error dialogs
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('w');
+    await expect(page.getByTestId('drawing-workspace')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineDrawingTest));
+
+    // Zoom out smoothly so we have generous room around the 40"×20" opening for 3 disjoint test shapes
+    await page.keyboard.press('0');
     const canvasBox = await page.getByTestId('drawing-canvas').boundingBox();
     expect(canvasBox).not.toBeNull();
     await page.mouse.move(
       canvasBox!.x + canvasBox!.width * 0.5,
       canvasBox!.y + canvasBox!.height * 0.5,
     );
-    await page.mouse.wheel(0, 650);
+    await page.mouse.wheel(0, 850);
 
-    // 5a. Oversized rectangle (14" × 20", wider than 2x12)
+    // 7a. Oversized rectangle (14" × 20", wider than 2x12, clear of x ∈ [-12, 28])
     await page.getByTestId('drawing-tool-rectangle').click();
-    const ov1 = await toScreen(24, -8);
-    const ov2 = await toScreen(38, 12);
+    const ov1 = await toScreen(34, -8);
+    const ov2 = await toScreen(48, 12);
     await page.mouse.click(ov1.x, ov1.y);
     await page.mouse.click(ov2.x, ov2.y);
 
@@ -3888,7 +4042,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
       (document.activeElement as HTMLElement | null)?.blur?.();
     });
     await page.keyboard.press('x');
-    const ovCenter = await toScreen(31, 2);
+    const ovCenter = await toScreen(41, 2);
     await page.mouse.click(ovCenter.x, ovCenter.y);
 
     const errorDialog = page.getByRole('alertdialog');
@@ -3902,16 +4056,16 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await page.getByTestId('drawing-export-error-ok').click();
     await expect(errorDialog).toHaveCount(0);
 
-    // 5b. Concave L-shape (6 connected lines with an interior 270° reflex corner)
+    // 7b. Concave L-shape (6 connected lines with an interior 270° reflex corner)
     await page.getByTestId('drawing-tool-line').click();
     const lPts: Array<[number, number]> = [
-      [-28, -8],
-      [-16, -8],
-      [-16, -2],
-      [-22, -2],
-      [-22, 10],
-      [-28, 10],
-      [-28, -8],
+      [-32, -8],
+      [-20, -8],
+      [-20, -2],
+      [-26, -2],
+      [-26, 10],
+      [-32, 10],
+      [-32, -8],
     ];
     for (const [wx, wy] of lPts) {
       const sp = await toScreen(wx, wy);
@@ -3923,7 +4077,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
       (document.activeElement as HTMLElement | null)?.blur?.();
     });
     await page.keyboard.press('x');
-    const lInside = await toScreen(-25, 0);
+    const lInside = await toScreen(-29, 0);
     await page.mouse.move(lInside.x, lInside.y);
     await expect(page.getByTestId('drawing-export-hover-overlay')).toHaveAttribute(
       'data-export-valid',
@@ -3937,13 +4091,13 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await page.keyboard.press('Escape');
     await expect(errorDialog).toHaveCount(0);
 
-    // 5c. Circle (`C`), click inside it with Export (`X`)
+    // 7c. Circle (`C`), click inside it with Export (`X`)
     await page.evaluate(() => {
       (document.activeElement as HTMLElement | null)?.blur?.();
     });
     await page.keyboard.press('c');
-    const circCenter = await toScreen(8, -17);
-    const circRim = await toScreen(11, -17);
+    const circCenter = await toScreen(8, -18);
+    const circRim = await toScreen(11, -18);
     await page.mouse.click(circCenter.x, circCenter.y);
     await page.mouse.click(circRim.x, circRim.y);
 
@@ -3951,7 +4105,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
       (document.activeElement as HTMLElement | null)?.blur?.();
     });
     await page.keyboard.press('x');
-    const circClick = await toScreen(8, -17);
+    const circClick = await toScreen(8, -18);
     await page.mouse.click(circClick.x, circClick.y);
 
     await expect(errorDialog).toBeVisible();

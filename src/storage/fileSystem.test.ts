@@ -764,4 +764,131 @@ describe('File System Access API integration and fallbacks', () => {
     const validatedEmpty = validateProjectFile(emptyName);
     expect(validatedEmpty.drawing?.constraints[0].name).toBeUndefined();
   });
+
+  it('round-trips optional assembly.constraints cleanly and rejects malformed constraints', () => {
+    // Legacy project omitting assembly.constraints stays backwards-compatible
+    const legacy = makeValidProject();
+    expect(legacy.assembly.constraints).toBeUndefined();
+    const parsedLegacy = parseProjectFile(serializeProject(legacy));
+    expect(parsedLegacy.assembly.constraints).toBeUndefined();
+    expect(parsedLegacy).toEqual(legacy);
+
+    // Project with face and edge assembly constraints
+    const withConstraints: ProjectFile = {
+      ...makeValidProject(),
+      assembly: {
+        instances: [
+          ...makeValidProject().assembly.instances,
+          {
+            id: 'inst-2',
+            label: 'leg #1',
+            partId: 'leg',
+            position: [15, 14, 0],
+            quaternion: [0, 0, 0, 1],
+          },
+        ],
+        constraints: [
+          {
+            id: 'ac-1',
+            kind: 'mate',
+            source: {
+              instanceId: 'inst-2',
+              faceId: 'face-0',
+              origin: 'cut',
+              localNormal: [-1, 0, 0],
+              localCentroid: [-16, 0, 0],
+              localNormalizedCentroid: [-1, 0, 0],
+            },
+            target: {
+              instanceId: 'inst-1',
+              origin: 'stock',
+              localNormal: [1, 0, 0],
+              localCentroid: [15, 0, 0],
+            },
+          },
+          {
+            id: 'ac-2',
+            kind: 'flush',
+            source: {
+              instanceId: 'inst-2',
+              origin: 'stock',
+              localNormal: [0, 1, 0],
+              localCentroid: [0, 0.75, 0],
+              localNormalizedCentroid: [0, 1, 0],
+            },
+            target: {
+              instanceId: 'inst-1',
+              origin: 'stock',
+              localNormal: [0, 1, 0],
+              localCentroid: [0, 0.75, 0],
+              localNormalizedCentroid: [0, 1, 0],
+            },
+          },
+          {
+            id: 'ac-3',
+            kind: 'mate-edge',
+            source: {
+              instanceId: 'inst-2',
+              localStart: [-16, 0.75, 1.75],
+              localEnd: [16, 0.75, 1.75],
+              localMidpoint: [0, 0.75, 1.75],
+              localNormalizedMidpoint: [0, 1, 1],
+            },
+            target: {
+              instanceId: 'inst-1',
+              localStart: [-15, 0.75, -1.75],
+              localEnd: [15, 0.75, -1.75],
+              localMidpoint: [0, 0.75, -1.75],
+              localNormalizedMidpoint: [0, 1, -1],
+            },
+          },
+        ],
+      },
+    };
+
+    const json = serializeProject(withConstraints);
+    const parsed = parseProjectFile(json);
+    expect(parsed).toEqual(withConstraints);
+    expect(parsed.assembly.constraints).not.toBe(
+      withConstraints.assembly.constraints,
+    );
+    expect(parsed.assembly.constraints![0].source).not.toBe(
+      withConstraints.assembly.constraints![0].source,
+    );
+
+    // Reject non-array assembly.constraints
+    const notArray = JSON.parse(json);
+    notArray.assembly.constraints = {};
+    expect(() => validateProjectFile(notArray)).toThrowError(
+      /"assembly\.constraints"/,
+    );
+
+    // Reject invalid kind
+    const badKind = JSON.parse(json);
+    badKind.assembly.constraints[0].kind = 'weld';
+    expect(() => validateProjectFile(badKind)).toThrowError(
+      /assembly\.constraints\[0\]\.kind/,
+    );
+
+    // Reject zero localNormal
+    const zeroNormal = JSON.parse(json);
+    zeroNormal.assembly.constraints[0].source.localNormal = [0, 0, 0];
+    expect(() => validateProjectFile(zeroNormal)).toThrowError(
+      /localNormal.*non-zero/i,
+    );
+
+    // Reject invalid origin
+    const badOrigin = JSON.parse(json);
+    badOrigin.assembly.constraints[0].source.origin = 'milled';
+    expect(() => validateProjectFile(badOrigin)).toThrowError(
+      /origin.*stock.*cut/i,
+    );
+
+    // Reject non-finite edge tuple
+    const badEdge = JSON.parse(json);
+    badEdge.assembly.constraints[2].target.localEnd = [15, null, -1.75];
+    expect(() => validateProjectFile(badEdge)).toThrowError(
+      /localEnd.*3-tuple of finite numbers/i,
+    );
+  });
 });

@@ -1,5 +1,14 @@
 import { create } from 'zustand';
 import {
+  cloneAssemblyConstraint,
+  cloneAssemblyConstraints,
+  createEdgeSignature,
+  createFaceSignature,
+  generateAssemblyConstraintId,
+  replayAssemblyConstraints,
+  swapAssemblyConstraint,
+} from '../assembly/constraints';
+import {
   createDefaultProjectSettings,
   createDefaultSawhorseInstances,
   DEFAULT_FILE_NAME,
@@ -58,6 +67,8 @@ import {
 import type {
   AngleSnapSettings,
   AppMode,
+  AssemblyConstraint,
+  AssemblyConstraintStatus,
   AssemblyTool,
   ConvexPart,
   DrawingCircle,
@@ -115,6 +126,11 @@ export interface InstanceTransformPatch {
   quaternion?: [number, number, number, number];
 }
 
+export interface AssemblySnapshot {
+  instances: PartInstance[];
+  constraints: AssemblyConstraint[];
+}
+
 export interface ProjectStoreState {
   // Project metadata & persistence
   name: string;
@@ -140,6 +156,11 @@ export interface ProjectStoreState {
 
   // Assembly state
   instances: PartInstance[];
+  assemblyConstraints: AssemblyConstraint[];
+  assemblyConstraintResults: Record<string, AssemblyConstraintStatus>;
+  assemblyConstraintSubmode: boolean;
+  assemblyToolIsPermanent: boolean;
+  hoveredAssemblyConstraintId: string | null;
   selectedInstanceId: string | null;
   activeTool: AssemblyTool | null;
   assemblyExploded: boolean;
@@ -151,8 +172,8 @@ export interface ProjectStoreState {
   mateFeedback: MateFeedbackToast | null;
 
   // Scoped Assembly undo/redo history
-  past: PartInstance[][];
-  future: PartInstance[][];
+  past: AssemblySnapshot[];
+  future: AssemblySnapshot[];
 
   // 2D Parametric Drawing state
   drawing: DrawingDocument;
@@ -197,13 +218,32 @@ export interface ProjectStoreState {
     recordHistory?: boolean,
   ) => void;
   duplicateSelectedInstance: () => PartInstance | null;
+  deleteInstance: (id: string) => void;
   deleteSelectedInstance: () => void;
   dropSelectedToFloor: () => void;
   autoMateSelectedInstance: () => AutoMateResult | null;
 
+  // Permanent Assembly Constraint actions
+  setAssemblyConstraintSubmode: (open: boolean) => void;
+  addAssemblyConstraint: (constraint: AssemblyConstraint) => void;
+  deleteAssemblyConstraint: (id: string) => void;
+  moveAssemblyConstraint: (id: string, direction: 'up' | 'down') => void;
+  swapAssemblyConstraintDirection: (id: string) => void;
+  setHoveredAssemblyConstraintId: (id: string | null) => void;
+
   // Tool & face-alignment actions
-  setActiveTool: (tool: AssemblyTool | null) => void;
-  toggleTool: (tool: AssemblyTool) => void;
+  setActiveTool: (
+    tool: AssemblyTool | null,
+    options?: { permanent?: boolean },
+  ) => void;
+  setAssemblyTool: (
+    tool: AssemblyTool | null,
+    options?: { permanent?: boolean },
+  ) => void;
+  toggleTool: (
+    tool: AssemblyTool,
+    options?: { permanent?: boolean },
+  ) => void;
   setAssemblyExploded: (exploded: boolean) => void;
   toggleAssemblyExploded: () => void;
   setShowAssemblyDimensions: (show: boolean) => void;
@@ -328,6 +368,54 @@ function cloneInstances(instances: PartInstance[]): PartInstance[] {
   return instances.map(cloneInstance);
 }
 
+function cloneSnapshot(
+  instances: PartInstance[],
+  constraints: AssemblyConstraint[],
+): AssemblySnapshot {
+  return {
+    instances: cloneInstances(instances),
+    constraints: cloneAssemblyConstraints(constraints),
+  };
+}
+
+function buildResolvedPartsMap(
+  evalParts: ReadonlyMap<string, ConvexPart>,
+  partCache: ReadonlyMap<string, ConvexPart>,
+): Map<string, ConvexPart> {
+  const map = new Map<string, ConvexPart>(partCache);
+  for (const [id, part] of evalParts.entries()) {
+    map.set(id, part);
+  }
+  return map;
+}
+
+function applyAssemblyConstraintsIfAny(
+  instances: PartInstance[],
+  evalParts: ReadonlyMap<string, ConvexPart>,
+  partCache: ReadonlyMap<string, ConvexPart>,
+  constraints: readonly AssemblyConstraint[],
+): {
+  instances: PartInstance[];
+  assemblyConstraintResults: Record<string, AssemblyConstraintStatus>;
+} {
+  if (constraints.length === 0) {
+    return {
+      instances,
+      assemblyConstraintResults: {},
+    };
+  }
+  const resolvedParts = buildResolvedPartsMap(evalParts, partCache);
+  const replay = replayAssemblyConstraints(instances, resolvedParts, constraints);
+  return {
+    instances: replay.instances,
+    assemblyConstraintResults: replay.results,
+  };
+}
+
+function isPermanentCapableTool(tool: AssemblyTool | null): boolean {
+  return tool === 'parallel' || tool === 'mate' || tool === 'flush';
+}
+
 function generateInstanceId(): string {
   if (
     typeof crypto !== 'undefined' &&
@@ -419,6 +507,8 @@ function syncDrawingEvaluation(
   drawingVariables: DrawingVariable[];
   evaluation?: EvaluationResult;
   partCache?: Map<string, ConvexPart>;
+  instances?: PartInstance[];
+  assemblyConstraintResults?: Record<string, AssemblyConstraintStatus>;
 } {
   const nextDrawingVariables = extractDrawingVariables(solve.doc);
   if (
@@ -440,6 +530,23 @@ function syncDrawingEvaluation(
     evaluation.parts,
     state.instances,
   );
+  if (state.assemblyConstraints.length > 0) {
+    const replayed = applyAssemblyConstraintsIfAny(
+      state.instances,
+      evaluation.parts,
+      partCache,
+      state.assemblyConstraints,
+    );
+    return {
+      drawing: solve.doc,
+      drawingSolve: solve,
+      drawingVariables: nextDrawingVariables,
+      evaluation,
+      partCache,
+      instances: replayed.instances,
+      assemblyConstraintResults: replayed.assemblyConstraintResults,
+    };
+  }
   return {
     drawing: solve.doc,
     drawingSolve: solve,
@@ -479,6 +586,11 @@ function buildInitialState() {
     evaluation,
     partCache,
     instances,
+    assemblyConstraints: [] as AssemblyConstraint[],
+    assemblyConstraintResults: {} as Record<string, AssemblyConstraintStatus>,
+    assemblyConstraintSubmode: false,
+    assemblyToolIsPermanent: false,
+    hoveredAssemblyConstraintId: null as string | null,
     selectedInstanceId: null as string | null,
     activeTool: null as AssemblyTool | null,
     assemblyExploded: false,
@@ -488,8 +600,8 @@ function buildInitialState() {
     edgePickA: null as EdgePick | null,
     lastParallelPair: null as ParallelFlipContext | null,
     mateFeedback: null as MateFeedbackToast | null,
-    past: [] as PartInstance[][],
-    future: [] as PartInstance[][],
+    past: [] as AssemblySnapshot[],
+    future: [] as AssemblySnapshot[],
     drawing,
     drawingSolve,
     drawingVariables,
@@ -514,10 +626,11 @@ function findPartEdge(part: ConvexPart | undefined, edgeId: string): PartEdge | 
 }
 
 function pushPast(
-  past: PartInstance[][],
-  snapshot: PartInstance[],
-): PartInstance[][] {
-  const next = [...past, cloneInstances(snapshot)];
+  past: AssemblySnapshot[],
+  instances: PartInstance[],
+  constraints: AssemblyConstraint[],
+): AssemblySnapshot[] {
+  const next = [...past, cloneSnapshot(instances, constraints)];
   if (next.length > MAX_UNDO_HISTORY) {
     return next.slice(next.length - MAX_UNDO_HISTORY);
   }
@@ -578,7 +691,16 @@ function buildLoadedProjectPatch(
     externalVars: drawingVariablesToExternalVars(drawingVariables),
   });
   const loadedInstances = cloneInstances(project.assembly.instances);
+  const loadedConstraints = cloneAssemblyConstraints(
+    project.assembly.constraints ?? [],
+  );
   const partCache = mergePartCache(new Map(), evaluation.parts, loadedInstances);
+  const replayed = applyAssemblyConstraintsIfAny(
+    loadedInstances,
+    evaluation.parts,
+    partCache,
+    loadedConstraints,
+  );
 
   return {
     name: project.name,
@@ -600,7 +722,12 @@ function buildLoadedProjectPatch(
     activeCursorLine: 1,
     evaluation,
     partCache,
-    instances: loadedInstances,
+    instances: replayed.instances,
+    assemblyConstraints: loadedConstraints,
+    assemblyConstraintResults: replayed.assemblyConstraintResults,
+    assemblyConstraintSubmode: false,
+    assemblyToolIsPermanent: false,
+    hoveredAssemblyConstraintId: null as string | null,
     selectedInstanceId: null as string | null,
     activeTool: null as AssemblyTool | null,
     assemblyExploded: false,
@@ -610,8 +737,8 @@ function buildLoadedProjectPatch(
     edgePickA: null as EdgePick | null,
     lastParallelPair: null as ParallelFlipContext | null,
     mateFeedback: null as MateFeedbackToast | null,
-    past: [] as PartInstance[][],
-    future: [] as PartInstance[][],
+    past: [] as AssemblySnapshot[],
+    future: [] as AssemblySnapshot[],
     drawing: loadedDrawing,
     drawingSolve,
     drawingVariables,
@@ -661,10 +788,20 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         evaluation.parts,
         state.instances,
       );
+      const replayed =
+        state.assemblyConstraints.length > 0
+          ? applyAssemblyConstraintsIfAny(
+              state.instances,
+              evaluation.parts,
+              partCache,
+              state.assemblyConstraints,
+            )
+          : null;
       return {
         cutScript: script,
         evaluation,
         partCache,
+        ...(replayed ? replayed : {}),
         ...markDirty(state),
       };
     });
@@ -694,6 +831,15 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           evaluation.parts,
           state.instances,
         );
+        const replayed =
+          state.assemblyConstraints.length > 0
+            ? applyAssemblyConstraintsIfAny(
+                state.instances,
+                evaluation.parts,
+                partCache,
+                state.assemblyConstraints,
+              )
+            : null;
         return {
           drawingPast: pushDrawingPast(state.drawingPast, state.drawing),
           drawingFuture: [],
@@ -716,8 +862,11 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           cutScript: nextScript,
           evaluation,
           partCache,
+          ...(replayed ? replayed : {}),
           drawingTool: 'select' as DrawingTool,
           drawingConstraintSubmode: false,
+          assemblyConstraintSubmode: false,
+          assemblyToolIsPermanent: false,
           mode: 'cut-editor' as AppMode,
           ...markDirty(state),
         };
@@ -732,12 +881,24 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         evaluation.parts,
         state.instances,
       );
+      const replayed =
+        state.assemblyConstraints.length > 0
+          ? applyAssemblyConstraintsIfAny(
+              state.instances,
+              evaluation.parts,
+              partCache,
+              state.assemblyConstraints,
+            )
+          : null;
       return {
         cutScript: nextScript,
         evaluation,
         partCache,
+        ...(replayed ? replayed : {}),
         drawingTool: 'select' as DrawingTool,
         drawingConstraintSubmode: false,
+        assemblyConstraintSubmode: false,
+        assemblyToolIsPermanent: false,
         mode: 'cut-editor' as AppMode,
         ...markDirty(state),
       };
@@ -772,10 +933,20 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         evaluation.parts,
         state.instances,
       );
+      const replayed =
+        state.assemblyConstraints.length > 0
+          ? applyAssemblyConstraintsIfAny(
+              state.instances,
+              evaluation.parts,
+              partCache,
+              state.assemblyConstraints,
+            )
+          : null;
       return {
         settings: nextSettings,
         evaluation,
         partCache,
+        ...(replayed ? replayed : {}),
         ...markDirty(state),
       };
     });
@@ -824,7 +995,12 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
   },
 
   setMode: (mode: AppMode) => {
-    set({ mode, drawingConstraintSubmode: false });
+    set({
+      mode,
+      drawingConstraintSubmode: false,
+      assemblyConstraintSubmode: false,
+      assemblyToolIsPermanent: false,
+    });
   },
 
   setActiveCursorLine: (line: number) => {
@@ -872,7 +1048,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
 
   pushAssemblySnapshot: () => {
     set((state) => ({
-      past: pushPast(state.past, state.instances),
+      past: pushPast(state.past, state.instances, state.assemblyConstraints),
       future: [],
     }));
   },
@@ -882,12 +1058,35 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       if (state.past.length === 0) return state;
       const previous = state.past[state.past.length - 1];
       const nextPast = state.past.slice(0, -1);
-      const nextFuture = [...state.future, cloneInstances(state.instances)];
-      const restored = cloneInstances(previous);
-      const ids = new Set(restored.map((i) => i.id));
+      const nextFuture = [
+        ...state.future,
+        cloneSnapshot(state.instances, state.assemblyConstraints),
+      ];
+      const restoredInstances = cloneInstances(previous.instances);
+      const restoredConstraints = cloneAssemblyConstraints(previous.constraints);
+      const ids = new Set(restoredInstances.map((i) => i.id));
+      const constraintIds = new Set(restoredConstraints.map((c) => c.id));
+      const replay =
+        restoredConstraints.length > 0
+          ? replayAssemblyConstraints(
+              restoredInstances,
+              buildResolvedPartsMap(state.evaluation.parts, state.partCache),
+              restoredConstraints,
+            )
+          : null;
+      const finalInstances =
+        replay && replay.converged ? replay.instances : restoredInstances;
+      const results = replay ? replay.results : {};
 
       return {
-        instances: restored,
+        instances: finalInstances,
+        assemblyConstraints: restoredConstraints,
+        assemblyConstraintResults: results,
+        hoveredAssemblyConstraintId:
+          state.hoveredAssemblyConstraintId &&
+          constraintIds.has(state.hoveredAssemblyConstraintId)
+            ? state.hoveredAssemblyConstraintId
+            : null,
         past: nextPast,
         future: nextFuture,
         selectedInstanceId:
@@ -918,12 +1117,36 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       if (state.future.length === 0) return state;
       const next = state.future[state.future.length - 1];
       const nextFuture = state.future.slice(0, -1);
-      const nextPast = pushPast(state.past, state.instances);
-      const restored = cloneInstances(next);
-      const ids = new Set(restored.map((i) => i.id));
+      const nextPast = pushPast(
+        state.past,
+        state.instances,
+        state.assemblyConstraints,
+      );
+      const restoredInstances = cloneInstances(next.instances);
+      const restoredConstraints = cloneAssemblyConstraints(next.constraints);
+      const ids = new Set(restoredInstances.map((i) => i.id));
+      const constraintIds = new Set(restoredConstraints.map((c) => c.id));
+      const replay =
+        restoredConstraints.length > 0
+          ? replayAssemblyConstraints(
+              restoredInstances,
+              buildResolvedPartsMap(state.evaluation.parts, state.partCache),
+              restoredConstraints,
+            )
+          : null;
+      const finalInstances =
+        replay && replay.converged ? replay.instances : restoredInstances;
+      const results = replay ? replay.results : {};
 
       return {
-        instances: restored,
+        instances: finalInstances,
+        assemblyConstraints: restoredConstraints,
+        assemblyConstraintResults: results,
+        hoveredAssemblyConstraintId:
+          state.hoveredAssemblyConstraintId &&
+          constraintIds.has(state.hoveredAssemblyConstraintId)
+            ? state.hoveredAssemblyConstraintId
+            : null,
         past: nextPast,
         future: nextFuture,
         selectedInstanceId:
@@ -986,7 +1209,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     const floorInstance = dropInstanceToFloor(baseInstance, part);
 
     set((curr) => ({
-      past: pushPast(curr.past, curr.instances),
+      past: pushPast(curr.past, curr.instances, curr.assemblyConstraints),
       future: [],
       instances: [...curr.instances, floorInstance],
       selectedInstanceId: floorInstance.id,
@@ -1025,11 +1248,30 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       const nextInstances = state.instances.slice();
       nextInstances[idx] = updated;
 
+      const hasTransformChange =
+        patch.position !== undefined || patch.quaternion !== undefined;
+      const replayed =
+        hasTransformChange && state.assemblyConstraints.length > 0
+          ? applyAssemblyConstraintsIfAny(
+              nextInstances,
+              state.evaluation.parts,
+              state.partCache,
+              state.assemblyConstraints,
+            )
+          : null;
+
       return {
-        instances: nextInstances,
+        instances: replayed ? replayed.instances : nextInstances,
+        ...(replayed
+          ? { assemblyConstraintResults: replayed.assemblyConstraintResults }
+          : {}),
         ...(recordHistory
           ? {
-              past: pushPast(state.past, state.instances),
+              past: pushPast(
+                state.past,
+                state.instances,
+                state.assemblyConstraints,
+              ),
               future: [],
             }
           : {}),
@@ -1064,7 +1306,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     };
 
     set((curr) => ({
-      past: pushPast(curr.past, curr.instances),
+      past: pushPast(curr.past, curr.instances, curr.assemblyConstraints),
       future: [],
       instances: [...curr.instances, duplicated],
       selectedInstanceId: duplicated.id,
@@ -1074,27 +1316,46 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     return duplicated;
   },
 
-  deleteSelectedInstance: () => {
+  deleteInstance: (targetId: string) => {
     set((state) => {
-      if (!state.selectedInstanceId) return state;
-      const targetId = state.selectedInstanceId;
       if (!state.instances.some((inst) => inst.id === targetId)) return state;
 
       const nextInstances = state.instances.filter(
         (inst) => inst.id !== targetId,
+      );
+      const nextConstraints = state.assemblyConstraints.filter(
+        (c) =>
+          c.source.instanceId !== targetId && c.target.instanceId !== targetId,
       );
       const partCache = mergePartCache(
         state.partCache,
         state.evaluation.parts,
         nextInstances,
       );
+      const replayed = applyAssemblyConstraintsIfAny(
+        nextInstances,
+        state.evaluation.parts,
+        partCache,
+        nextConstraints,
+      );
+      const remainingConstraintIds = new Set(nextConstraints.map((c) => c.id));
 
       return {
-        past: pushPast(state.past, state.instances),
+        past: pushPast(state.past, state.instances, state.assemblyConstraints),
         future: [],
-        instances: nextInstances,
+        instances: replayed.instances,
+        assemblyConstraints: nextConstraints,
+        assemblyConstraintResults: replayed.assemblyConstraintResults,
+        hoveredAssemblyConstraintId:
+          state.hoveredAssemblyConstraintId &&
+          remainingConstraintIds.has(state.hoveredAssemblyConstraintId)
+            ? state.hoveredAssemblyConstraintId
+            : null,
         partCache,
-        selectedInstanceId: null,
+        selectedInstanceId:
+          state.selectedInstanceId === targetId
+            ? null
+            : state.selectedInstanceId,
         facePickA:
           state.facePickA?.instanceId === targetId ? null : state.facePickA,
         facePickB:
@@ -1104,6 +1365,12 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         ...markDirty(state),
       };
     });
+  },
+
+  deleteSelectedInstance: () => {
+    const selectedId = get().selectedInstanceId;
+    if (!selectedId) return;
+    get().deleteInstance(selectedId);
   },
 
   dropSelectedToFloor: () => {
@@ -1124,10 +1391,23 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       const nextInstances = state.instances.slice();
       nextInstances[idx] = dropped;
 
+      const replayed =
+        state.assemblyConstraints.length > 0
+          ? applyAssemblyConstraintsIfAny(
+              nextInstances,
+              state.evaluation.parts,
+              state.partCache,
+              state.assemblyConstraints,
+            )
+          : null;
+
       return {
-        past: pushPast(state.past, state.instances),
+        past: pushPast(state.past, state.instances, state.assemblyConstraints),
         future: [],
-        instances: nextInstances,
+        instances: replayed ? replayed.instances : nextInstances,
+        ...(replayed
+          ? { assemblyConstraintResults: replayed.assemblyConstraintResults }
+          : {}),
         ...markDirty(state),
       };
     });
@@ -1167,10 +1447,23 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         const nextInstances = curr.instances.slice();
         nextInstances[idx] = result.instance;
 
+        const replayed =
+          curr.assemblyConstraints.length > 0
+            ? applyAssemblyConstraintsIfAny(
+                nextInstances,
+                curr.evaluation.parts,
+                curr.partCache,
+                curr.assemblyConstraints,
+              )
+            : null;
+
         return {
-          past: pushPast(curr.past, curr.instances),
+          past: pushPast(curr.past, curr.instances, curr.assemblyConstraints),
           future: [],
-          instances: nextInstances,
+          instances: replayed ? replayed.instances : nextInstances,
+          ...(replayed
+            ? { assemblyConstraintResults: replayed.assemblyConstraintResults }
+            : {}),
           selectedInstanceId: result.instance.id,
           ...markDirty(curr),
         };
@@ -1180,9 +1473,145 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     return result;
   },
 
-  setActiveTool: (tool: AssemblyTool | null) => {
+  setAssemblyConstraintSubmode: (open: boolean) => {
+    if (open) {
+      set({
+        assemblyConstraintSubmode: true,
+        selectedInstanceId: null,
+      });
+    } else {
+      set({
+        assemblyConstraintSubmode: false,
+        assemblyToolIsPermanent: false,
+      });
+    }
+  },
+
+  addAssemblyConstraint: (constraint: AssemblyConstraint) => {
     set((state) => {
-      if (tool === state.activeTool) {
+      const nextConstraints = [
+        ...state.assemblyConstraints,
+        cloneAssemblyConstraint(constraint),
+      ];
+      const replayed = applyAssemblyConstraintsIfAny(
+        state.instances,
+        state.evaluation.parts,
+        state.partCache,
+        nextConstraints,
+      );
+      return {
+        past: pushPast(state.past, state.instances, state.assemblyConstraints),
+        future: [],
+        assemblyConstraints: nextConstraints,
+        instances: replayed.instances,
+        assemblyConstraintResults: replayed.assemblyConstraintResults,
+        ...markDirty(state),
+      };
+    });
+  },
+
+  deleteAssemblyConstraint: (id: string) => {
+    set((state) => {
+      if (!state.assemblyConstraints.some((c) => c.id === id)) return state;
+      const nextConstraints = state.assemblyConstraints.filter(
+        (c) => c.id !== id,
+      );
+      const replayed = applyAssemblyConstraintsIfAny(
+        state.instances,
+        state.evaluation.parts,
+        state.partCache,
+        nextConstraints,
+      );
+      return {
+        past: pushPast(state.past, state.instances, state.assemblyConstraints),
+        future: [],
+        assemblyConstraints: nextConstraints,
+        instances: replayed.instances,
+        assemblyConstraintResults: replayed.assemblyConstraintResults,
+        hoveredAssemblyConstraintId:
+          state.hoveredAssemblyConstraintId === id
+            ? null
+            : state.hoveredAssemblyConstraintId,
+        ...markDirty(state),
+      };
+    });
+  },
+
+  moveAssemblyConstraint: (id: string, direction: 'up' | 'down') => {
+    set((state) => {
+      const idx = state.assemblyConstraints.findIndex((c) => c.id === id);
+      if (idx === -1) return state;
+      const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+      if (targetIdx < 0 || targetIdx >= state.assemblyConstraints.length) {
+        return state;
+      }
+
+      const nextConstraints = cloneAssemblyConstraints(
+        state.assemblyConstraints,
+      );
+      const tmp = nextConstraints[idx];
+      nextConstraints[idx] = nextConstraints[targetIdx];
+      nextConstraints[targetIdx] = tmp;
+
+      const replayed = applyAssemblyConstraintsIfAny(
+        state.instances,
+        state.evaluation.parts,
+        state.partCache,
+        nextConstraints,
+      );
+      return {
+        past: pushPast(state.past, state.instances, state.assemblyConstraints),
+        future: [],
+        assemblyConstraints: nextConstraints,
+        instances: replayed.instances,
+        assemblyConstraintResults: replayed.assemblyConstraintResults,
+        ...markDirty(state),
+      };
+    });
+  },
+
+  swapAssemblyConstraintDirection: (id: string) => {
+    set((state) => {
+      const idx = state.assemblyConstraints.findIndex((c) => c.id === id);
+      if (idx === -1) return state;
+
+      const nextConstraints = cloneAssemblyConstraints(
+        state.assemblyConstraints,
+      );
+      nextConstraints[idx] = swapAssemblyConstraint(nextConstraints[idx]);
+
+      const replayed = applyAssemblyConstraintsIfAny(
+        state.instances,
+        state.evaluation.parts,
+        state.partCache,
+        nextConstraints,
+      );
+      return {
+        past: pushPast(state.past, state.instances, state.assemblyConstraints),
+        future: [],
+        assemblyConstraints: nextConstraints,
+        instances: replayed.instances,
+        assemblyConstraintResults: replayed.assemblyConstraintResults,
+        ...markDirty(state),
+      };
+    });
+  },
+
+  setHoveredAssemblyConstraintId: (id: string | null) => {
+    set({ hoveredAssemblyConstraintId: id });
+  },
+
+  setActiveTool: (
+    tool: AssemblyTool | null,
+    options?: { permanent?: boolean },
+  ) => {
+    const permanent =
+      Boolean(options?.permanent) && isPermanentCapableTool(tool);
+    set((state) => {
+      if (
+        tool === state.activeTool &&
+        permanent === state.assemblyToolIsPermanent
+      ) {
         if (
           tool === 'measure' &&
           (state.facePickA !== null || state.facePickB !== null)
@@ -1197,6 +1626,10 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       }
       return {
         activeTool: tool,
+        assemblyToolIsPermanent: permanent,
+        assemblyConstraintSubmode: permanent
+          ? state.assemblyConstraintSubmode
+          : false,
         facePickA: null,
         facePickB: null,
         edgePickA: null,
@@ -1206,9 +1639,21 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     });
   },
 
-  toggleTool: (tool: AssemblyTool) => {
+  setAssemblyTool: (
+    tool: AssemblyTool | null,
+    options?: { permanent?: boolean },
+  ) => {
+    get().setActiveTool(tool, options);
+  },
+
+  toggleTool: (tool: AssemblyTool, options?: { permanent?: boolean }) => {
+    const permanent =
+      Boolean(options?.permanent) && isPermanentCapableTool(tool);
     set((state) => {
-      if (state.activeTool === tool) {
+      if (
+        state.activeTool === tool &&
+        state.assemblyToolIsPermanent === permanent
+      ) {
         if (
           tool === 'measure' &&
           (state.facePickA !== null || state.facePickB !== null)
@@ -1221,6 +1666,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         }
         return {
           activeTool: null,
+          assemblyToolIsPermanent: false,
           facePickA: null,
           facePickB: null,
           edgePickA: null,
@@ -1230,6 +1676,10 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       }
       return {
         activeTool: tool,
+        assemblyToolIsPermanent: permanent,
+        assemblyConstraintSubmode: permanent
+          ? state.assemblyConstraintSubmode
+          : false,
         facePickA: null,
         facePickB: null,
         edgePickA: null,
@@ -1242,6 +1692,8 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
   cancelActiveCommand: (deselectInstance = false) => {
     set((state) => ({
       activeTool: null,
+      assemblyToolIsPermanent: false,
+      assemblyConstraintSubmode: false,
       facePickA: null,
       facePickB: null,
       edgePickA: null,
@@ -1329,6 +1781,8 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         if (movingIdx === -1 || !target) {
           return {
             activeTool: null,
+            assemblyToolIsPermanent: false,
+            assemblyConstraintSubmode: false,
             facePickA: null,
             facePickB: null,
             edgePickA: null,
@@ -1345,9 +1799,11 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
 
         const faceA = findPartFace(movingPart, state.facePickA.faceId);
         const faceB = findPartFace(targetPart, faceId);
-        if (!faceA || !faceB) {
+        if (!faceA || !faceB || !movingPart || !targetPart) {
           return {
             activeTool: null,
+            assemblyToolIsPermanent: false,
+            assemblyConstraintSubmode: false,
             facePickA: null,
             facePickB: null,
             edgePickA: null,
@@ -1366,12 +1822,67 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         const nextInstances = state.instances.slice();
         nextInstances[movingIdx] = aligned;
 
+        if (state.assemblyToolIsPermanent) {
+          const newConstraint: AssemblyConstraint = {
+            id: generateAssemblyConstraintId(),
+            kind: tool,
+            source: createFaceSignature(moving.id, movingPart, faceA),
+            target: createFaceSignature(target.id, targetPart, faceB),
+          };
+          const nextConstraints = [...state.assemblyConstraints, newConstraint];
+          const replayed = applyAssemblyConstraintsIfAny(
+            nextInstances,
+            state.evaluation.parts,
+            state.partCache,
+            nextConstraints,
+          );
+          return {
+            past: pushPast(
+              state.past,
+              state.instances,
+              state.assemblyConstraints,
+            ),
+            future: [],
+            instances: replayed.instances,
+            assemblyConstraints: nextConstraints,
+            assemblyConstraintResults: replayed.assemblyConstraintResults,
+            selectedInstanceId: aligned.id,
+            activeTool: null,
+            assemblyToolIsPermanent: false,
+            assemblyConstraintSubmode: false,
+            facePickA: null,
+            facePickB: null,
+            edgePickA: null,
+            mateFeedback: null,
+            lastParallelPair: null,
+            ...markDirty(state),
+          };
+        }
+
+        const replayed =
+          state.assemblyConstraints.length > 0
+            ? applyAssemblyConstraintsIfAny(
+                nextInstances,
+                state.evaluation.parts,
+                state.partCache,
+                state.assemblyConstraints,
+              )
+            : null;
+
         return {
-          past: pushPast(state.past, state.instances),
+          past: pushPast(
+            state.past,
+            state.instances,
+            state.assemblyConstraints,
+          ),
           future: [],
-          instances: nextInstances,
+          instances: replayed ? replayed.instances : nextInstances,
+          ...(replayed
+            ? { assemblyConstraintResults: replayed.assemblyConstraintResults }
+            : {}),
           selectedInstanceId: aligned.id,
           activeTool: null,
+          assemblyToolIsPermanent: false,
           facePickA: null,
           facePickB: null,
           edgePickA: null,
@@ -1424,6 +1935,8 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       if (movingIdx === -1 || !target) {
         return {
           activeTool: null,
+          assemblyToolIsPermanent: false,
+          assemblyConstraintSubmode: false,
           facePickA: null,
           facePickB: null,
           edgePickA: null,
@@ -1440,9 +1953,11 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
 
       const edgeA = findPartEdge(movingPart, state.edgePickA.edgeId);
       const edgeB = findPartEdge(targetPart, edgeId);
-      if (!edgeA || !edgeB) {
+      if (!edgeA || !edgeB || !movingPart || !targetPart) {
         return {
           activeTool: null,
+          assemblyToolIsPermanent: false,
+          assemblyConstraintSubmode: false,
           facePickA: null,
           facePickB: null,
           edgePickA: null,
@@ -1453,23 +1968,86 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       const nextInstances = state.instances.slice();
       nextInstances[movingIdx] = result.instance;
 
+      const mateFeedback = result.parallel
+        ? null
+        : {
+            message:
+              "Edges aren't parallel — snapped closest points without rotating",
+            id: (state.mateFeedback?.id ?? 0) + 1,
+          };
+
+      if (state.assemblyToolIsPermanent) {
+        const newConstraint: AssemblyConstraint = {
+          id: generateAssemblyConstraintId(),
+          kind: 'mate-edge',
+          source: createEdgeSignature(
+            moving.id,
+            movingPart,
+            edgeA.start,
+            edgeA.end,
+          ),
+          target: createEdgeSignature(
+            target.id,
+            targetPart,
+            edgeB.start,
+            edgeB.end,
+          ),
+        };
+        const nextConstraints = [...state.assemblyConstraints, newConstraint];
+        const replayed = applyAssemblyConstraintsIfAny(
+          nextInstances,
+          state.evaluation.parts,
+          state.partCache,
+          nextConstraints,
+        );
+        return {
+          past: pushPast(
+            state.past,
+            state.instances,
+            state.assemblyConstraints,
+          ),
+          future: [],
+          instances: replayed.instances,
+          assemblyConstraints: nextConstraints,
+          assemblyConstraintResults: replayed.assemblyConstraintResults,
+          selectedInstanceId: result.instance.id,
+          activeTool: null,
+          assemblyToolIsPermanent: false,
+          assemblyConstraintSubmode: false,
+          facePickA: null,
+          facePickB: null,
+          edgePickA: null,
+          lastParallelPair: null,
+          mateFeedback,
+          ...markDirty(state),
+        };
+      }
+
+      const replayed =
+        state.assemblyConstraints.length > 0
+          ? applyAssemblyConstraintsIfAny(
+              nextInstances,
+              state.evaluation.parts,
+              state.partCache,
+              state.assemblyConstraints,
+            )
+          : null;
+
       return {
-        past: pushPast(state.past, state.instances),
+        past: pushPast(state.past, state.instances, state.assemblyConstraints),
         future: [],
-        instances: nextInstances,
+        instances: replayed ? replayed.instances : nextInstances,
+        ...(replayed
+          ? { assemblyConstraintResults: replayed.assemblyConstraintResults }
+          : {}),
         selectedInstanceId: result.instance.id,
         activeTool: null,
+        assemblyToolIsPermanent: false,
         facePickA: null,
         facePickB: null,
         edgePickA: null,
         lastParallelPair: null,
-        mateFeedback: result.parallel
-          ? null
-          : {
-              message:
-                "Edges aren't parallel — snapped closest points without rotating",
-              id: (state.mateFeedback?.id ?? 0) + 1,
-            },
+        mateFeedback,
         ...markDirty(state),
       };
     });
@@ -1512,10 +2090,22 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       if (idx === -1) return curr;
       const nextInstances = curr.instances.slice();
       nextInstances[idx] = flipped;
+      const replayed =
+        curr.assemblyConstraints.length > 0
+          ? applyAssemblyConstraintsIfAny(
+              nextInstances,
+              curr.evaluation.parts,
+              curr.partCache,
+              curr.assemblyConstraints,
+            )
+          : null;
       return {
-        past: pushPast(curr.past, curr.instances),
+        past: pushPast(curr.past, curr.instances, curr.assemblyConstraints),
         future: [],
-        instances: nextInstances,
+        instances: replayed ? replayed.instances : nextInstances,
+        ...(replayed
+          ? { assemblyConstraintResults: replayed.assemblyConstraintResults }
+          : {}),
         selectedInstanceId: flipped.id,
         lastParallelPair: curr.lastParallelPair
           ? {
@@ -1584,11 +2174,23 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       if (idx === -1) return curr;
       const nextInstances = curr.instances.slice();
       nextInstances[idx] = aligned;
+      const replayed =
+        curr.assemblyConstraints.length > 0
+          ? applyAssemblyConstraintsIfAny(
+              nextInstances,
+              curr.evaluation.parts,
+              curr.partCache,
+              curr.assemblyConstraints,
+            )
+          : null;
 
       return {
-        past: pushPast(curr.past, curr.instances),
+        past: pushPast(curr.past, curr.instances, curr.assemblyConstraints),
         future: [],
-        instances: nextInstances,
+        instances: replayed ? replayed.instances : nextInstances,
+        ...(replayed
+          ? { assemblyConstraintResults: replayed.assemblyConstraintResults }
+          : {}),
         selectedInstanceId: aligned.id,
         ...markDirty(curr),
       };
@@ -1686,6 +2288,15 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         evaluation.parts,
         curr.instances,
       );
+      const replayed =
+        curr.assemblyConstraints.length > 0
+          ? applyAssemblyConstraintsIfAny(
+              curr.instances,
+              evaluation.parts,
+              partCache,
+              curr.assemblyConstraints,
+            )
+          : null;
 
       return {
         drawingPast: pushDrawingPast(curr.drawingPast, curr.drawing),
@@ -1695,6 +2306,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         drawingVariables: nextDrawingVariables,
         evaluation,
         partCache,
+        ...(replayed ? replayed : {}),
         ...markDirty(curr),
       };
     });
@@ -2411,6 +3023,14 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
 
   getProjectFile: (): ProjectFile => {
     const state = get();
+    const assembly: ProjectFile['assembly'] = {
+      instances: cloneInstances(state.instances),
+    };
+    if (state.assemblyConstraints.length > 0) {
+      assembly.constraints = cloneAssemblyConstraints(
+        state.assemblyConstraints,
+      );
+    }
     return {
       schemaVersion: PROJECT_SCHEMA_VERSION,
       name: state.name,
@@ -2421,9 +3041,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         angleSnap: { ...state.settings.angleSnap },
       },
       cutScript: state.cutScript,
-      assembly: {
-        instances: cloneInstances(state.instances),
-      },
+      assembly,
       drawing: cloneDrawingDocument(state.drawing),
     };
   },
@@ -2559,6 +3177,11 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       evaluation,
       partCache: new Map<string, ConvexPart>(),
       instances: [],
+      assemblyConstraints: [],
+      assemblyConstraintResults: {},
+      assemblyConstraintSubmode: false,
+      assemblyToolIsPermanent: false,
+      hoveredAssemblyConstraintId: null,
       selectedInstanceId: null,
       activeTool: null,
       assemblyExploded: false,

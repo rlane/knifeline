@@ -222,6 +222,45 @@ export interface DrawingSolveResult {
   conflictedIds: string[];
 }
 
+export type AssemblyConstraintKind = 'parallel' | 'mate' | 'flush' | 'mate-edge';
+
+export interface AssemblyFaceSignature {
+  instanceId: string;
+  faceId?: string;
+  origin: 'stock' | 'cut';
+  localNormal: [number, number, number];
+  localCentroid: [number, number, number];
+  /** Normalized position of centroid within part bbox [-1, 1] per axis for robust tie-breaking across length changes */
+  localNormalizedCentroid?: [number, number, number];
+}
+
+export interface AssemblyEdgeSignature {
+  instanceId: string;
+  localStart: [number, number, number];
+  localEnd: [number, number, number];
+  localMidpoint: [number, number, number];
+  localNormalizedMidpoint?: [number, number, number];
+}
+
+export type AssemblyConstraint =
+  | {
+      id: string;
+      kind: 'parallel' | 'mate' | 'flush';
+      source: AssemblyFaceSignature;
+      target: AssemblyFaceSignature;
+    }
+  | {
+      id: string;
+      kind: 'mate-edge';
+      source: AssemblyEdgeSignature;
+      target: AssemblyEdgeSignature;
+    };
+
+export interface AssemblyConstraintStatus {
+  status: 'ok' | 'broken' | 'conflict';
+  message?: string;
+}
+
 export interface ProjectFile {
   schemaVersion: 1;
   name: string;
@@ -229,6 +268,7 @@ export interface ProjectFile {
   cutScript: string;
   assembly: {
     instances: PartInstance[];
+    constraints?: AssemblyConstraint[];
   };
   drawing?: DrawingDocument;
 }

@@ -1,6 +1,10 @@
+import { ASSEMBLY_CONSTRAINT_KIND_SET } from '../assembly/constraints';
 import { DRAWING_CONSTRAINT_KIND_SET } from '../drawing/geometry';
 import type {
   AngleSnapSettings,
+  AssemblyConstraint,
+  AssemblyEdgeSignature,
+  AssemblyFaceSignature,
   DrawingCircle,
   DrawingConstraint,
   DrawingConstraintKind,
@@ -392,6 +396,161 @@ function validateDrawingDocument(raw: unknown): DrawingDocument {
   };
 }
 
+function validateVec3Tuple(
+  value: unknown,
+  path: string,
+): [number, number, number] {
+  if (
+    !Array.isArray(value) ||
+    value.length !== 3 ||
+    !value.every(isFiniteNumber)
+  ) {
+    throw new ProjectValidationError(
+      `Invalid project file: "${path}" must be a 3-tuple of finite numbers.`,
+    );
+  }
+  return [value[0], value[1], value[2]];
+}
+
+function validateAssemblyFaceSignature(
+  raw: unknown,
+  path: string,
+): AssemblyFaceSignature {
+  if (!isPlainObject(raw)) {
+    throw new ProjectValidationError(
+      `Invalid project file: "${path}" must be an object.`,
+    );
+  }
+  if (typeof raw.instanceId !== 'string' || raw.instanceId.trim().length === 0) {
+    throw new ProjectValidationError(
+      `Invalid project file: "${path}.instanceId" must be a non-empty string.`,
+    );
+  }
+  if (raw.faceId !== undefined && typeof raw.faceId !== 'string') {
+    throw new ProjectValidationError(
+      `Invalid project file: "${path}.faceId" must be a string.`,
+    );
+  }
+  if (raw.origin !== 'stock' && raw.origin !== 'cut') {
+    throw new ProjectValidationError(
+      `Invalid project file: "${path}.origin" must be "stock" or "cut".`,
+    );
+  }
+  const localNormal = validateVec3Tuple(raw.localNormal, `${path}.localNormal`);
+  const normSq =
+    localNormal[0] * localNormal[0] +
+    localNormal[1] * localNormal[1] +
+    localNormal[2] * localNormal[2];
+  if (normSq <= 1e-12) {
+    throw new ProjectValidationError(
+      `Invalid project file: "${path}.localNormal" must be a non-zero vector.`,
+    );
+  }
+  const localCentroid = validateVec3Tuple(
+    raw.localCentroid,
+    `${path}.localCentroid`,
+  );
+
+  const validated: AssemblyFaceSignature = {
+    instanceId: raw.instanceId,
+    origin: raw.origin,
+    localNormal,
+    localCentroid,
+  };
+  if (raw.faceId !== undefined) {
+    validated.faceId = raw.faceId;
+  }
+  if (raw.localNormalizedCentroid !== undefined) {
+    validated.localNormalizedCentroid = validateVec3Tuple(
+      raw.localNormalizedCentroid,
+      `${path}.localNormalizedCentroid`,
+    );
+  }
+  return validated;
+}
+
+function validateAssemblyEdgeSignature(
+  raw: unknown,
+  path: string,
+): AssemblyEdgeSignature {
+  if (!isPlainObject(raw)) {
+    throw new ProjectValidationError(
+      `Invalid project file: "${path}" must be an object.`,
+    );
+  }
+  if (typeof raw.instanceId !== 'string' || raw.instanceId.trim().length === 0) {
+    throw new ProjectValidationError(
+      `Invalid project file: "${path}.instanceId" must be a non-empty string.`,
+    );
+  }
+  const localStart = validateVec3Tuple(raw.localStart, `${path}.localStart`);
+  const localEnd = validateVec3Tuple(raw.localEnd, `${path}.localEnd`);
+  const localMidpoint = validateVec3Tuple(
+    raw.localMidpoint,
+    `${path}.localMidpoint`,
+  );
+
+  const validated: AssemblyEdgeSignature = {
+    instanceId: raw.instanceId,
+    localStart,
+    localEnd,
+    localMidpoint,
+  };
+  if (raw.localNormalizedMidpoint !== undefined) {
+    validated.localNormalizedMidpoint = validateVec3Tuple(
+      raw.localNormalizedMidpoint,
+      `${path}.localNormalizedMidpoint`,
+    );
+  }
+  return validated;
+}
+
+function validateAssemblyConstraints(raw: unknown): AssemblyConstraint[] {
+  if (!Array.isArray(raw)) {
+    throw new ProjectValidationError(
+      'Invalid project file: "assembly.constraints" must be an array.',
+    );
+  }
+
+  return raw.map((item, index) => {
+    const path = `assembly.constraints[${index}]`;
+    if (!isPlainObject(item)) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}" must be an object.`,
+      );
+    }
+    if (typeof item.id !== 'string' || item.id.trim().length === 0) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}.id" must be a non-empty string.`,
+      );
+    }
+    if (
+      typeof item.kind !== 'string' ||
+      !ASSEMBLY_CONSTRAINT_KIND_SET.has(item.kind)
+    ) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}.kind" must be a valid assembly constraint kind.`,
+      );
+    }
+
+    if (item.kind === 'mate-edge') {
+      return {
+        id: item.id,
+        kind: 'mate-edge',
+        source: validateAssemblyEdgeSignature(item.source, `${path}.source`),
+        target: validateAssemblyEdgeSignature(item.target, `${path}.target`),
+      };
+    }
+
+    return {
+      id: item.id,
+      kind: item.kind as 'parallel' | 'mate' | 'flush',
+      source: validateAssemblyFaceSignature(item.source, `${path}.source`),
+      target: validateAssemblyFaceSignature(item.target, `${path}.target`),
+    };
+  });
+}
+
 export function validateProjectFile(data: unknown): ProjectFile {
   if (!isPlainObject(data)) {
     throw new ProjectValidationError(
@@ -575,6 +734,12 @@ export function validateProjectFile(data: unknown): ProjectFile {
       instances,
     },
   };
+
+  if (rawAssembly.constraints !== undefined) {
+    projectFile.assembly.constraints = validateAssemblyConstraints(
+      rawAssembly.constraints,
+    );
+  }
 
   if (data.drawing !== undefined) {
     projectFile.drawing = validateDrawingDocument(data.drawing);

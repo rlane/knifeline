@@ -1,5 +1,9 @@
 import { Quaternion, Vector3 } from 'three';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  createFaceSignature,
+  generateAssemblyConstraintId,
+} from '../assembly/constraints';
 import { optimizeCutList } from '../cutlist/optimizer';
 import {
   analyzeExportTarget,
@@ -2224,5 +2228,350 @@ crosscut L1 as collided_part
     useProjectStore.getState().setDrawingTool('dimension');
     expect(useProjectStore.getState().drawingTool).toBe('dimension');
     expect(useProjectStore.getState().drawingConstraintSubmode).toBe(false);
+  });
+
+  it('end-to-end parametric reactivity: editing Drawing variable span (30" -> 42") replays permanent Assembly mate constraints so leg_2 slides +12" right with 0 interferences', () => {
+    const store = useProjectStore.getState();
+    store.newProject();
+
+    // 1. Drawing variable span = 30"
+    const line = useProjectStore
+      .getState()
+      .addDrawingLine({ x: 0, y: 0 }, { x: 30, y: 0 })!;
+    useProjectStore.getState().addDrawingConstraint({
+      kind: 'fix',
+      entityIds: [line.p1Id],
+      x: 0,
+      y: 0,
+    });
+    useProjectStore.getState().addDrawingConstraint({
+      kind: 'horizontal',
+      entityIds: [line.id],
+    });
+    const spanConstraint = useProjectStore.getState().addDrawingConstraint({
+      kind: 'length',
+      entityIds: [line.id],
+      value: 30,
+      name: 'span',
+    })!;
+    expect(spanConstraint).not.toBeNull();
+
+    // 2. Cut Script referencing Drawing variable `span`
+    useProjectStore
+      .getState()
+      .setCutScript(
+        `stock 2x4 8'\ncrosscut span as beam\ncrosscut 28" as leg\n`,
+      );
+    const eval30 = useProjectStore.getState().evaluation;
+    expect(eval30.diagnostics).toHaveLength(0);
+    expect(eval30.parts.get('beam')!.dimensions.length).toBeCloseTo(30, 4);
+
+    // 3. Spawn leg_1 (anchor), beam, and leg_2 in Assembly
+    const leg1 = useProjectStore.getState().spawnInstance('leg', [0, 0, 0])!;
+    const beam = useProjectStore.getState().spawnInstance('beam', [40, 0, 0])!;
+    const leg2 = useProjectStore.getState().spawnInstance('leg', [90, 0, 0])!;
+
+    const legPart = useProjectStore.getState().evaluation.parts.get('leg')!;
+    const beamPart = useProjectStore.getState().evaluation.parts.get('beam')!;
+    const legPlusX = legPart.faces.find((f) => f.normal.x > 0.99)!;
+    const legMinusX = legPart.faces.find((f) => f.normal.x < -0.99)!;
+    const beamPlusX = beamPart.faces.find((f) => f.normal.x > 0.99)!;
+    const beamMinusX = beamPart.faces.find((f) => f.normal.x < -0.99)!;
+
+    // Permanently mate beam(-X) to leg_1(+X), and leg_2(-X) to beam(+X)
+    useProjectStore.getState().addAssemblyConstraint({
+      id: generateAssemblyConstraintId(),
+      kind: 'mate',
+      source: createFaceSignature(beam.id, beamPart, beamMinusX),
+      target: createFaceSignature(leg1.id, legPart, legPlusX),
+    });
+    useProjectStore.getState().addAssemblyConstraint({
+      id: generateAssemblyConstraintId(),
+      kind: 'mate',
+      source: createFaceSignature(leg2.id, legPart, legMinusX),
+      target: createFaceSignature(beam.id, beamPart, beamPlusX),
+    });
+
+    const beforeEdit = useProjectStore.getState();
+    const leg2BeforeX = beforeEdit.instances.find((i) => i.id === leg2.id)!
+      .position[0];
+    expect(
+      computeAssemblyInterferences(
+        beforeEdit.evaluation.parts,
+        beforeEdit.instances,
+      ),
+    ).toEqual([]);
+
+    // 4. Edit `span` in Drawing from 30" to 42"
+    useProjectStore
+      .getState()
+      .updateDrawingConstraintValue(spanConstraint.id, 42);
+
+    const afterEdit = useProjectStore.getState();
+    expect(afterEdit.evaluation.parts.get('beam')!.dimensions.length).toBeCloseTo(
+      42,
+      4,
+    );
+    const leg2AfterX = afterEdit.instances.find((i) => i.id === leg2.id)!
+      .position[0];
+    expect(leg2AfterX - leg2BeforeX).toBeCloseTo(12, 4);
+
+    // Every constraint is ok and assembly has ZERO interferences
+    for (const c of afterEdit.assemblyConstraints) {
+      expect(afterEdit.assemblyConstraintResults[c.id]?.status).toBe('ok');
+    }
+    expect(
+      computeAssemblyInterferences(
+        afterEdit.evaluation.parts,
+        afterEdit.instances,
+      ),
+    ).toEqual([]);
+  });
+
+  it('replays permanent constraints on live anchor/child drag, Cut Script edits, reorder/swap, deleteInstance cleanup, permanent K-submode picks, undo/redo, and save/load', () => {
+    const store = useProjectStore.getState();
+    store.newProject();
+    useProjectStore
+      .getState()
+      .setCutScript(`stock 2x4 8'\ncrosscut 20" as block\n`);
+
+    const a = useProjectStore.getState().spawnInstance('block', [0, 0, 0])!;
+    const b = useProjectStore.getState().spawnInstance('block', [50, 0, 0])!;
+    const part = useProjectStore.getState().evaluation.parts.get('block')!;
+    const plusX = part.faces.find((f) => f.normal.x > 0.99)!;
+    const minusX = part.faces.find((f) => f.normal.x < -0.99)!;
+
+    // Entering Constraint submode clears selectedInstanceId
+    useProjectStore.getState().selectInstance(a.id);
+    expect(useProjectStore.getState().selectedInstanceId).toBe(a.id);
+    useProjectStore.getState().setAssemblyConstraintSubmode(true);
+    expect(useProjectStore.getState().assemblyConstraintSubmode).toBe(true);
+    expect(useProjectStore.getState().selectedInstanceId).toBeNull();
+
+    // Picking permanent mate via setAssemblyTool records permanent constraint on 2nd face click
+    useProjectStore.getState().setAssemblyTool('mate', { permanent: true });
+    expect(useProjectStore.getState().assemblyToolIsPermanent).toBe(true);
+    useProjectStore.getState().pickFace(b.id, minusX.id);
+    useProjectStore.getState().pickFace(a.id, plusX.id);
+
+    let st = useProjectStore.getState();
+    expect(st.activeTool).toBeNull();
+    expect(st.assemblyToolIsPermanent).toBe(false);
+    expect(st.assemblyConstraintSubmode).toBe(false);
+    expect(st.assemblyConstraints).toHaveLength(1);
+    const cId = st.assemblyConstraints[0].id;
+    expect(st.assemblyConstraintResults[cId]?.status).toBe('ok');
+    expect(st.instances.find((i) => i.id === b.id)!.position[0]).toBeCloseTo(
+      20,
+      4,
+    );
+
+    // Dragging anchor A by +10 on X pulls child B live by +10 on X
+    useProjectStore.getState().updateInstanceTransform(a.id, {
+      position: [10, 0.75, 0],
+    });
+    st = useProjectStore.getState();
+    expect(st.instances.find((i) => i.id === b.id)!.position[0]).toBeCloseTo(
+      30,
+      4,
+    );
+
+    // Dragging child B by (+5 X, +4 Z) keeps it locked to A's mate plane (X=30) while sliding along Z=4!
+    useProjectStore.getState().updateInstanceTransform(b.id, {
+      position: [35, 0.75, 4],
+    });
+    st = useProjectStore.getState();
+    const bAfterSlide = st.instances.find((i) => i.id === b.id)!;
+    expect(bAfterSlide.position[0]).toBeCloseTo(30, 4);
+    expect(bAfterSlide.position[2]).toBeCloseTo(4, 4);
+
+    // Swap constraint direction: now A moves onto B
+    useProjectStore.getState().swapAssemblyConstraintDirection(cId);
+    st = useProjectStore.getState();
+    expect(st.assemblyConstraints[0].source.instanceId).toBe(a.id);
+    expect(st.assemblyConstraints[0].target.instanceId).toBe(b.id);
+
+    // Move B to X=50 -> now A follows B to X=30!
+    useProjectStore.getState().updateInstanceTransform(b.id, {
+      position: [50, 0.75, 4],
+    });
+    st = useProjectStore.getState();
+    expect(st.instances.find((i) => i.id === a.id)!.position[0]).toBeCloseTo(
+      30,
+      4,
+    );
+
+    // Edit Cut Script to grow block from 20" to 26" -> A automatically adjusts by -6" to keep mating B!
+    useProjectStore
+      .getState()
+      .setCutScript(`stock 2x4 8'\ncrosscut 26" as block\n`);
+    st = useProjectStore.getState();
+    expect(st.instances.find((i) => i.id === a.id)!.position[0]).toBeCloseTo(
+      24,
+      4,
+    );
+
+    // Round-trip through getProjectFile / loadProjectFile preserves constraints
+    const exported = useProjectStore.getState().getProjectFile();
+    expect(exported.assembly.constraints).toHaveLength(1);
+    useProjectStore.getState().newProject();
+    expect(useProjectStore.getState().assemblyConstraints).toEqual([]);
+    useProjectStore
+      .getState()
+      .loadProjectFile(exported, 'constrained.knifeline.json', null);
+    expect(useProjectStore.getState().assemblyConstraints).toHaveLength(1);
+    expect(
+      useProjectStore.getState().assemblyConstraintResults[cId]?.status,
+    ).toBe('ok');
+
+    // Add a 2nd constraint (flush top) and verify moveAssemblyConstraint reorder + hovered state + undo/redo
+    const topFace = useProjectStore
+      .getState()
+      .evaluation.parts.get('block')!
+      .faces.find((f) => f.normal.y > 0.99)!;
+    const c2Id = generateAssemblyConstraintId();
+    useProjectStore.getState().addAssemblyConstraint({
+      id: c2Id,
+      kind: 'flush',
+      source: createFaceSignature(
+        a.id,
+        useProjectStore.getState().evaluation.parts.get('block')!,
+        topFace,
+      ),
+      target: createFaceSignature(
+        b.id,
+        useProjectStore.getState().evaluation.parts.get('block')!,
+        topFace,
+      ),
+    });
+    expect(
+      useProjectStore.getState().assemblyConstraints.map((c) => c.id),
+    ).toEqual([cId, c2Id]);
+
+    useProjectStore.getState().setHoveredAssemblyConstraintId(c2Id);
+    expect(useProjectStore.getState().hoveredAssemblyConstraintId).toBe(c2Id);
+
+    useProjectStore.getState().moveAssemblyConstraint(c2Id, 'up');
+    expect(
+      useProjectStore.getState().assemblyConstraints.map((c) => c.id),
+    ).toEqual([c2Id, cId]);
+
+    // Undo reorder restores [cId, c2Id]
+    useProjectStore.getState().undoAssembly();
+    expect(
+      useProjectStore.getState().assemblyConstraints.map((c) => c.id),
+    ).toEqual([cId, c2Id]);
+    // Redo reorder puts [c2Id, cId] back
+    useProjectStore.getState().redoAssembly();
+    expect(
+      useProjectStore.getState().assemblyConstraints.map((c) => c.id),
+    ).toEqual([c2Id, cId]);
+
+    // deleteInstance removes referencing constraints cleanly & clears hovered ID, and Undo restores both!
+    useProjectStore.getState().deleteInstance(b.id);
+    st = useProjectStore.getState();
+    expect(st.instances.some((i) => i.id === b.id)).toBe(false);
+    expect(st.assemblyConstraints).toEqual([]);
+    expect(st.hoveredAssemblyConstraintId).toBeNull();
+
+    useProjectStore.getState().undoAssembly();
+    st = useProjectStore.getState();
+    expect(st.instances.some((i) => i.id === b.id)).toBe(true);
+    expect(st.assemblyConstraints).toHaveLength(2);
+
+    // deleteAssemblyConstraint removes one constraint cleanly
+    useProjectStore.getState().deleteAssemblyConstraint(c2Id);
+    expect(
+      useProjectStore.getState().assemblyConstraints.map((c) => c.id),
+    ).toEqual([cId]);
+
+    // setMode clears assemblyConstraintSubmode and assemblyToolIsPermanent
+    useProjectStore.getState().setAssemblyConstraintSubmode(true);
+    useProjectStore.getState().setAssemblyTool('flush', { permanent: true });
+    useProjectStore.getState().setMode('cut-editor');
+    expect(useProjectStore.getState().assemblyConstraintSubmode).toBe(false);
+    expect(useProjectStore.getState().assemblyToolIsPermanent).toBe(false);
+  });
+
+  it('replays converged permanent constraints on undoAssembly/redoAssembly after a Cut Script dimension edit', () => {
+    const store = useProjectStore.getState();
+    store.newProject();
+    useProjectStore
+      .getState()
+      .setCutScript(`stock 2x4 8'\ncrosscut 20" as block\n`);
+
+    const a = useProjectStore.getState().spawnInstance('block', [0, 0, 0])!;
+    const b = useProjectStore.getState().spawnInstance('block', [50, 0, 0])!;
+    const part20 = useProjectStore.getState().evaluation.parts.get('block')!;
+    const plusX = part20.faces.find((f) => f.normal.x > 0.99)!;
+    const minusX = part20.faces.find((f) => f.normal.x < -0.99)!;
+
+    // Permanently mate B(-X) onto A(+X) -> A at 0, B at 20
+    const cid = generateAssemblyConstraintId();
+    useProjectStore.getState().addAssemblyConstraint({
+      id: cid,
+      kind: 'mate',
+      source: createFaceSignature(b.id, part20, minusX),
+      target: createFaceSignature(a.id, part20, plusX),
+    });
+    expect(
+      useProjectStore.getState().instances.find((i) => i.id === b.id)!
+        .position[0],
+    ).toBeCloseTo(20, 4);
+
+    // Move anchor A to X=10 (captures snapshot with A=0, B=20 for 20" block; now A=10, B=30)
+    useProjectStore.getState().updateInstanceTransform(a.id, {
+      position: [10, 0.75, 0],
+    });
+    expect(
+      useProjectStore.getState().instances.find((i) => i.id === b.id)!
+        .position[0],
+    ).toBeCloseTo(30, 4);
+
+    // Edit Cut Script to lengthen block from 20" to 26" -> A=10, B=36
+    useProjectStore
+      .getState()
+      .setCutScript(`stock 2x4 8'\ncrosscut 26" as block\n`);
+    expect(
+      useProjectStore.getState().instances.find((i) => i.id === b.id)!
+        .position[0],
+    ).toBeCloseTo(36, 4);
+
+    // Undo Assembly move -> restores A=0 and replays mate onto 26" block so B=26 (zero interference!)
+    useProjectStore.getState().undoAssembly();
+    const afterUndo = useProjectStore.getState();
+    expect(afterUndo.instances.find((i) => i.id === a.id)!.position[0]).toBeCloseTo(
+      0,
+      4,
+    );
+    expect(afterUndo.instances.find((i) => i.id === b.id)!.position[0]).toBeCloseTo(
+      26,
+      4,
+    );
+    expect(afterUndo.assemblyConstraintResults[cid]?.status).toBe('ok');
+    expect(
+      computeAssemblyInterferences(
+        afterUndo.evaluation.parts,
+        afterUndo.instances,
+      ),
+    ).toEqual([]);
+
+    // Redo Assembly move -> restores A=10 and keeps B=36 with zero interference
+    useProjectStore.getState().redoAssembly();
+    const afterRedo = useProjectStore.getState();
+    expect(afterRedo.instances.find((i) => i.id === a.id)!.position[0]).toBeCloseTo(
+      10,
+      4,
+    );
+    expect(afterRedo.instances.find((i) => i.id === b.id)!.position[0]).toBeCloseTo(
+      36,
+      4,
+    );
+    expect(
+      computeAssemblyInterferences(
+        afterRedo.evaluation.parts,
+        afterRedo.instances,
+      ),
+    ).toEqual([]);
   });
 });

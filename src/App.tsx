@@ -1,10 +1,11 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { DRAWING_CONSTRAINT_KIND_SET } from './drawing/geometry';
 import { useProjectStore } from './store/projectStore';
 import { AssemblyView } from './ui/AssemblyView';
 import { CutEditorView } from './ui/CutEditorView';
 import { CutListView } from './ui/CutListView';
 import { DrawingView } from './ui/DrawingView';
+import { GalleryModal } from './ui/GalleryModal';
 import { TopBar } from './ui/TopBar';
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -38,6 +39,10 @@ export function App() {
   const editRevision = useProjectStore((s) => s.editRevision);
   const lastStorageError = useProjectStore((s) => s.lastStorageError);
   const clearStorageError = useProjectStore((s) => s.clearStorageError);
+
+  const [galleryOpen, setGalleryOpen] = useState(false);
+  const openGallery = useCallback(() => setGalleryOpen(true), []);
+  const closeGallery = useCallback(() => setGalleryOpen(false), []);
 
   // Idempotent startup hydration (restores localStorage snapshot + checks IndexedDB handle)
   useEffect(() => {
@@ -156,7 +161,7 @@ export function App() {
 
   return (
     <div className="flex h-screen w-screen flex-col bg-[#181B20] text-[#E6E8EC]">
-      <TopBar />
+      <TopBar onOpenGallery={openGallery} />
 
       <main className="relative flex-1 overflow-hidden">
         {mode === 'drawing' && <DrawingView />}
@@ -182,6 +187,8 @@ export function App() {
           </div>
         )}
       </main>
+
+      <GalleryModal open={galleryOpen} onClose={closeGallery} />
     </div>
   );
 }

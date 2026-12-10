@@ -22,7 +22,11 @@ const KERF_PRESETS: Array<{ label: string; value: number }> = [
   { label: '1/16"', value: 0.0625 },
 ];
 
-export function TopBar() {
+export interface TopBarProps {
+  onOpenGallery?: () => void;
+}
+
+export function TopBar({ onOpenGallery }: TopBarProps = {}) {
   const name = useProjectStore((s) => s.name);
   const fileName = useProjectStore((s) => s.fileName);
   const isDirty = useProjectStore((s) => s.isDirty);
@@ -280,6 +284,58 @@ export function TopBar() {
           >
             Save As
           </button>
+          <button
+            type="button"
+            data-testid="topbar-gallery-button"
+            onClick={() => onOpenGallery?.()}
+            title="Open Example Projects Gallery"
+            className="flex cursor-pointer items-center gap-1.5 rounded bg-[#262B34] px-2.5 py-1 text-xs font-medium text-[#E6E8EC] ring-1 ring-[#2E3440] transition-colors hover:bg-[#2F3642] hover:ring-[#E08E45]/60"
+          >
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 16 16"
+              className="h-3.5 w-3.5 text-[#E08E45]"
+              fill="none"
+            >
+              <rect
+                x="2"
+                y="2"
+                width="5"
+                height="5"
+                rx="1"
+                stroke="currentColor"
+                strokeWidth="1.4"
+              />
+              <rect
+                x="9"
+                y="2"
+                width="5"
+                height="5"
+                rx="1"
+                stroke="currentColor"
+                strokeWidth="1.4"
+              />
+              <rect
+                x="2"
+                y="9"
+                width="5"
+                height="5"
+                rx="1"
+                stroke="currentColor"
+                strokeWidth="1.4"
+              />
+              <rect
+                x="9"
+                y="9"
+                width="5"
+                height="5"
+                rx="1"
+                stroke="currentColor"
+                strokeWidth="1.4"
+              />
+            </svg>
+            <span>Gallery</span>
+          </button>
         </div>
 
         {pendingReconnect && (
@@ -333,7 +389,7 @@ export function TopBar() {
               <span>{tab.label}</span>
               <kbd
                 aria-hidden="true"
-                className={`rounded px-1 py-px font-mono text-[10px] leading-tight font-semibold ${
+                className={`inline-flex translate-y-[1px] items-center justify-center rounded px-1 py-[2px] font-mono text-[10px] leading-none font-semibold ${
                   active
                     ? 'bg-[#181B20]/15 text-[#181B20]'
                     : 'bg-[#262B34] text-[#7B8494]'

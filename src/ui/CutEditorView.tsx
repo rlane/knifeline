@@ -49,8 +49,8 @@ const cutDslLanguage = StreamLanguage.define({
       return 'comment';
     }
 
-    // Separator punctuation
-    if (stream.eat(',')) return 'punctuation';
+    // Separator and grouping punctuation
+    if (stream.match(/^[,()]/)) return 'punctuation';
 
     // Lumber stock profiles: 2x4, 1x6, 1.25"x4.5"
     if (
@@ -61,16 +61,37 @@ const cutDslLanguage = StreamLanguage.define({
       return 'typeName';
     }
 
-    // Measurements, fractions, feet/inches, and angles
+    // Feet-inches with hyphen (no spaces around `-`): 8'-6", 8'-4 1/2"
     if (
       stream.match(
-        /^[+-]?\d+(?:-\d+\/\d+|\/\d+|\.\d+)?(?:['"°]|deg|in)?(?=\s|,|$|#)/i,
+        /^\d+(?:\.\d*)?'-\d+(?:-\d+\/\d+|\/\d+|\.\d*)?(?:"|in\b)?(?=$|[\s,()#+\-*/])/i,
       )
     ) {
       return 'number';
     }
 
-    // Keywords, modifiers, discarded names (`_`, `_offcut`), and part identifiers
+    // Measurements, mixed hyphenated numbers, fractions, feet/inches, and angles
+    if (
+      stream.match(
+        /^(?:\d+(?:-\d+\/\d+|\/\d+|\.\d*)?|\.\d+)(?:['"°]|[ \t]*deg\b|in\b)?(?=$|[\s,()#+\-*/])/i,
+      )
+    ) {
+      return 'number';
+    }
+
+    // Assignment and arithmetic operators
+    if (stream.match(/^[=+\-*/]/)) return 'operator';
+
+    // Variable assignment target (`name = ...`)
+    if (stream.match(/^[A-Za-z_][A-Za-z0-9_]*(?=\s*=)/)) {
+      const word = stream.current();
+      const lower = word.toLowerCase();
+      if (PRIMARY_KEYWORDS.has(lower)) return 'keyword';
+      if (MODIFIER_KEYWORDS.has(lower)) return 'propertyName';
+      return 'def';
+    }
+
+    // Keywords, modifiers, discarded names (`_`, `_offcut`), and part/variable identifiers
     if (stream.match(/^[A-Za-z_][A-Za-z0-9_]*/)) {
       const word = stream.current();
       const lower = word.toLowerCase();
@@ -92,7 +113,9 @@ const cutDslHighlightStyle = HighlightStyle.define([
   { tag: tags.typeName, color: '#7DD3FC', fontWeight: '500' },
   { tag: tags.number, color: '#F2C97D' },
   { tag: tags.meta, color: '#7B8494' },
+  { tag: tags.definition(tags.variableName), color: '#93C5FD', fontWeight: '500' },
   { tag: tags.variableName, color: '#E6E8EC' },
+  { tag: tags.operator, color: '#D9B07E', fontWeight: '600' },
   { tag: tags.punctuation, color: '#9AA2B1' },
 ]);
 

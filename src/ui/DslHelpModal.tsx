@@ -419,7 +419,83 @@ export function DslHelpModal({ open, onClose }: DslHelpModalProps) {
             </div>
           </section>
 
-          {/* 4. Dimensional Lumber & Custom Stock */}
+          {/* 4. Variables & Arithmetic */}
+          <section>
+            <h3 className="mb-2 flex items-center gap-2 text-[11px] font-semibold tracking-wider text-[#E08E45] uppercase">
+              <span>Variables &amp; Arithmetic</span>
+              <span className="h-px flex-1 bg-[#2E3440]" />
+            </h3>
+            <div className="space-y-2.5 rounded-lg border border-[#2E3440] bg-[#20242B]/75 px-3.5 py-3 text-[#B0B7C5]">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <code className="font-mono text-[12px] text-[#E6E8EC]">
+                  <span className="font-medium text-[#93C5FD]">&lt;name&gt;</span>{' '}
+                  <span className="font-semibold text-[#D9B07E]">=</span>{' '}
+                  <span className="text-[#F2C97D]">&lt;expr&gt;</span>
+                </code>
+                <span className="font-mono text-[11px] text-[#9AA2B1]">
+                  Operators:{' '}
+                  <span className="font-semibold text-[#D9B07E]">+ - * /</span> · Grouping:{' '}
+                  <span className="text-[#E6E8EC]">( )</span>
+                </span>
+              </div>
+              <p>
+                Define reusable numeric variables top-to-bottom and use arithmetic expressions in
+                any length or angle argument (<code className="font-mono text-[#E08E45]">stock</code>
+                , <code className="font-mono text-[#E08E45]">trim</code>,{' '}
+                <code className="font-mono text-[#E08E45]">crosscut</code>,{' '}
+                <code className="font-mono text-[#E08E45]">rip</code>,{' '}
+                <code className="font-mono text-[#E08E45]">roll</code>). Mix imperial lengths,
+                fractions, unitless multipliers, and variables freely; standard precedence applies (
+                <code className="font-mono text-[#D9B07E]">* /</code> before{' '}
+                <code className="font-mono text-[#D9B07E]">+ -</code>, unary{' '}
+                <code className="font-mono text-[#D9B07E]">-</code>, and parentheses). Re-assigning
+                a variable updates its value for subsequent lines.
+              </p>
+              <p className="text-[11px] text-[#9AA2B1]">
+                <strong className="font-medium text-[#E6E8EC]">Spacing tip:</strong> Write spaces
+                around <code className="font-mono text-[#D9B07E]">-</code> for subtraction (
+                <code className="font-mono text-[#F2C97D]">8&apos; - 6&quot;</code> ={' '}
+                <code className="font-mono text-[#E6E8EC]">90&quot;</code>,{' '}
+                <code className="font-mono text-[#F2C97D]">3 - 1/2&quot;</code> ={' '}
+                <code className="font-mono text-[#E6E8EC]">2 1/2&quot;</code>); tight hyphens stay
+                compound literals (
+                <code className="font-mono text-[#F2C97D]">8&apos;-6&quot;</code> ={' '}
+                <code className="font-mono text-[#E6E8EC]">102&quot;</code>,{' '}
+                <code className="font-mono text-[#F2C97D]">3-1/2&quot;</code> ={' '}
+                <code className="font-mono text-[#E6E8EC]">3 1/2&quot;</code>).
+              </p>
+              <pre className="overflow-x-auto rounded-md border border-[#2E3440] bg-[#14171C] px-3 py-2 font-mono text-[11.5px] leading-5 text-[#E6E8EC]">
+                <code>
+                  <span className="font-medium text-[#93C5FD]">table_w</span>{' '}
+                  <span className="font-semibold text-[#D9B07E]">=</span>{' '}
+                  <span className="text-[#F2C97D]">48&quot;</span>
+                  {'\n'}
+                  <span className="font-medium text-[#93C5FD]">apron</span>{' '}
+                  <span className="font-semibold text-[#D9B07E]">=</span> table_w{' '}
+                  <span className="font-semibold text-[#D9B07E]">-</span>{' '}
+                  <span className="text-[#F2C97D]">2</span>{' '}
+                  <span className="font-semibold text-[#D9B07E]">*</span>{' '}
+                  <span className="text-[#F2C97D]">3 1/2&quot;</span>
+                  {'\n'}
+                  <span className="font-medium text-[#93C5FD]">ang</span>{' '}
+                  <span className="font-semibold text-[#D9B07E]">=</span>{' '}
+                  <span className="text-[#F2C97D]">30</span>{' '}
+                  <span className="font-semibold text-[#D9B07E]">/</span>{' '}
+                  <span className="text-[#F2C97D]">2</span>
+                  {'\n'}
+                  <span className="font-semibold text-[#E08E45]">stock</span>{' '}
+                  <span className="text-[#7DD3FC]">2x4</span>{' '}
+                  <span className="text-[#F2C97D]">8&apos;</span>
+                  {'\n'}
+                  <span className="font-semibold text-[#E08E45]">crosscut</span> apron{' '}
+                  <span className="text-[#D9B07E]">miter</span> ang{' '}
+                  <span className="text-[#D9B07E]">as</span> apron
+                </code>
+              </pre>
+            </div>
+          </section>
+
+          {/* 5. Dimensional Lumber & Custom Stock */}
           <section>
             <h3 className="mb-2 flex items-center gap-2 text-[11px] font-semibold tracking-wider text-[#E08E45] uppercase">
               <span>Dimensional Lumber (US S4S) &amp; Custom Stock</span>

@@ -1085,3 +1085,215 @@ describe('Angled cut-plane centering, sizing, and 3D explosion', () => {
     assertCutPlaneCenteredBetweenParts(3, partB, partDiscard, res);
   });
 });
+
+describe('Variables & Basic Arithmetic in Cut DSL', () => {
+  it('supports sequential variable assignment, reassignment, and exposes parsed.variables', () => {
+    const script = `
+      table_w = 48"
+      leg_w = 3 1/2"
+      apron = table_w - 2 * leg_w
+      ang = 30 / 2
+      stock 2x4 8'
+      crosscut apron miter ang as long_apron
+
+      # Re-assign apron for shorter end apron
+      apron = (table_w - 2 * leg_w) / 2
+      crosscut apron miter -ang as short_apron
+    `;
+    const parsed = parseCutScript(script);
+    expect(parsed.diagnostics).toEqual([]);
+    expect(parsed.variables).toEqual({
+      table_w: 48,
+      leg_w: 3.5,
+      apron: 20.5,
+      ang: 15,
+    });
+    expect(parsed.statements).toHaveLength(3);
+
+    const res = evaluateCutScript(script, 0.125);
+    expect(res.diagnostics).toEqual([]);
+    expect(Array.from(res.parts.keys()).sort()).toEqual(['long_apron', 'short_apron']);
+    expect(res.parts.get('long_apron')!.dimensions.length).toBeCloseTo(41, 6);
+    expect(res.parts.get('short_apron')!.dimensions.length).toBeCloseTo(20.5, 6);
+
+    const longCut = res.parts
+      .get('long_apron')!
+      .faces.find((f) => f.origin === 'cut' && f.cutMeta?.side === 'right')!;
+    const shortCutLeft = res.parts
+      .get('short_apron')!
+      .faces.find((f) => f.origin === 'cut' && f.cutMeta?.side === 'left')!;
+    const shortCutRight = res.parts
+      .get('short_apron')!
+      .faces.find((f) => f.origin === 'cut' && f.cutMeta?.side === 'right')!;
+    expect(longCut.cutMeta!.miterDeg).toBeCloseTo(15, 6);
+    expect(shortCutLeft.cutMeta!.miterDeg).toBeCloseTo(15, 6);
+    expect(shortCutRight.cutMeta!.miterDeg).toBeCloseTo(-15, 6);
+  });
+
+  it('supports variables and arithmetic expressions across stock, trim, crosscut, rip, and roll', () => {
+    const script = `
+      board_len = 4' + 2'
+      trim_amt = 1/4" + 1/4"
+      leg_len = 24" - 2 * 1/2"
+      miter_ang = 30 / 2
+      bevel_ang = 20 / 2
+      strip_w = (3 1/2" - 1/2") / 2
+      quarter_turn = 45 * 2
+
+      stock 2x4 board_len + 12"
+      trim left trim_amt miter miter_ang / 3 bevel bevel_ang - 5
+      crosscut leg_len from right miter (miter_ang + 5) bevel -bevel_ang as leg, rest
+      select rest
+      roll quarter_turn * 2
+      rip strip_w from back bevel bevel_ang * 1.5 as strip
+    `;
+    const parsed = parseCutScript(script);
+    expect(parsed.diagnostics).toEqual([]);
+    expect(parsed.statements).toHaveLength(6);
+
+    expect(parsed.statements[0]).toMatchObject({ kind: 'stock', length: 84 });
+    expect(parsed.statements[1]).toMatchObject({
+      kind: 'trim',
+      end: 'left',
+      distance: 0.5,
+      miterDeg: 5,
+      bevelDeg: 5,
+    });
+    expect(parsed.statements[2]).toMatchObject({
+      kind: 'crosscut',
+      distance: 23,
+      from: 'right',
+      miterDeg: 20,
+      bevelDeg: -10,
+    });
+    expect(parsed.statements[4]).toMatchObject({ kind: 'roll', deg: 180 });
+    expect(parsed.statements[5]).toMatchObject({
+      kind: 'rip',
+      width: 1.5,
+      from: 'back',
+      bevelDeg: 15,
+    });
+
+    const res = evaluateCutScript(script, 0.125);
+    expect(res.diagnostics).toEqual([]);
+    expect(Array.from(res.parts.keys()).sort()).toEqual(['leg', 'strip']);
+    expect(res.parts.get('leg')!.dimensions.length).toBeCloseTo(23, 6);
+    expect(res.parts.get('strip')!.dimensions.width).toBeCloseTo(1.5, 6);
+    const ripFace = res.parts
+      .get('strip')!
+      .faces.find((f) => f.origin === 'cut' && f.cutMeta?.kind === 'rip')!;
+    expect(ripFace.cutMeta!.rollDeg).toBe(180);
+    expect(ripFace.cutMeta!.bevelDeg).toBeCloseTo(15, 6);
+  });
+
+  it('handles tight hyphen literals vs subtraction inside stock and crosscut commands', () => {
+    const script = `
+      stock 2x4 8'-6" as tight_ft
+      stock 2x4 8' - 6" as sub_ft
+      stock 2x4 8'
+      crosscut 3-1/2" as mixed_part
+      crosscut 3 - 1/2" as sub_part
+      crosscut 32" - 3 1/2" as expr_part
+    `;
+    const res = evaluateCutScript(script, 0.125);
+    expect(res.diagnostics).toEqual([]);
+    expect(res.parts.get('tight_ft')!.dimensions.length).toBeCloseTo(102, 6);
+    expect(res.parts.get('sub_ft')!.dimensions.length).toBeCloseTo(90, 6);
+    expect(res.parts.get('mixed_part')!.dimensions.length).toBeCloseTo(3.5, 6);
+    expect(res.parts.get('sub_part')!.dimensions.length).toBeCloseTo(2.5, 6);
+    expect(res.parts.get('expr_part')!.dimensions.length).toBeCloseTo(28.5, 6);
+  });
+
+  it('reports undefined variables, division by zero, and malformed assignments with exact line numbers', () => {
+    const script = `
+      w = 24"
+      bad_var = missing_x + 2"
+      zero_div = w / (4 - 4)
+      empty_rhs =
+      123bad = 10"
+      stock 2x4 w * 4
+      crosscut unknown_len as a
+      crosscut 12" miter 30 / 0 as b
+    `;
+    const parsed = parseCutScript(script);
+    expect(parsed.diagnostics).toHaveLength(6);
+    expect(parsed.diagnostics[0]).toMatchObject({
+      lineNumber: 3,
+      severity: 'error',
+      message: 'Undefined variable "missing_x"',
+    });
+    expect(parsed.diagnostics[1]).toMatchObject({
+      lineNumber: 4,
+      severity: 'error',
+      message: 'Division by zero',
+    });
+    expect(parsed.diagnostics[2]).toMatchObject({
+      lineNumber: 5,
+      severity: 'error',
+    });
+    expect(parsed.diagnostics[3]).toMatchObject({
+      lineNumber: 6,
+      severity: 'error',
+    });
+    expect(parsed.diagnostics[4]).toMatchObject({
+      lineNumber: 8,
+      severity: 'error',
+      message: 'Undefined variable "unknown_len"',
+    });
+    expect(parsed.diagnostics[5]).toMatchObject({
+      lineNumber: 9,
+      severity: 'error',
+      message: 'Division by zero',
+    });
+  });
+
+  it('rejects all reserved keywords as variable names', () => {
+    const keywords = [
+      'stock',
+      'select',
+      'roll',
+      'trim',
+      'crosscut',
+      'rip',
+      'from',
+      'miter',
+      'bevel',
+      'as',
+      'left',
+      'right',
+      'front',
+      'back',
+    ];
+    for (const kw of keywords) {
+      const parsed = parseCutScript(`${kw} = 10"`);
+      expect(parsed.diagnostics, `Expected reserved keyword error for "${kw}"`).toHaveLength(1);
+      expect(parsed.diagnostics[0].lineNumber).toBe(1);
+      expect(parsed.diagnostics[0].severity).toBe('error');
+      expect(parsed.diagnostics[0].message).toMatch(/reserved keyword/i);
+    }
+  });
+
+  it('enforces ANGLE_LIMIT_DEG, roll multiple-of-90, and positive length checks on evaluated expressions', () => {
+    const script = `
+      ang = 45
+      zero = 10" - 10"
+      stock 2x4 zero
+      stock 2x4 4'
+      crosscut 12" miter ang * 2 as too_steep_miter
+      rip 1" bevel -(ang + 40) as too_steep_bevel
+      roll ang
+      crosscut zero as zero_cut
+      rip -1" + 1" as zero_rip
+      trim left -2" miter ang - 45
+    `;
+    const parsed = parseCutScript(script);
+    expect(parsed.diagnostics.map((d) => d.lineNumber)).toEqual([4, 6, 7, 8, 9, 10, 11]);
+    expect(parsed.diagnostics[0].message).toMatch(/must be positive/i);
+    expect(parsed.diagnostics[1].message).toMatch(/out of range/i);
+    expect(parsed.diagnostics[2].message).toMatch(/out of range/i);
+    expect(parsed.diagnostics[3].message).toMatch(/multiple of 90°/i);
+    expect(parsed.diagnostics[4].message).toMatch(/must be positive/i);
+    expect(parsed.diagnostics[5].message).toMatch(/must be positive/i);
+    expect(parsed.diagnostics[6].message).toMatch(/non-zero miter or bevel/i);
+  });
+});

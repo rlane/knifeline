@@ -2,17 +2,19 @@
  * Cut DSL Tokenizer, AST Parser, and Static Active-Piece Checker (Section 3.3 & 3.5).
  *
  * Supported commands:
- *   stock <nominal | TxW> [<length>] [as <name>]
+ *   <name> = <expr>
+ *   stock <nominal | TxW> [<length_expr>] [as <name>]
  *   select <name>
- *   roll [<deg>]
- *   trim <left|right> <dist> [miter <deg>] [bevel <deg>]
- *   crosscut <dist> [from left|right] [miter <deg>] [bevel <deg>] [as <nameA>[, <nameB>]]
- *   rip <width> [from front|back] [bevel <deg>] [as <nameA>[, <nameB>]]
+ *   roll [<deg_expr>]
+ *   trim <left|right> <dist_expr> [miter <deg_expr>] [bevel <deg_expr>]
+ *   crosscut <dist_expr> [from left|right] [miter <deg_expr>] [bevel <deg_expr>] [as <nameA>[, <nameB>]]
+ *   rip <width_expr> [from front|back] [bevel <deg_expr>] [as <nameA>[, <nameB>]]
  */
 
 import type { Diagnostic, StockProfile } from '../types.ts';
+import { evaluateNumericExpression } from './expr.ts';
 import { parseStockProfile } from './lumber.ts';
-import { parseAngle, parseLength } from './units.ts';
+import { ANGLE_LIMIT_DEG } from './units.ts';
 
 export type OutputBinding =
   | { kind: 'active'; active: true }
@@ -80,6 +82,7 @@ export type DslStatement =
 export interface ParseScriptResult {
   statements: DslStatement[];
   diagnostics: Diagnostic[];
+  variables: Record<string, number>;
 }
 
 const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -95,6 +98,16 @@ const RESERVED_KEYWORDS = new Set([
   'bevel',
   'as',
 ]);
+const VAR_RESERVED_KEYWORDS = new Set([
+  ...RESERVED_KEYWORDS,
+  'left',
+  'right',
+  'front',
+  'back',
+]);
+const TRIM_STOP_KEYWORDS = new Set(['miter', 'bevel']);
+const CROSSCUT_STOP_KEYWORDS = new Set(['from', 'miter', 'bevel']);
+const RIP_STOP_KEYWORDS = new Set(['from', 'bevel']);
 
 export function isDiscardedName(name: string): boolean {
   return name === '_' || name.startsWith('_');
@@ -112,6 +125,17 @@ function validateIdentifier(raw: string, context: string): string {
   }
   if (RESERVED_KEYWORDS.has(name.toLowerCase())) {
     throw new Error(`Invalid ${context} "${name}": reserved keyword`);
+  }
+  return name;
+}
+
+function validateVariableName(raw: string): string {
+  const name = raw.trim();
+  if (!IDENT_RE.test(name)) {
+    throw new Error(`Invalid variable name "${raw}": must start with a letter or '_' and contain only letters, digits, or '_'`);
+  }
+  if (VAR_RESERVED_KEYWORDS.has(name.toLowerCase())) {
+    throw new Error(`Invalid variable name "${name}": reserved keyword`);
   }
   return name;
 }
@@ -182,26 +206,62 @@ function parseAsOutputs(asRhs: string | null): [OutputBinding, OutputBinding] {
 }
 
 /**
- * Consume an angle argument from `tokens` starting at index `idx`.
- * Supports `15`, `-15°`, `15deg`, or two tokens `15 deg`.
+ * Consume expression tokens starting at `startIdx` until a clause keyword in `stopKeywords` or end of tokens.
  */
-function consumeAngleArg(tokens: string[], idx: number, clauseName: string): { deg: number; nextIdx: number } {
-  if (idx >= tokens.length) {
+function consumeExpressionTokens(
+  tokens: string[],
+  startIdx: number,
+  stopKeywords: ReadonlySet<string>,
+): { raw: string; nextIdx: number } {
+  const parts: string[] = [];
+  let idx = startIdx;
+  while (idx < tokens.length) {
+    if (stopKeywords.has(tokens[idx].toLowerCase())) break;
+    parts.push(tokens[idx]);
+    idx += 1;
+  }
+  return { raw: parts.join(' '), nextIdx: idx };
+}
+
+/**
+ * Evaluate a miter or bevel angle expression and enforce (-ANGLE_LIMIT_DEG, +ANGLE_LIMIT_DEG).
+ */
+function evaluateCutAngle(raw: string, vars: ReadonlyMap<string, number>): number {
+  const deg = evaluateNumericExpression(raw, vars, 'angle');
+  if (deg <= -ANGLE_LIMIT_DEG || deg >= ANGLE_LIMIT_DEG) {
+    throw new Error(
+      `Angle ${deg}° is out of range; must be strictly between -${ANGLE_LIMIT_DEG}° and +${ANGLE_LIMIT_DEG}°`,
+    );
+  }
+  return deg;
+}
+
+/**
+ * Consume an angle expression argument from `tokens` starting at index `idx`
+ * up to the next clause keyword in `stopKeywords`.
+ */
+function consumeAngleArg(
+  tokens: string[],
+  idx: number,
+  clauseName: string,
+  stopKeywords: ReadonlySet<string>,
+  vars: ReadonlyMap<string, number>,
+): { deg: number; nextIdx: number } {
+  const { raw, nextIdx } = consumeExpressionTokens(tokens, idx, stopKeywords);
+  if (!raw) {
     throw new Error(`Expected angle after "${clauseName}"`);
   }
-  let raw = tokens[idx];
-  let nextIdx = idx + 1;
-  if (nextIdx < tokens.length && tokens[nextIdx].toLowerCase() === 'deg') {
-    raw = `${raw}deg`;
-    nextIdx += 1;
-  }
-  return { deg: parseAngle(raw), nextIdx };
+  return { deg: evaluateCutAngle(raw, vars), nextIdx };
 }
 
 export const DEFAULT_STOCK_LENGTH = 96; // 8'
 
-function parseStockLine(tokens: string[], lineNumber: number): StockStatement {
-  // stock <profile> [<length...>] [as <name>]
+function parseStockLine(
+  tokens: string[],
+  lineNumber: number,
+  vars: ReadonlyMap<string, number>,
+): StockStatement {
+  // stock <profile> [<length_expr...>] [as <name>]
   if (tokens.some((t) => t.includes('->') || t.includes('@'))) {
     throw new Error(LEGACY_SYNTAX_ERROR);
   }
@@ -228,7 +288,7 @@ function parseStockLine(tokens: string[], lineNumber: number): StockStatement {
   if (lengthTokens.length === 0) {
     length = DEFAULT_STOCK_LENGTH;
   } else {
-    length = parseLength(lengthTokens.join(' '));
+    length = evaluateNumericExpression(lengthTokens.join(' '), vars, 'length');
     if (length <= 0) {
       throw new Error(`Stock length must be positive (got ${length}")`);
     }
@@ -262,8 +322,12 @@ function parseSelectLine(tokens: string[], lineNumber: number): SelectStatement 
   };
 }
 
-function parseRollLine(tokens: string[], lineNumber: number): RollStatement {
-  // roll [<deg>]   (default 90°; accepts integer multiples of 90° with optional ° / deg suffix)
+function parseRollLine(
+  tokens: string[],
+  lineNumber: number,
+  vars: ReadonlyMap<string, number>,
+): RollStatement {
+  // roll [<deg_expr>]   (default 90°; accepts integer multiples of 90° with optional ° / deg suffix)
   if (tokens.length === 1) {
     return {
       kind: 'roll',
@@ -272,29 +336,14 @@ function parseRollLine(tokens: string[], lineNumber: number): RollStatement {
     };
   }
 
-  let raw: string;
-  if (tokens.length === 2) {
-    raw = tokens[1];
-  } else if (tokens.length === 3 && tokens[2].toLowerCase() === 'deg') {
-    raw = `${tokens[1]}deg`;
-  } else {
-    throw new Error('Syntax: roll [<deg>]');
-  }
-
-  const match = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*(?:°|deg)?$/i.exec(raw.trim());
-  if (!match) {
-    throw new Error(`Invalid roll angle "${raw}"`);
-  }
-
-  const val = Number(match[1]);
-  if (!Number.isFinite(val)) {
-    throw new Error(`Invalid roll angle "${raw}"`);
-  }
-  if (!Number.isInteger(val) || val % 90 !== 0) {
+  const raw = tokens.slice(1).join(' ');
+  const val = evaluateNumericExpression(raw, vars, 'angle');
+  const rounded = Math.round(val);
+  if (Math.abs(val - rounded) > 1e-9 || rounded % 90 !== 0) {
     throw new Error(`roll angle must be a multiple of 90° (got ${val}°)`);
   }
 
-  const deg = Object.is(val, -0) || val === 0 ? 0 : val;
+  const deg = rounded === 0 ? 0 : rounded;
   return {
     kind: 'roll',
     lineNumber,
@@ -302,8 +351,12 @@ function parseRollLine(tokens: string[], lineNumber: number): RollStatement {
   };
 }
 
-function parseTrimLine(tokens: string[], lineNumber: number): TrimStatement {
-  // trim <left|right> <dist...> [miter <deg>] [bevel <deg>]
+function parseTrimLine(
+  tokens: string[],
+  lineNumber: number,
+  vars: ReadonlyMap<string, number>,
+): TrimStatement {
+  // trim <left|right> <dist_expr...> [miter <deg_expr>] [bevel <deg_expr>]
   if (tokens.length < 3) {
     throw new Error('Syntax: trim <left|right> <dist> [miter <deg>] [bevel <deg>]');
   }
@@ -312,19 +365,13 @@ function parseTrimLine(tokens: string[], lineNumber: number): TrimStatement {
     throw new Error(`Invalid trim end "${tokens[1]}": expected "left" or "right"`);
   }
 
-  let idx = 2;
-  const distTokens: string[] = [];
-  while (idx < tokens.length) {
-    const kw = tokens[idx].toLowerCase();
-    if (kw === 'miter' || kw === 'bevel') break;
-    distTokens.push(tokens[idx]);
-    idx += 1;
-  }
+  const { raw: distRaw, nextIdx } = consumeExpressionTokens(tokens, 2, TRIM_STOP_KEYWORDS);
+  let idx = nextIdx;
 
-  if (distTokens.length === 0) {
+  if (!distRaw) {
     throw new Error('Missing trim distance');
   }
-  const distance = parseLength(distTokens.join(' '));
+  const distance = evaluateNumericExpression(distRaw, vars, 'length');
 
   let miterDeg = 0;
   let bevelDeg = 0;
@@ -336,13 +383,13 @@ function parseTrimLine(tokens: string[], lineNumber: number): TrimStatement {
     if (kw === 'miter') {
       if (seenMiter) throw new Error('Duplicate "miter" clause');
       seenMiter = true;
-      const parsed = consumeAngleArg(tokens, idx + 1, 'miter');
+      const parsed = consumeAngleArg(tokens, idx + 1, 'miter', TRIM_STOP_KEYWORDS, vars);
       miterDeg = parsed.deg;
       idx = parsed.nextIdx;
     } else if (kw === 'bevel') {
       if (seenBevel) throw new Error('Duplicate "bevel" clause');
       seenBevel = true;
-      const parsed = consumeAngleArg(tokens, idx + 1, 'bevel');
+      const parsed = consumeAngleArg(tokens, idx + 1, 'bevel', TRIM_STOP_KEYWORDS, vars);
       bevelDeg = parsed.deg;
       idx = parsed.nextIdx;
     } else {
@@ -364,24 +411,22 @@ function parseTrimLine(tokens: string[], lineNumber: number): TrimStatement {
   };
 }
 
-function parseCrosscutLine(rawLine: string, lineNumber: number): CrosscutStatement {
+function parseCrosscutLine(
+  rawLine: string,
+  lineNumber: number,
+  vars: ReadonlyMap<string, number>,
+): CrosscutStatement {
   const { lhs, asRhs } = splitAsClause(rawLine);
   const lhsTokens = lhs.split(/\s+/).filter(Boolean);
   const [outA, outB] = parseAsOutputs(asRhs);
 
-  let idx = 1; // skip "crosscut"
-  const distTokens: string[] = [];
-  while (idx < lhsTokens.length) {
-    const kw = lhsTokens[idx].toLowerCase();
-    if (kw === 'from' || kw === 'miter' || kw === 'bevel') break;
-    distTokens.push(lhsTokens[idx]);
-    idx += 1;
-  }
+  const { raw: distRaw, nextIdx } = consumeExpressionTokens(lhsTokens, 1, CROSSCUT_STOP_KEYWORDS);
+  let idx = nextIdx;
 
-  if (distTokens.length === 0) {
+  if (!distRaw) {
     throw new Error('Missing crosscut distance');
   }
-  const distance = parseLength(distTokens.join(' '));
+  const distance = evaluateNumericExpression(distRaw, vars, 'length');
   if (distance <= 0) {
     throw new Error(`Crosscut distance must be positive (got ${distance}")`);
   }
@@ -407,13 +452,13 @@ function parseCrosscutLine(rawLine: string, lineNumber: number): CrosscutStateme
     } else if (kw === 'miter') {
       if (seenMiter) throw new Error('Duplicate "miter" clause');
       seenMiter = true;
-      const parsed = consumeAngleArg(lhsTokens, idx + 1, 'miter');
+      const parsed = consumeAngleArg(lhsTokens, idx + 1, 'miter', CROSSCUT_STOP_KEYWORDS, vars);
       miterDeg = parsed.deg;
       idx = parsed.nextIdx;
     } else if (kw === 'bevel') {
       if (seenBevel) throw new Error('Duplicate "bevel" clause');
       seenBevel = true;
-      const parsed = consumeAngleArg(lhsTokens, idx + 1, 'bevel');
+      const parsed = consumeAngleArg(lhsTokens, idx + 1, 'bevel', CROSSCUT_STOP_KEYWORDS, vars);
       bevelDeg = parsed.deg;
       idx = parsed.nextIdx;
     } else {
@@ -433,24 +478,22 @@ function parseCrosscutLine(rawLine: string, lineNumber: number): CrosscutStateme
   };
 }
 
-function parseRipLine(rawLine: string, lineNumber: number): RipStatement {
+function parseRipLine(
+  rawLine: string,
+  lineNumber: number,
+  vars: ReadonlyMap<string, number>,
+): RipStatement {
   const { lhs, asRhs } = splitAsClause(rawLine);
   const lhsTokens = lhs.split(/\s+/).filter(Boolean);
   const [outA, outB] = parseAsOutputs(asRhs);
 
-  let idx = 1; // skip "rip"
-  const widthTokens: string[] = [];
-  while (idx < lhsTokens.length) {
-    const kw = lhsTokens[idx].toLowerCase();
-    if (kw === 'from' || kw === 'bevel') break;
-    widthTokens.push(lhsTokens[idx]);
-    idx += 1;
-  }
+  const { raw: widthRaw, nextIdx } = consumeExpressionTokens(lhsTokens, 1, RIP_STOP_KEYWORDS);
+  let idx = nextIdx;
 
-  if (widthTokens.length === 0) {
+  if (!widthRaw) {
     throw new Error('Missing rip width');
   }
-  const width = parseLength(widthTokens.join(' '));
+  const width = evaluateNumericExpression(widthRaw, vars, 'length');
   if (width <= 0) {
     throw new Error(`Rip width must be positive (got ${width}")`);
   }
@@ -474,7 +517,7 @@ function parseRipLine(rawLine: string, lineNumber: number): RipStatement {
     } else if (kw === 'bevel') {
       if (seenBevel) throw new Error('Duplicate "bevel" clause');
       seenBevel = true;
-      const parsed = consumeAngleArg(lhsTokens, idx + 1, 'bevel');
+      const parsed = consumeAngleArg(lhsTokens, idx + 1, 'bevel', RIP_STOP_KEYWORDS, vars);
       bevelDeg = parsed.deg;
       idx = parsed.nextIdx;
     } else {
@@ -503,39 +546,55 @@ export function parseCutScript(script: string): ParseScriptResult {
   const lines = script.split(/\r?\n/);
   const parsedStatements: DslStatement[] = [];
   const diagnostics: Diagnostic[] = [];
+  const vars = new Map<string, number>();
 
-  // Pass 1: Line-by-line syntax parsing (mid-edit resilient)
+  // Pass 1: Line-by-line syntax parsing & sequential variable evaluation (mid-edit resilient)
   for (let i = 0; i < lines.length; i++) {
     const lineNumber = i + 1;
     const cleaned = stripComment(lines[i]);
     if (!cleaned) continue;
 
-    const tokens = cleaned.split(/\s+/);
-    const cmd = tokens[0].toLowerCase();
-
     try {
+      const eqIdx = cleaned.indexOf('=');
+      if (eqIdx !== -1) {
+        const lhs = cleaned.slice(0, eqIdx).trim();
+        const rhs = cleaned.slice(eqIdx + 1).trim();
+        const varName = validateVariableName(lhs);
+        if (!rhs) {
+          throw new Error(`Missing expression in variable assignment for "${varName}"`);
+        }
+        const value = evaluateNumericExpression(rhs, vars, 'any');
+        vars.set(varName, value);
+        continue;
+      }
+
+      const tokens = cleaned.split(/\s+/);
+      const cmd = tokens[0].toLowerCase();
+
       let stmt: DslStatement;
       switch (cmd) {
         case 'stock':
-          stmt = parseStockLine(tokens, lineNumber);
+          stmt = parseStockLine(tokens, lineNumber, vars);
           break;
         case 'select':
           stmt = parseSelectLine(tokens, lineNumber);
           break;
         case 'roll':
-          stmt = parseRollLine(tokens, lineNumber);
+          stmt = parseRollLine(tokens, lineNumber, vars);
           break;
         case 'trim':
-          stmt = parseTrimLine(tokens, lineNumber);
+          stmt = parseTrimLine(tokens, lineNumber, vars);
           break;
         case 'crosscut':
-          stmt = parseCrosscutLine(cleaned, lineNumber);
+          stmt = parseCrosscutLine(cleaned, lineNumber, vars);
           break;
         case 'rip':
-          stmt = parseRipLine(cleaned, lineNumber);
+          stmt = parseRipLine(cleaned, lineNumber, vars);
           break;
         default:
-          throw new Error(`Unknown command "${tokens[0]}" (expected stock, select, roll, trim, crosscut, or rip)`);
+          throw new Error(
+            `Unknown command "${tokens[0]}" (expected stock, select, roll, trim, crosscut, rip, or variable assignment)`,
+          );
       }
       parsedStatements.push(stmt);
     } catch (err) {
@@ -714,5 +773,9 @@ export function parseCutScript(script: string): ParseScriptResult {
     }
   }
 
-  return { statements: validStatements, diagnostics };
+  return {
+    statements: validStatements,
+    diagnostics,
+    variables: Object.fromEntries(vars),
+  };
 }

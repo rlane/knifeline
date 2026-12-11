@@ -14,10 +14,10 @@ const DEFAULT_SAWHORSE_PROJECT = JSON.parse(
 const DEFAULT_SAWHORSE_DSL = DEFAULT_SAWHORSE_PROJECT.cutScript;
 
 // Deterministic instance IDs from src/defaults/defaultSawhorse.knifeline.json
-const TOP_CROSSMEMBER_ID = '1be947f7-ef3b-472c-891a-d041a887c74e'; // crossmember #2 (top I-beam flange)
-const LEG_B1_ID = 'aa610ae7-e49b-404c-8781-3c90478b8007'; // leg_b #1 (front-left 15°-splayed leg)
-const LEG_B2_ID = '83793fbe-3dc3-48ad-88e3-f42aafb3bcec'; // leg_b #2 (front-right 15°-splayed leg)
-const GUSSET_1_ID = 'd69ad918-903c-4d45-b2e3-e4ec07d6f5f9'; // gusset #1 (right trapezoidal gusset)
+const TOP_CROSSMEMBER_ID = '1be947f7-ef3b-472c-891a-d041a887c74e'; // crossmember #2 (top flange)
+const LEG_B1_ID = 'aa610ae7-e49b-404c-8781-3c90478b8007'; // leg #3 (front-left 15°-splayed leg)
+const LEG_B2_ID = '83793fbe-3dc3-48ad-88e3-f42aafb3bcec'; // leg #4 (front-right 15°-splayed leg)
+const GUSSET_1_ID = 'd69ad918-903c-4d45-b2e3-e4ec07d6f5f9'; // gusset #1 (outer right)
 
 test.use({ viewport: { width: 1280, height: 800 } });
 
@@ -189,16 +189,16 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     const tracker = await attachErrorTrackers(page);
     await page.goto('/');
 
-    // Resulting Parts tray shows the 4 kept I-beam Sawhorse parts and hides `_`
+    // Resulting Parts tray shows the 3 kept I-beam Sawhorse parts (`leg`, `crossmember`, `gusset`) and hides `_`
     const tray = page.getByTestId('resulting-parts-tray');
     await expect(tray).toBeVisible();
-    await expect(tray).toContainText('Resulting Parts (4)');
-    await expect(page.getByTestId('part-chip-leg_a')).toBeVisible();
-    await expect(page.getByTestId('part-chip-leg_b')).toBeVisible();
+    await expect(tray).toContainText('Resulting Parts (3)');
+    await expect(page.getByTestId('part-chip-leg')).toBeVisible();
     await expect(page.getByTestId('part-chip-crossmember')).toBeVisible();
     await expect(page.getByTestId('part-chip-gusset')).toBeVisible();
     await expect(page.getByTestId('part-chip-_')).toHaveCount(0);
     await expect(page.getByTestId('cut-diagnostics-banner')).toHaveCount(0);
+    await expect(page.getByTestId('cut-warnings-bar')).toHaveCount(0);
 
     // Verify `New` button is rendered before `Open` in the top bar
     const newBtn = page.getByTestId('new-project-button');
@@ -388,7 +388,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     // 1. Idle mode: clicking a part selects it, and dragging does NOT move it
     const beamTopIdle = await pickVisibleFace(TOP_CROSSMEMBER_ID, 'top');
     await page.mouse.click(beamTopIdle.x, beamTopIdle.y);
-    await expect(page.getByLabel('Instance label')).toHaveValue('crossmember #2');
+    await expect(page.getByLabel('Instance label')).toHaveValue('crossmember #2 (top flange)');
     const idleX = await posXInput.inputValue();
     const idleY = await posYInput.inputValue();
     const idleZ = await posZInput.inputValue();
@@ -444,9 +444,9 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
 
     // 3. Spawn a new `gusset` part via Parts Library `+ Add`, verify clear floor spawn (0 interferences), then test Always-On Interference Overlay & Auto-Mate in Move mode
     const gussetCard = page.getByTestId('library-part-gusset');
-    await expect(gussetCard).toContainText('×2');
+    await expect(gussetCard).toContainText('×4');
     await page.getByTestId('add-part-gusset').click();
-    await expect(gussetCard).toContainText('×3');
+    await expect(gussetCard).toContainText('×5');
     await expect(posYInput).toHaveValue('3/4"');
     expect(
       await page.evaluate(() => window.__knifelineAssemblyTest!.getInterferenceCount()),
@@ -515,12 +515,12 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
 
     // Delete the extra test gusset so Sawhorse is clean for XZ/Y drag & Face Alignment tests
     await page.getByRole('button', { name: 'Delete Instance' }).click();
-    await expect(gussetCard).toContainText('×2');
+    await expect(gussetCard).toContainText('×4');
 
-    // 4. Test XZ drag on `crossmember #2` in Move (G) mode
+    // 4. Test XZ drag on `crossmember #2 (top flange)` in Move (G) mode
     const beamTopBefore = await pickVisibleFace(TOP_CROSSMEMBER_ID, 'top');
     await page.mouse.click(beamTopBefore.x, beamTopBefore.y);
-    await expect(page.getByLabel('Instance label')).toHaveValue('crossmember #2');
+    await expect(page.getByLabel('Instance label')).toHaveValue('crossmember #2 (top flange)');
 
     const initialX = await posXInput.inputValue();
     const initialY = await posYInput.inputValue();
@@ -637,9 +637,9 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     // Switch to Cut List & PDF tab
     await page.getByRole('button', { name: 'Cut List & PDF', exact: true }).click();
 
-    // Verify Shopping List KPIs match default stackable I-beam Sawhorse assembly (3 × 2x4 @ 8'-0")
+    // Verify Shopping List KPIs match default stackable 30" I-beam Sawhorse assembly (3 × 2x4 @ 8'-0", 11 parts)
     await expect(page.getByText("2x4 @ 8'-0\"")).toBeVisible();
-    await expect(page.getByText(/9 cut parts/i)).toBeVisible();
+    await expect(page.getByText(/11 cut parts/i)).toBeVisible();
 
     // Verify 1D SVG board diagrams render and match assembly counts (3 boards)
     const boardCards = page.locator('[data-testid^="board-diagram-"]');
@@ -647,11 +647,10 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     expect(boardCount).toBe(3);
     await expect(page.getByTestId('board-diagram-1').locator('svg')).toBeVisible();
 
-    // Verify Parts Schedule table contains all 4 I-beam Sawhorse parts
+    // Verify Parts Schedule table contains all 3 I-beam Sawhorse parts (`crossmember`, `leg`, `gusset`)
     const table = page.locator('table');
     await expect(table).toContainText('crossmember');
-    await expect(table).toContainText('leg_a');
-    await expect(table).toContainText('leg_b');
+    await expect(table).toContainText('leg');
     await expect(table).toContainText('gusset');
 
     // Verify native browser PDF preview <iframe src="blob:..."> loads
@@ -798,7 +797,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await replaceCodeMirrorContent(
       page,
       DEFAULT_SAWHORSE_DSL.replace(
-        'crosscut 32 1/2" as crossmember',
+        'crosscut 32" as crossmember',
         'crosscut 28" as crossmember',
       ),
     );
@@ -810,7 +809,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await expect(page.getByTitle('Click to rename project')).toContainText(
       'Shop Sawhorse',
     );
-    await expect(page.getByTestId('part-chip-crossmember')).toContainText('32 1/2"');
+    await expect(page.getByTestId('part-chip-crossmember')).toContainText('32"');
     await expect(page.getByTestId('dirty-indicator')).toHaveCount(0);
 
     const openCalls = await page.evaluate(
@@ -994,7 +993,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await page.mouse.click(beamFront.x, beamFront.y);
     await expect(measureBtn).toHaveAttribute('aria-pressed', 'false');
     await expect(popover).toHaveCount(0);
-    await expect(page.getByLabel('Instance label')).toHaveValue('crossmember #2');
+    await expect(page.getByLabel('Instance label')).toHaveValue('crossmember #2 (top flange)');
 
     // Re-activate Measure (D) for angled cross-instance measurement: crossmember #2 front face (+Z) vs leg_b #2 outer front face (15° angle)
     await page.keyboard.press('d');
@@ -1415,10 +1414,10 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
       return result!;
     };
 
-    // Select crossmember #2 and record true Inspector coordinates & assembled displayed positions
+    // Select crossmember #2 (top flange) and record true Inspector coordinates & assembled displayed positions
     const beamTop = await pickVisibleFace(TOP_CROSSMEMBER_ID, 'top');
     await page.mouse.click(beamTop.x, beamTop.y);
-    await expect(page.getByLabel('Instance label')).toHaveValue('crossmember #2');
+    await expect(page.getByLabel('Instance label')).toHaveValue('crossmember #2 (top flange)');
 
     const posXInput = page.getByLabel('Position X');
     const posYInput = page.getByLabel('Position Y');
@@ -1533,9 +1532,9 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await page.keyboard.press('Escape');
     await expect(popover).toHaveCount(0);
 
-    // 3. Mate (M) while exploded: spawn gusset #3, mate its front face to crossmember #2's front face
+    // 3. Mate (M) while exploded: spawn gusset #5, mate its front face to crossmember #2's front face
     await page.getByTestId('add-part-gusset').click();
-    await expect(page.getByLabel('Instance label')).toHaveValue('gusset #3');
+    await expect(page.getByLabel('Instance label')).toHaveValue('gusset #5');
     const gusset3Id = await page.evaluate(() =>
       window.__knifelineAssemblyTest!.getSelectedInstanceId(),
     );
@@ -2529,7 +2528,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     // 1. First-time visit loads default Sawhorse without writing browser autosave storage
     await page.goto('/');
     await expect(page.getByTitle('Click to rename project')).toContainText('Sawhorse');
-    await expect(page.getByTestId('part-chip-crossmember')).toContainText('32 1/2"');
+    await expect(page.getByTestId('part-chip-crossmember')).toContainText('32"');
     const initialStored = await page.evaluate(() =>
       localStorage.getItem('knifeline:autosave:v1'),
     );
@@ -2544,16 +2543,16 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await replaceCodeMirrorContent(
       page,
       DEFAULT_SAWHORSE_DSL.replace(
-        'crosscut 32 1/2" as crossmember',
+        'crosscut 32" as crossmember',
         'crosscut 28" as crossmember',
       ),
     );
     await expect(page.getByTestId('part-chip-crossmember')).toContainText('28"');
 
     await page.getByTestId('mode-tab-assembly').click();
-    await expect(page.getByTestId('library-part-gusset')).toContainText('×2');
+    await expect(page.getByTestId('library-part-gusset')).toContainText('×4');
     await page.getByTestId('add-part-gusset').click();
-    await expect(page.getByTestId('library-part-gusset')).toContainText('×3');
+    await expect(page.getByTestId('library-part-gusset')).toContainText('×5');
 
     // Reload WITHOUT clicking Save -> browser autosave restores title, script, and assembly automatically
     await page.reload();
@@ -2562,7 +2561,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     );
     await expect(page.getByTestId('part-chip-crossmember')).toContainText('28"');
     await page.getByTestId('mode-tab-assembly').click();
-    await expect(page.getByTestId('library-part-gusset')).toContainText('×3');
+    await expect(page.getByTestId('library-part-gusset')).toContainText('×5');
 
     // 2. Save once to attach a mocked FileSystemFileHandle, then verify debounced direct-to-disk autosave
     await page.getByTestId('mode-tab-cut-editor').click();
@@ -2577,7 +2576,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await replaceCodeMirrorContent(
       page,
       DEFAULT_SAWHORSE_DSL.replace(
-        'crosscut 32 1/2" as crossmember',
+        'crosscut 32" as crossmember',
         'crosscut 24" as crossmember',
       ),
     );
@@ -3872,11 +3871,14 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await expect(cmContent).toBeVisible();
     const fullCutScript = await cmContent.innerText();
     expect(fullCutScript).toContain('# Exported from Drawing: diag_brace');
-    expect(fullCutScript).toContain('stock 2x4');
-    expect(fullCutScript).toContain('trim left 0" miter A1');
-    expect(fullCutScript).toContain('crosscut L1 miter A1 as diag_brace');
-    expect(fullCutScript).not.toContain('->');
-    expect(fullCutScript).not.toContain('@');
+    const exportedBlock = fullCutScript.slice(
+      fullCutScript.indexOf('# Exported from Drawing: diag_brace'),
+    );
+    expect(exportedBlock).toContain('stock 2x4');
+    expect(exportedBlock).toContain('trim left 0" miter A1');
+    expect(exportedBlock).toContain('crosscut L1 miter A1 as diag_brace');
+    expect(exportedBlock).not.toContain('->');
+    expect(exportedBlock).not.toContain('@');
     await expect(page.getByTestId('cut-diagnostics-banner')).toHaveCount(0);
 
     const drawingVarsBar = page.getByTestId('cut-editor-drawing-vars');
@@ -5112,7 +5114,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await page.mouse.move(10, 10);
     await maybeCaptureScreenshot(page, 'gallery-shop-table-drawing.png');
 
-    //    6b) Switch to Assembly (`A`) -> assert 48" × 24" × 30" overall dims & 0 interferences
+    //    6b) Switch to Assembly (`A`) -> assert 48" × 24" × 34" overall dims & 0 interferences
     await page.evaluate(() => {
       (document.activeElement as HTMLElement | null)?.blur?.();
     });
@@ -5127,7 +5129,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await expect(shopDimsHud).toBeVisible();
     await expect(shopDimsHud).toContainText('48"');
     await expect(shopDimsHud).toContainText('24"');
-    await expect(shopDimsHud).toContainText('30"');
+    await expect(shopDimsHud).toContainText('34"');
     expect(
       await page.evaluate(() => window.__knifelineAssemblyTest!.getInterferenceCount()),
     ).toBe(0);
@@ -6409,6 +6411,165 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
       await page.evaluate(() => window.__knifelineAssemblyTest!.getInterferenceCount()),
     ).toBe(0);
     await maybeCaptureScreenshot(page, 'gallery-bridle-frame.png');
+
+    await tracker.assertClean(page);
+  });
+
+  test('Journey 23: Cut Editor safety & tool-capacity warnings (lintGutter, collapsible bar, Mute/Reset, # knifeline-ignore) + upgraded Gallery visual verification', async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const tracker = await attachErrorTrackers(page);
+    await page.goto('/');
+
+    // ------------------------------------------------------------------
+    // Part A — Cut Editor Safety, Tool-Capacity & Best-Practice Warnings UI
+    // ------------------------------------------------------------------
+    await expect(page.getByTestId('cut-dsl-editor')).toBeVisible();
+
+    const warningScript = [
+      "stock 1x10 8'",
+      'dado 12" width 3/4" depth 1/2"',
+      'crosscut 20" miter 55 as steep_panel',
+      'rip 1/4" as sliver',
+    ].join('\n');
+    await replaceCodeMirrorContent(page, warningScript);
+
+    // 1. Assert 0 red syntax/runtime errors (`cut-diagnostics-banner` hidden), and amber `cut-warnings-bar` visible!
+    await expect(page.getByTestId('cut-diagnostics-banner')).toHaveCount(0);
+    const warningsBar = page.getByTestId('cut-warnings-bar');
+    await expect(warningsBar).toBeVisible();
+    await expect(warningsBar).toContainText(/Shop Warnings/i);
+
+    // Verify CodeMirror `lintGutter()` displays lint marker icons in the gutter
+    const lintMarkers = page.locator('[data-testid="cut-dsl-editor"] .cm-gutter-lint .cm-lint-marker');
+    await expect(lintMarkers.first()).toBeVisible();
+
+    // 2. Click `Show` toggle to expand `cut-warnings-list` -> verify steep miter, deep dado, and thin rip sliver warnings + Fix suggestions
+    const warningsToggle = page.getByTestId('cut-warnings-toggle');
+    await expect(warningsToggle).toHaveAttribute('aria-expanded', 'false');
+    await warningsToggle.click();
+    await expect(warningsToggle).toHaveAttribute('aria-expanded', 'true');
+
+    const warningsList = page.getByTestId('cut-warnings-list');
+    await expect(warningsList).toBeVisible();
+    const initialItems = warningsList.locator('li');
+    const initialCount = await initialItems.count();
+    expect(initialCount).toBeGreaterThanOrEqual(4);
+
+    // Verify key warnings and Fix suggestions appear
+    await expect(warningsList).toContainText('miter-exceeds-saw-stop');
+    await expect(warningsList).toContainText('55°');
+    await expect(warningsList).toContainText('joinery-exceeds-third-depth');
+    await expect(warningsList).toContainText('1/2"');
+    await expect(warningsList).toContainText('3/4"');
+    await expect(warningsList).toContainText('thin-rip-sliver');
+    await expect(warningsList).toContainText('1/4"');
+    await expect(warningsList).toContainText('Fix:');
+
+    // Wait a couple frames so 3D Cut Preview + lintGutter + expanded warnings bar settle, then capture `cut-editor-warnings.png`
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    await maybeCaptureScreenshot(page, 'cut-editor-warnings.png');
+
+    // 3. Click `Mute` on `thin-rip-sliver` -> warning count drops and `Muted (1)` + `Reset` appear; click `Reset` -> warning returns!
+    const muteThinRipBtn = page.getByTestId('mute-rule-thin-rip-sliver');
+    await expect(muteThinRipBtn).toBeVisible();
+    await muteThinRipBtn.click();
+
+    await expect(initialItems).toHaveCount(initialCount - 1);
+    await expect(warningsList).not.toContainText('thin-rip-sliver');
+    await expect(warningsBar).toContainText('Muted (1)');
+    const resetMutedBtn = page.getByTestId('cut-warnings-reset-muted');
+    await expect(resetMutedBtn).toBeVisible();
+
+    await resetMutedBtn.click();
+    await expect(initialItems).toHaveCount(initialCount);
+    await expect(warningsList).toContainText('thin-rip-sliver');
+    await expect(resetMutedBtn).toHaveCount(0);
+
+    // 4. Add `# knifeline-ignore miter-exceeds-saw-stop` to the steep miter line -> steep-miter warning clears!
+    const ignoredScript = [
+      "stock 1x10 8'",
+      'dado 12" width 3/4" depth 1/2"',
+      'crosscut 20" miter 55 as steep_panel # knifeline-ignore miter-exceeds-saw-stop',
+      'rip 1/4" as sliver',
+    ].join('\n');
+    await replaceCodeMirrorContent(page, ignoredScript);
+
+    await expect(page.getByTestId('cut-diagnostics-banner')).toHaveCount(0);
+    await expect(warningsList).not.toContainText('miter-exceeds-saw-stop');
+    await expect(warningsList).toContainText('joinery-exceeds-third-depth');
+    await expect(warningsList).toContainText('thin-rip-sliver');
+
+    // ------------------------------------------------------------------
+    // Part B — Upgraded Gallery Showcase & Assembly Visual Verification
+    // ------------------------------------------------------------------
+    const galleryBtn = page.getByTestId('topbar-gallery-button');
+    const galleryModal = page.getByTestId('gallery-modal');
+    const assemblyCanvas = page.locator('[data-testid="assembly-viewport"] canvas');
+
+    const showcaseProjects: ReadonlyArray<{
+      id: string;
+      screenshot: string;
+      expectedDims: readonly string[];
+    }> = [
+      { id: 'sawhorse', screenshot: 'upgraded-sawhorse.png', expectedDims: ['32"', '30"'] },
+      { id: 'shop-table', screenshot: 'upgraded-shop-table.png', expectedDims: ['48"', '24"', '34"'] },
+      { id: 'z-brace-gate', screenshot: 'upgraded-z-brace-gate.png', expectedDims: ['36"', '42"'] },
+      { id: 'step-stool', screenshot: 'upgraded-step-stool.png', expectedDims: ['10"', '10 1/2"'] },
+      { id: 'dado-bookshelf', screenshot: 'upgraded-bookshelf.png', expectedDims: ['24"', '9 1/4"', '36"'] },
+      { id: 'half-lap-frame', screenshot: 'upgraded-half-lap-frame.png', expectedDims: ['47 1/2"', '23 1/2"', '31 3/4"'] },
+      { id: 'bridle-joint-frame', screenshot: 'upgraded-bridle-frame.png', expectedDims: ['24"', '30"'] },
+    ];
+
+    for (const entry of showcaseProjects) {
+      await galleryBtn.click();
+      await expect(galleryModal).toBeVisible();
+      const card = page.getByTestId(`gallery-card-${entry.id}`);
+      await card.scrollIntoViewIfNeeded();
+      await card.click();
+      await expect(galleryModal).toHaveCount(0);
+
+      // Verify 0 syntax/runtime errors in Cut Editor (`E`)
+      await page.getByTestId('mode-tab-cut-editor').click();
+      await expect(page.getByTestId('cut-dsl-editor')).toBeVisible();
+      await expect(page.getByTestId('cut-diagnostics-banner')).toHaveCount(0);
+
+      // Verify Assembly (`A`) renders cleanly with expected overall dims & 0 interferences
+      await page.getByTestId('mode-tab-assembly').click();
+      await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+      await page.waitForFunction(() => Boolean(window.__knifelineAssemblyTest));
+      await assertCanvasHasRenderedPixels(page, assemblyCanvas);
+      await waitForAssemblyCameraSettled(page);
+
+      const dimsHud = page.getByTestId('assembly-overall-dims');
+      await expect(dimsHud).toBeVisible();
+      for (const dim of entry.expectedDims) {
+        await expect(dimsHud).toContainText(dim);
+      }
+
+      const interferenceCount = await page.evaluate(() =>
+        window.__knifelineAssemblyTest!.getInterferenceCount(),
+      );
+      expect(
+        interferenceCount,
+        `Expected 0 interferences in upgraded "${entry.id}"`,
+      ).toBe(0);
+
+      // Wait two frames for crisp WebGL render, then capture upgraded Gallery screenshot
+      await page.evaluate(
+        () =>
+          new Promise<void>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+          ),
+      );
+      await maybeCaptureScreenshot(page, entry.screenshot);
+    }
 
     await tracker.assertClean(page);
   });

@@ -17,6 +17,7 @@
   - Built-in US S4S nominal lumber presets (`1x2`–`6x6`) plus custom `T x W` stock, imperial fractional measurements (`8'`, `3 1/2"`, `1/8"`), and configurable saw kerf.
   - Remainder-stays-active cut chaining with optional `as <name>[, <remainder>]` result naming, `_` / `_prefix` discard bindings, compound miters/bevels, and negative-offset `trim` cuts for corner chamfers and dog-ears.
   - Exact **convex-cell CSG geometry** (convex half-space splitting plus non-convex convex-cell volume subtraction with interior-face culling) with cursor-synced 3D cut planes and instant live updates across all assembly instances.
+  - **17-Rule Cut Editor Safety, Tool-Capacity, Structural & Best-Practice Linter**: live non-blocking shop warnings and tips rendered in CodeMirror via `lintGutter()` gutter markers, wavy amber / dotted cyan underlines, rich hover tooltips with **Fix** suggestions, and a collapsible bottom warnings bar (`Show`/`Hide`, click-to-jump, project-wide **`Mute` / `Reset`** saved in `.knifeline.json` `settings.mutedLintRules`, and per-line **`# knifeline-ignore [code...]`** comment suppression).
 
 - **3D Assembly Workspace (`A`)**
   - Command-first manipulation with a sleek dark CAD dock converged with Drawing mode (`Move [G]` with `XZ` drag, `Shift`-drag vertical `Y`, `Ctrl`-drag camera screen plane; `Rotate [R]`; grid and angle snap).
@@ -29,7 +30,7 @@
   - Multi-page printable **PDF shop plans** featuring 4-view assembly drawings with axis-labeled `L:` / `W:` / `H:` orthographic dimension annotations, BOM, Parts Schedule, vector board layouts with dashed joinery overlays, and **detailed self-contained per-cut shop checklists** with checkboxes (explicit `Roll 90°` steps plus complete `End rabbet`, `Dado`, `Groove`, `Edge rabbet`, and `Cutout` dimensions, offsets, faces, and depths).
 
 - **Project Gallery & Local-First `.knifeline.json` Persistence**
-  - One-click top-bar **`Gallery`** modal featuring **7 complete showcase projects** across Drawing, Cut Editor, 3D Assembly & Cut List: **Stackable I-Beam Sawhorse**, **Parametric Shop Table** (`48" × 24" × 30"` with front/side Drawing elevations & live variables), **Z-Brace Barn Gate** (`32" × 20"` opening with solver-computed `L1`/`A1` diagonal brace), **Splayed Step Stool** (`18" × 12"`, 10° splay showcasing `Midpoint`, `Collinear`, `Coincident`, rip & dog-ear chamfers), **Dado & Rabbet Bookshelf** (`1x10` casework with end rabbets, shelf dados, rear groove & variable-bound Drawing pocket depths), **Half-Lap Workbench Frame** (`2x4` interlocking half-lap frame on corner-notched `4x4` legs with On-Edge exportable rail side elevation), and **Bridle-Joint Frame & Stretcher** (`2x4` rolled corner bridle joints + slotted center stretcher with `Midpoint`-centered fork Drawing).
+  - One-click top-bar **`Gallery`** modal featuring **7 complete beginner-safe showcase projects** across Drawing, Cut Editor, 3D Assembly & Cut List: **Stackable Sawhorse** (`30"` tall `2x4` I-beam with parallel `15°` beveled legs and 4 symmetric opposite-mitered gussets on 3 boards), **Parametric Shop Table** (`48" × 24" × 34"` laminated jack-stud `2x4` corner legs, doubled solid tabletop with `2"` overhang, center cross-braces & lower shelf — 100% straight 90° cuts), **Z-Brace Barn Gate** (`36" × 42"` portrait half-lap `2x4` gate with 6 vertical `1x6` front pickets & solver-computed `L1`/`A1 = 35.23°` compression brace), **Splayed Step Stool** (`18" × 10" × 10 1/2"` non-tipping `19.2" × 10"` stance with 10° splayed `2x4` legs, inside-lapped stretchers, upper cleats & ripped `2x6` treads), **Dado & Rabbet Bookshelf** (`24" × 9 1/4" × 36"` `1x10` casework with textbook `1/4"` 1/3-depth dados & top rabbet, ripped `8 5/8"` shelves, recessed `1/4"` plywood back panel & `1x3` toe kick), **Half-Lap Workbench Frame** (`47 1/2" × 23 1/2" × 31 3/4"` stiff on-edge upper & lower `2x4` frames housed in 2-sided corner-notched `4x4` legs with On-Edge exportable Drawing), and **Bridle-Joint Wall Frame** (`24" × 30"` S4S `2x2` thirds-rule corner bridle joints & centered through mortise-and-tenon stretcher).
   - Human-readable `.knifeline.json` project files saved directly to disk via Chrome's File System Access API (`Ctrl+S` in-place save), with automatic upload/download fallback in other browsers or plain HTTP origins.
   - Continuous hybrid autosave keeps drafts safely in browser storage (with instant reload restoration and zero flash of the demo project) and debounces direct-to-disk autosaves whenever a `.knifeline.json` file is open.
   - Remembers the last opened/saved file handle in IndexedDB so returning sessions automatically reopen your previous project (or offer a one-click **`Reconnect <file>`** pill when Chrome asks to re-grant file permission).
@@ -86,22 +87,24 @@ crosscut apron_len miter cut_ang as apron
 ### Bookshelf Upright & Bridle Fork (with `dado`, `groove`, `cutout`, & `roll`)
 
 ```text
-# 1x10 upright with end rabbets, shelf dados & rear back-panel groove
+# 1x10 upright with textbook 1/4" (1/3-depth) end rabbet, shelf dados & rear back-panel groove
 stock 1x10 8'
 crosscut 36" as upright
 select upright
-dado 0" width 3/4" depth 3/8"
-dado 11 3/4" width 3/4" depth 3/8"
-dado 23 1/2" width 3/4" depth 3/8"
-dado 0" width 3/4" depth 3/8" from right
-groove 3/8" width 1/4" depth 3/8" from back
+dado 2 1/2" width 3/4" depth 1/4"
+dado 13 3/8" width 3/4" depth 1/4"
+dado 24 1/4" width 3/4" depth 1/4"
+dado 0" width 3/4" depth 1/4" from right
+groove 3/8" width 1/4" depth 1/4" from back
 
-# 2x4 stile with rolled centered 1/2" bridle fork slot
-stock 2x4 8'
-crosscut 24" as stile
+# S4S 2x2 stile with rolled thirds-rule 1/2" bridle fork slots & centered through-mortise
+stock 2x2 8'
+crosscut 30" as stile
 select stile
 roll 90
-cutout x 0" z 1/2" size 3 1/2" 1/2"
+cutout x 0" z 1/2" size 1 1/2" 1/2"
+cutout x 14 1/4" z 1/2" size 1 1/2" 1/2"
+cutout x 0" from right z 1/2" size 1 1/2" 1/2"
 roll -90
 ```
 

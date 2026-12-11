@@ -13,16 +13,16 @@
       "stepDeg": 15
     }
   },
-  "cutScript": "# Legs & I-beam crossmembers (2 legs share one 15° bevel cut + 1 crossmember per 8' board)\nstock 2x4\ncrosscut 31 3/4\" bevel 15 as leg_a\ncrosscut 31 3/4\" as leg_b\ncrosscut 32 1/2\" as crossmember\n\n# Trapezoidal leg gussets (9-1/4\" long point, opposite 15° miters across the 3-1/2\" face)\nstock 2x4\ntrim left 0\" miter -15\ncrosscut 9 3/8\" miter 15 as gusset",
+  "cutScript": "# Stackable 30\" I-beam Sawhorse (3 x 8' 2x4s)\n# Unified 15° parallel-bevel legs (4x — 29.9073\" long-point -> 28.5\" vertical rise under top flange)\nstock 2x4\ntrim left 1/4\" bevel 15\ncrosscut 29.9073\" bevel 15 as leg\n\n# 32\" I-beam crossmembers (3x — bottom flange, on-edge web, top flange)\nstock 2x4\ncrosscut 32\" as crossmember\n\n# Trapezoidal leg gussets (4x — 9.285\" long-point, opposite 15° miters across 3-1/2\" face)\nstock 2x4\ntrim left 0\" miter -15\ncrosscut 9.285\" miter 15 as gusset",
   "assembly": {
     "instances": [
       {
         "id": "0ae8815c-7148-45f3-b3f0-7147404ebc37",
-        "label": "crossmember #1",
+        "label": "crossmember #1 (bottom flange)",
         "partId": "crossmember",
         "position": [
           0,
-          26.26495820851207,
+          24.25,
           0
         ],
         "quaternion": [
@@ -34,27 +34,27 @@
       },
       {
         "id": "1be947f7-ef3b-472c-891a-d041a887c74e",
-        "label": "crossmember #2",
+        "label": "crossmember #2 (top flange)",
         "partId": "crossmember",
         "position": [
-          -8.087406327720034e-15,
-          31.26495820851207,
+          0,
+          29.25,
           0
         ],
         "quaternion": [
           0,
           0,
-          -1,
-          6.123233995736766e-17
+          0,
+          1
         ]
       },
       {
         "id": "41786fce-ead8-4879-8a7c-bcf0b78103f3",
-        "label": "crossmember #3",
+        "label": "crossmember #3 (web)",
         "partId": "crossmember",
         "position": [
           0,
-          28.76495820851207,
+          26.75,
           0
         ],
         "quaternion": [
@@ -66,100 +66,393 @@
       },
       {
         "id": "8cc9a1ae-b23e-4923-9bcc-180207f5e270",
-        "label": "leg_a #1",
-        "partId": "leg_a",
+        "label": "leg #1 (back-right)",
+        "partId": "leg",
         "position": [
           10,
-          15.13995820851207,
-          -5.75
+          14.249997551539364,
+          -5.406911610005181
         ],
         "quaternion": [
-          -0.5609855267969313,
-          0.43045933457687946,
+          0.4304593345768794,
           0.560985526796931,
-          -0.4304593345768793
+          -0.4304593345768794,
+          -0.560985526796931
         ]
       },
       {
         "id": "dfbdd19b-268c-4275-a791-435b42f29945",
-        "label": "leg_a #2",
-        "partId": "leg_a",
+        "label": "leg #2 (back-left)",
+        "partId": "leg",
         "position": [
           -10,
-          15.13995820851207,
-          -5.75
+          14.249997551539364,
+          -5.406911610005181
         ],
         "quaternion": [
-          -0.5609855267969313,
-          0.43045933457687946,
+          0.4304593345768794,
           0.560985526796931,
-          -0.4304593345768793
+          -0.4304593345768794,
+          -0.560985526796931
         ]
       },
       {
         "id": "aa610ae7-e49b-404c-8781-3c90478b8007",
-        "label": "leg_b #1",
-        "partId": "leg_b",
+        "label": "leg #3 (front-left)",
+        "partId": "leg",
         "position": [
           -10,
-          15.13995820851207,
-          5.75
+          14.249997551539364,
+          5.406911610005181
         ],
         "quaternion": [
-          0.43045933457687935,
+          0.4304593345768794,
           0.560985526796931,
           0.4304593345768794,
-          0.5609855267969313
+          0.560985526796931
         ]
       },
       {
         "id": "83793fbe-3dc3-48ad-88e3-f42aafb3bcec",
-        "label": "leg_b #2",
-        "partId": "leg_b",
+        "label": "leg #4 (front-right)",
+        "partId": "leg",
         "position": [
           10,
-          15.13995820851207,
-          5.75
+          14.249997551539364,
+          5.406911610005181
         ],
         "quaternion": [
-          0.43045933457687935,
+          0.4304593345768794,
           0.560985526796931,
           0.4304593345768794,
-          0.5609855267969313
+          0.560985526796931
         ]
       },
       {
         "id": "d69ad918-903c-4d45-b2e3-e4ec07d6f5f9",
-        "label": "gusset #1",
+        "label": "gusset #1 (outer right)",
         "partId": "gusset",
         "position": [
           12.5,
-          23.76267000058661,
-          -0.00258043919066178
+          21.75,
+          0
         ],
         "quaternion": [
-          0.5000000000000001,
-          -0.49999999999999983,
           0.5,
-          0.5000000000000001
+          -0.5,
+          0.5,
+          0.5
         ]
       },
       {
         "id": "62890144-919a-493f-9a96-803a095553a3",
-        "label": "gusset #2",
+        "label": "gusset #2 (outer left)",
         "partId": "gusset",
         "position": [
           -12.5,
-          23.75084020790523,
-          -0.0005893442049340059
+          21.75,
+          0
         ],
         "quaternion": [
-          0.5000000000000001,
-          -0.49999999999999983,
           0.5,
-          0.5000000000000001
+          -0.5,
+          0.5,
+          0.5
+        ]
+      },
+      {
+        "id": "c9e47b12-3f6a-4d8e-9a1b-5c7e8d2f4a01",
+        "label": "gusset #3 (inner right)",
+        "partId": "gusset",
+        "position": [
+          7.5,
+          21.75,
+          0
+        ],
+        "quaternion": [
+          0.5,
+          -0.5,
+          0.5,
+          0.5
+        ]
+      },
+      {
+        "id": "a1b83d45-7e2c-4f9a-8b3d-6e9f1a4c2b02",
+        "label": "gusset #4 (inner left)",
+        "partId": "gusset",
+        "position": [
+          -7.5,
+          21.75,
+          0
+        ],
+        "quaternion": [
+          0.5,
+          -0.5,
+          0.5,
+          0.5
         ]
       }
+    ],
+    "constraints": [
+      {
+        "id": "sh-c-top-on-web",
+        "kind": "mate",
+        "source": {
+          "instanceId": "1be947f7-ef3b-472c-891a-d041a887c74e",
+          "origin": "stock",
+          "localNormal": [0, -1, 0],
+          "localCentroid": [0, -0.75, 0],
+          "localNormalizedCentroid": [0, -1, 0]
+        },
+        "target": {
+          "instanceId": "41786fce-ead8-4879-8a7c-bcf0b78103f3",
+          "origin": "stock",
+          "localNormal": [0, 0, -1],
+          "localCentroid": [0, 0, -1.75],
+          "localNormalizedCentroid": [0, 0, -1]
+        }
+      },
+      {
+        "id": "sh-c-bot-under-web",
+        "kind": "mate",
+        "source": {
+          "instanceId": "0ae8815c-7148-45f3-b3f0-7147404ebc37",
+          "origin": "stock",
+          "localNormal": [0, 1, 0],
+          "localCentroid": [0, 0.75, 0],
+          "localNormalizedCentroid": [0, 1, 0]
+        },
+        "target": {
+          "instanceId": "41786fce-ead8-4879-8a7c-bcf0b78103f3",
+          "origin": "stock",
+          "localNormal": [0, 0, 1],
+          "localCentroid": [0, 0, 1.75],
+          "localNormalizedCentroid": [0, 0, 1]
+        }
+      },
+      {
+        "id": "sh-c-gus1-under-bot",
+        "kind": "mate",
+        "source": {
+          "instanceId": "d69ad918-903c-4d45-b2e3-e4ec07d6f5f9",
+          "origin": "stock",
+          "localNormal": [0, 0, -1],
+          "localCentroid": [0, 0, -1.75],
+          "localNormalizedCentroid": [0, 0, -1]
+        },
+        "target": {
+          "instanceId": "0ae8815c-7148-45f3-b3f0-7147404ebc37",
+          "origin": "stock",
+          "localNormal": [0, -1, 0],
+          "localCentroid": [0, -0.75, 0],
+          "localNormalizedCentroid": [0, -1, 0]
+        }
+      },
+      {
+        "id": "sh-c-gus2-under-bot",
+        "kind": "mate",
+        "source": {
+          "instanceId": "62890144-919a-493f-9a96-803a095553a3",
+          "origin": "stock",
+          "localNormal": [0, 0, -1],
+          "localCentroid": [0, 0, -1.75],
+          "localNormalizedCentroid": [0, 0, -1]
+        },
+        "target": {
+          "instanceId": "0ae8815c-7148-45f3-b3f0-7147404ebc37",
+          "origin": "stock",
+          "localNormal": [0, -1, 0],
+          "localCentroid": [0, -0.75, 0],
+          "localNormalizedCentroid": [0, -1, 0]
+        }
+      },
+      {
+        "id": "sh-c-gus3-under-bot",
+        "kind": "mate",
+        "source": {
+          "instanceId": "c9e47b12-3f6a-4d8e-9a1b-5c7e8d2f4a01",
+          "origin": "stock",
+          "localNormal": [0, 0, -1],
+          "localCentroid": [0, 0, -1.75],
+          "localNormalizedCentroid": [0, 0, -1]
+        },
+        "target": {
+          "instanceId": "0ae8815c-7148-45f3-b3f0-7147404ebc37",
+          "origin": "stock",
+          "localNormal": [0, -1, 0],
+          "localCentroid": [0, -0.75, 0],
+          "localNormalizedCentroid": [0, -1, 0]
+        }
+      },
+      {
+        "id": "sh-c-gus4-under-bot",
+        "kind": "mate",
+        "source": {
+          "instanceId": "a1b83d45-7e2c-4f9a-8b3d-6e9f1a4c2b02",
+          "origin": "stock",
+          "localNormal": [0, 0, -1],
+          "localCentroid": [0, 0, -1.75],
+          "localNormalizedCentroid": [0, 0, -1]
+        },
+        "target": {
+          "instanceId": "0ae8815c-7148-45f3-b3f0-7147404ebc37",
+          "origin": "stock",
+          "localNormal": [0, -1, 0],
+          "localCentroid": [0, -0.75, 0],
+          "localNormalizedCentroid": [0, -1, 0]
+        }
+      }
     ]
+  },
+  "drawing": {
+    "points": [
+      { "id": "sh_origin", "x": 0, "y": 0 },
+      { "id": "sh_floor_l", "x": -11, "y": 0 },
+      { "id": "sh_floor_r", "x": 11, "y": 0 },
+      { "id": "sh_top_mid", "x": 0, "y": 30 },
+      { "id": "sh_tf_tl", "x": -1.75, "y": 30 },
+      { "id": "sh_tf_tr", "x": 1.75, "y": 30 },
+      { "id": "sh_tf_bl", "x": -1.75, "y": 28.5 },
+      { "id": "sh_tf_br", "x": 1.75, "y": 28.5 },
+      { "id": "sh_web_tl", "x": -0.75, "y": 28.5 },
+      { "id": "sh_web_tr", "x": 0.75, "y": 28.5 },
+      { "id": "sh_web_bl", "x": -0.75, "y": 25 },
+      { "id": "sh_web_br", "x": 0.75, "y": 25 },
+      { "id": "sh_bf_tl", "x": -1.75, "y": 25 },
+      { "id": "sh_bf_tr", "x": 1.75, "y": 25 },
+      { "id": "sh_bf_bl", "x": -1.75, "y": 23.5 },
+      { "id": "sh_bf_br", "x": 1.75, "y": 23.5 },
+      { "id": "sh_rl_ti", "x": 0.8121778264910705, "y": 28.5 },
+      { "id": "sh_rl_to", "x": 2.3650920971061923, "y": 28.5 },
+      { "id": "sh_rl_bi", "x": 8.448729810778069, "y": 0 },
+      { "id": "sh_rl_bo", "x": 10.00164408139319, "y": 0 },
+      { "id": "sh_vert_r", "x": 2.3650920971061923, "y": 0 },
+      { "id": "sh_ll_ti", "x": -0.8121778264910705, "y": 28.5 },
+      { "id": "sh_ll_to", "x": -2.3650920971061923, "y": 28.5 },
+      { "id": "sh_ll_bi", "x": -8.448729810778069, "y": 0 },
+      { "id": "sh_ll_bo", "x": -10.00164408139319, "y": 0 },
+      { "id": "sh_vert_l", "x": -2.3650920971061923, "y": 0 },
+      { "id": "sh_gus_tl", "x": -3.704838059252876, "y": 23.5 },
+      { "id": "sh_gus_tr", "x": 3.704838059252876, "y": 23.5 },
+      { "id": "sh_gus_bl", "x": -4.642660232761805, "y": 20 },
+      { "id": "sh_gus_br", "x": 4.642660232761805, "y": 20 }
+    ],
+    "lines": [
+      { "id": "l_floor", "p1Id": "sh_floor_l", "p2Id": "sh_floor_r", "construction": true },
+      { "id": "l_center", "p1Id": "sh_origin", "p2Id": "sh_top_mid", "construction": true },
+      { "id": "l_vert_r", "p1Id": "sh_rl_to", "p2Id": "sh_vert_r", "construction": true },
+      { "id": "l_vert_l", "p1Id": "sh_ll_to", "p2Id": "sh_vert_l", "construction": true },
+      { "id": "l_tf_t", "p1Id": "sh_tf_tl", "p2Id": "sh_tf_tr" },
+      { "id": "l_tf_b", "p1Id": "sh_tf_bl", "p2Id": "sh_tf_br" },
+      { "id": "l_tf_l", "p1Id": "sh_tf_tl", "p2Id": "sh_tf_bl" },
+      { "id": "l_tf_r", "p1Id": "sh_tf_tr", "p2Id": "sh_tf_br" },
+      { "id": "l_web_l", "p1Id": "sh_web_tl", "p2Id": "sh_web_bl" },
+      { "id": "l_web_r", "p1Id": "sh_web_tr", "p2Id": "sh_web_br" },
+      { "id": "l_web_b", "p1Id": "sh_web_bl", "p2Id": "sh_web_br" },
+      { "id": "l_bf_t", "p1Id": "sh_bf_tl", "p2Id": "sh_bf_tr" },
+      { "id": "l_bf_b", "p1Id": "sh_bf_bl", "p2Id": "sh_bf_br" },
+      { "id": "l_bf_l", "p1Id": "sh_bf_tl", "p2Id": "sh_bf_bl" },
+      { "id": "l_bf_r", "p1Id": "sh_bf_tr", "p2Id": "sh_bf_br" },
+      { "id": "l_rl_top", "p1Id": "sh_rl_ti", "p2Id": "sh_rl_to" },
+      { "id": "l_rl_bot", "p1Id": "sh_rl_bi", "p2Id": "sh_rl_bo" },
+      { "id": "l_rl_in", "p1Id": "sh_rl_ti", "p2Id": "sh_rl_bi" },
+      { "id": "l_rl_out", "p1Id": "sh_rl_to", "p2Id": "sh_rl_bo" },
+      { "id": "l_ll_top", "p1Id": "sh_ll_ti", "p2Id": "sh_ll_to" },
+      { "id": "l_ll_bot", "p1Id": "sh_ll_bi", "p2Id": "sh_ll_bo" },
+      { "id": "l_ll_in", "p1Id": "sh_ll_ti", "p2Id": "sh_ll_bi" },
+      { "id": "l_ll_out", "p1Id": "sh_ll_to", "p2Id": "sh_ll_bo" },
+      { "id": "l_gus_top", "p1Id": "sh_gus_tl", "p2Id": "sh_gus_tr" },
+      { "id": "l_gus_bot", "p1Id": "sh_gus_bl", "p2Id": "sh_gus_br" },
+      { "id": "l_gus_l", "p1Id": "sh_gus_tl", "p2Id": "sh_gus_bl" },
+      { "id": "l_gus_r", "p1Id": "sh_gus_tr", "p2Id": "sh_gus_br" }
+    ],
+    "circles": [],
+    "texts": [
+      {
+        "id": "t_sh_title",
+        "x": -10,
+        "y": 33.5,
+        "text": "STACKABLE SAWHORSE — SIDE ELEVATION (30\" H · 15° SPLAY)"
+      }
+    ],
+    "constraints": [
+      { "id": "sh_fix_origin", "kind": "fix", "entityIds": ["sh_origin"], "x": 0, "y": 0 },
+      { "id": "sh_h_floor", "kind": "horizontal", "entityIds": ["l_floor"] },
+      { "id": "sh_len_floor", "kind": "length", "entityIds": ["l_floor"], "value": 22 },
+      { "id": "sh_mid_floor", "kind": "midpoint", "entityIds": ["sh_origin", "l_floor"] },
+      { "id": "sh_v_center", "kind": "vertical", "entityIds": ["l_center"] },
+      {
+        "id": "sh_height",
+        "kind": "length",
+        "entityIds": ["l_center"],
+        "value": 30,
+        "name": "sawhorse_h",
+        "labelOffset": { "dx": 2.4, "dy": -3.5 }
+      },
+      { "id": "sh_h_tft", "kind": "horizontal", "entityIds": ["l_tf_t"] },
+      { "id": "sh_h_tfb", "kind": "horizontal", "entityIds": ["l_tf_b"] },
+      { "id": "sh_v_tfl", "kind": "vertical", "entityIds": ["l_tf_l"] },
+      { "id": "sh_v_tfr", "kind": "vertical", "entityIds": ["l_tf_r"] },
+      { "id": "sh_len_tft", "kind": "length", "entityIds": ["l_tf_t"], "value": 3.5, "labelOffset": { "dx": 0, "dy": 1.6 } },
+      { "id": "sh_len_tfr", "kind": "length", "entityIds": ["l_tf_r"], "value": 1.5, "labelOffset": { "dx": 3.2, "dy": 0 } },
+      { "id": "sh_mid_tft", "kind": "midpoint", "entityIds": ["sh_top_mid", "l_tf_t"] },
+      { "id": "sh_pol_wtl", "kind": "point-on-line", "entityIds": ["sh_web_tl", "l_tf_b"] },
+      { "id": "sh_pol_wtr", "kind": "point-on-line", "entityIds": ["sh_web_tr", "l_tf_b"] },
+      { "id": "sh_v_webl", "kind": "vertical", "entityIds": ["l_web_l"] },
+      { "id": "sh_v_webr", "kind": "vertical", "entityIds": ["l_web_r"] },
+      { "id": "sh_h_webb", "kind": "horizontal", "entityIds": ["l_web_b"] },
+      { "id": "sh_len_webb", "kind": "length", "entityIds": ["l_web_b"], "value": 1.5 },
+      { "id": "sh_len_webr", "kind": "length", "entityIds": ["l_web_r"], "value": 3.5 },
+      { "id": "sh_dist_web", "kind": "distance", "entityIds": ["sh_tf_bl", "sh_web_tl"], "value": 1 },
+      { "id": "sh_col_bft", "kind": "collinear", "entityIds": ["l_web_b", "l_bf_t"] },
+      { "id": "sh_h_bfb", "kind": "horizontal", "entityIds": ["l_bf_b"] },
+      { "id": "sh_v_bfl", "kind": "vertical", "entityIds": ["l_bf_l"] },
+      { "id": "sh_v_bfr", "kind": "vertical", "entityIds": ["l_bf_r"] },
+      { "id": "sh_len_bfb", "kind": "length", "entityIds": ["l_bf_b"], "value": 3.5 },
+      { "id": "sh_len_bfr", "kind": "length", "entityIds": ["l_bf_r"], "value": 1.5 },
+      { "id": "sh_dist_bf", "kind": "distance", "entityIds": ["sh_bf_tl", "sh_web_bl"], "value": 1 },
+      { "id": "sh_col_rltop", "kind": "collinear", "entityIds": ["l_tf_b", "l_rl_top"] },
+      { "id": "sh_col_rlbot", "kind": "collinear", "entityIds": ["l_floor", "l_rl_bot"] },
+      { "id": "sh_pol_rlin", "kind": "point-on-line", "entityIds": ["sh_bf_tr", "l_rl_in"] },
+      { "id": "sh_v_vertr", "kind": "vertical", "entityIds": ["l_vert_r"] },
+      { "id": "sh_pol_vertr", "kind": "point-on-line", "entityIds": ["sh_vert_r", "l_floor"] },
+      {
+        "id": "sh_splay_r",
+        "kind": "angle",
+        "entityIds": ["l_rl_out", "l_vert_r"],
+        "value": 15,
+        "name": "splay_deg",
+        "labelOffset": { "dx": 3.2, "dy": -12 }
+      },
+      { "id": "sh_rl_thick", "kind": "distance", "entityIds": ["l_rl_in", "l_rl_out"], "value": 1.5 },
+      { "id": "sh_col_lltop", "kind": "collinear", "entityIds": ["l_tf_b", "l_ll_top"] },
+      { "id": "sh_col_llbot", "kind": "collinear", "entityIds": ["l_floor", "l_ll_bot"] },
+      { "id": "sh_pol_llin", "kind": "point-on-line", "entityIds": ["sh_bf_tl", "l_ll_in"] },
+      { "id": "sh_v_vertl", "kind": "vertical", "entityIds": ["l_vert_l"] },
+      { "id": "sh_pol_vertl", "kind": "point-on-line", "entityIds": ["sh_vert_l", "l_floor"] },
+      {
+        "id": "sh_splay_l",
+        "kind": "angle",
+        "entityIds": ["l_ll_out", "l_vert_l"],
+        "value": 15,
+        "labelOffset": { "dx": -3.2, "dy": -12 }
+      },
+      { "id": "sh_ll_thick", "kind": "distance", "entityIds": ["l_ll_in", "l_ll_out"], "value": 1.5 },
+      { "id": "sh_col_gustop", "kind": "collinear", "entityIds": ["l_bf_b", "l_gus_top"] },
+      { "id": "sh_h_gusbot", "kind": "horizontal", "entityIds": ["l_gus_bot"] },
+      { "id": "sh_gus_h", "kind": "distance", "entityIds": ["l_gus_top", "l_gus_bot"], "value": 3.5 },
+      { "id": "sh_col_gusl", "kind": "collinear", "entityIds": ["l_ll_out", "l_gus_l"] },
+      { "id": "sh_col_gusr", "kind": "collinear", "entityIds": ["l_rl_out", "l_gus_r"] },
+      {
+        "id": "sh_gus_span",
+        "kind": "length",
+        "entityIds": ["l_gus_bot"],
+        "value": 9.28532046552361,
+        "driven": true,
+        "name": "gusset_span",
+        "labelOffset": { "dx": 0, "dy": -2.2 }
+      }
+    ],
+    "gridSnap": { "enabled": true, "step": 0.25 }
   }
 }

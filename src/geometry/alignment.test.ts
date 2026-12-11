@@ -1161,10 +1161,10 @@ describe('computeAssemblyExplodeOffsets', () => {
     expect(aabbGap3D(boundsA, boundsB)).toBeGreaterThanOrEqual(2);
   });
 
-  it('separates ALL pairs in the full 9-part default Sawhorse assembly with >= 2" gap, zero AABB overlap, and displayMinY >= 0', () => {
+  it('separates ALL pairs in the full 11-part default Sawhorse assembly with >= 2" gap, zero AABB overlap, and displayMinY >= 0', () => {
     const evaluated = evaluateCutScript(DEFAULT_SAWHORSE_DSL);
     const instances = createDefaultSawhorseInstances(evaluated.parts);
-    expect(instances).toHaveLength(9);
+    expect(instances).toHaveLength(11);
 
     const originalPositions = instances.map((i) => [...i.position]);
     const offsetsA = computeAssemblyExplodeOffsets(evaluated.parts, instances);

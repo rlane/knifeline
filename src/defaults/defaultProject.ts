@@ -1,6 +1,15 @@
 import { Quaternion, Vector3 } from 'three';
+import { cloneAssemblyConstraints } from '../assembly/constraints';
+import { cloneDrawingDocument } from '../drawing/geometry';
 import { PROJECT_FILE_EXTENSION } from '../storage/fileSystem';
-import type { ConvexPart, PartInstance, ProjectFile, ProjectSettings } from '../types';
+import type {
+  AssemblyConstraint,
+  ConvexPart,
+  DrawingDocument,
+  PartInstance,
+  ProjectFile,
+  ProjectSettings,
+} from '../types';
 import rawDefaultSawhorse from './defaultSawhorse.knifeline.json';
 
 export const DEFAULT_SAWHORSE_PROJECT: ProjectFile = {
@@ -26,7 +35,21 @@ export const DEFAULT_SAWHORSE_PROJECT: ProjectFile = {
         inst.quaternion[3],
       ],
     })),
+    ...(rawDefaultSawhorse.assembly.constraints
+      ? {
+          constraints: cloneAssemblyConstraints(
+            rawDefaultSawhorse.assembly.constraints as unknown as AssemblyConstraint[],
+          ),
+        }
+      : {}),
   },
+  ...(rawDefaultSawhorse.drawing
+    ? {
+        drawing: cloneDrawingDocument(
+          rawDefaultSawhorse.drawing as unknown as DrawingDocument,
+        ),
+      }
+    : {}),
 };
 
 export const DEFAULT_PROJECT_NAME = DEFAULT_SAWHORSE_PROJECT.name;
@@ -72,8 +95,8 @@ function computeAssemblyMinY(
 }
 
 /**
- * Clones the 9-part stackable I-beam Sawhorse starter assembly
- * (3 × `crossmember`, 2 × `leg_a`, 2 × `leg_b`, 2 × `gusset`)
+ * Clones the 11-part stackable I-beam Sawhorse starter assembly
+ * (3 × `crossmember`, 4 × `leg`, 4 × `gusset`)
  * and shifts uniformly in `+Y` by `-assemblyMinY` if needed so the legs rest
  * cleanly on the workshop floor (`worldMinY === 0`) while preserving every
  * relative position, quaternion, and joint.

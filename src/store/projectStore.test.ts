@@ -90,26 +90,24 @@ describe('projectStore', () => {
     expect(Array.from(state.evaluation.parts.keys()).sort()).toEqual([
       'crossmember',
       'gusset',
-      'leg_a',
-      'leg_b',
+      'leg',
     ]);
 
-    // 3 crossmembers + 2 leg_a + 2 leg_b + 2 gussets = 9 instances
-    expect(state.instances).toHaveLength(9);
+    // 3 crossmembers + 4 unified legs + 4 symmetric gussets = 11 instances
+    expect(state.instances).toHaveLength(11);
     const counts = new Map<string, number>();
     for (const inst of state.instances) {
       counts.set(inst.partId, (counts.get(inst.partId) ?? 0) + 1);
     }
     expect(counts.get('crossmember')).toBe(3);
-    expect(counts.get('leg_a')).toBe(2);
-    expect(counts.get('leg_b')).toBe(2);
-    expect(counts.get('gusset')).toBe(2);
+    expect(counts.get('leg')).toBe(4);
+    expect(counts.get('gusset')).toBe(4);
 
     // Every leg rests cleanly on the floor Y = 0 and all other parts are > 0
     for (const inst of state.instances) {
       const part = state.evaluation.parts.get(inst.partId)!;
       const minY = getWorldMinY(inst, part);
-      if (inst.partId === 'leg_a' || inst.partId === 'leg_b') {
+      if (inst.partId === 'leg') {
         expect(minY).toBeCloseTo(0, 5);
       } else {
         expect(minY).toBeGreaterThan(0);
@@ -140,38 +138,38 @@ describe('projectStore', () => {
 
     // Helper creates the same deterministic count directly
     const built = createDefaultSawhorseInstances(state.evaluation.parts);
-    expect(built).toHaveLength(9);
+    expect(built).toHaveLength(11);
   });
 
   it('preserves orphaned assembly instances and cached geometry during transient DSL typos', () => {
     const store = useProjectStore.getState();
-    const originalLegA = store.evaluation.parts.get('leg_a');
-    expect(originalLegA).toBeDefined();
-    expect(store.isPartOrphaned('leg_a')).toBe(false);
+    const originalLeg = store.evaluation.parts.get('leg');
+    expect(originalLeg).toBeDefined();
+    expect(store.isPartOrphaned('leg')).toBe(false);
 
-    // Introduce a DSL edit that drops `leg_a`
-    store.setCutScript(`stock 2x4 8'\ncrosscut 32 1/2" as crossmember\n`);
+    // Introduce a DSL edit that drops `leg`
+    store.setCutScript(`stock 2x4 8'\ncrosscut 32" as crossmember\n`);
 
     const afterTypo = useProjectStore.getState();
     expect(afterTypo.isDirty).toBe(true);
-    expect(afterTypo.evaluation.parts.has('leg_a')).toBe(false);
-    expect(afterTypo.isPartOrphaned('leg_a')).toBe(true);
-    // Both leg_a instances remain untouched
+    expect(afterTypo.evaluation.parts.has('leg')).toBe(false);
+    expect(afterTypo.isPartOrphaned('leg')).toBe(true);
+    // All 4 leg instances remain untouched
     expect(
-      afterTypo.instances.filter((inst) => inst.partId === 'leg_a'),
-    ).toHaveLength(2);
+      afterTypo.instances.filter((inst) => inst.partId === 'leg'),
+    ).toHaveLength(4);
     // Last-valid geometry is still cached and resolvable
-    const cachedLegA = afterTypo.getResolvedPart('leg_a');
-    expect(cachedLegA).toBeDefined();
-    expect(cachedLegA?.dimensions.length).toBeCloseTo(31.75, 4);
+    const cachedLeg = afterTypo.getResolvedPart('leg');
+    expect(cachedLeg).toBeDefined();
+    expect(cachedLeg?.dimensions.length).toBeCloseTo(29.9073, 3);
 
-    // Fix the DSL — leg_a recovers and is no longer orphaned
+    // Fix the DSL — leg recovers and is no longer orphaned
     afterTypo.setCutScript(
-      `stock 2x4 8'\ncrosscut 30" bevel 15 as leg_a\ncrosscut 32 1/2" as crossmember\n`,
+      `stock 2x4 8'\ncrosscut 30" bevel 15 as leg\ncrosscut 32" as crossmember\n`,
     );
     const recovered = useProjectStore.getState();
-    expect(recovered.isPartOrphaned('leg_a')).toBe(false);
-    expect(recovered.getResolvedPart('leg_a')?.dimensions.length).toBeCloseTo(
+    expect(recovered.isPartOrphaned('leg')).toBe(false);
+    expect(recovered.getResolvedPart('leg')?.dimensions.length).toBeCloseTo(
       30,
       4,
     );
@@ -388,9 +386,9 @@ describe('projectStore', () => {
   it('supports Measure lifecycle (stays active on 2nd pick, cancels on 3rd piece click) and cancelActiveCommand', () => {
     const store = useProjectStore.getState();
     const beam = store.instances.find((i) => i.partId === 'crossmember')!;
-    const leg = store.instances.find((i) => i.partId === 'leg_a')!;
+    const leg = store.instances.find((i) => i.partId === 'leg')!;
     const beamPart = store.evaluation.parts.get('crossmember')!;
-    const legPart = store.evaluation.parts.get('leg_a')!;
+    const legPart = store.evaluation.parts.get('leg')!;
     expect(beamPart.faces.length).toBeGreaterThanOrEqual(3);
 
     // Alignment tools still replace Face A on same-instance click instead of self-aligning
@@ -451,9 +449,9 @@ describe('projectStore', () => {
   it('restarts Measure cleanly via setActiveTool("measure") and toggleTool("measure") when face picks exist', () => {
     const store = useProjectStore.getState();
     const beam = store.instances.find((i) => i.partId === 'crossmember')!;
-    const leg = store.instances.find((i) => i.partId === 'leg_a')!;
+    const leg = store.instances.find((i) => i.partId === 'leg')!;
     const beamPart = store.evaluation.parts.get('crossmember')!;
-    const legPart = store.evaluation.parts.get('leg_a')!;
+    const legPart = store.evaluation.parts.get('leg')!;
 
     // Activate Measure and pick 2 faces so results are displayed
     store.setActiveTool('measure');
@@ -597,8 +595,8 @@ describe('projectStore', () => {
   it('spawns repeatedly (+ Add 5 times onto default Sawhorse) on Y=0 with >= 4" clearance and zero interferences', () => {
     const partCycle = [
       'crossmember',
-      'leg_a',
-      'leg_b',
+      'leg',
+      'leg',
       'gusset',
       'crossmember',
     ] as const;

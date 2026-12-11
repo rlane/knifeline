@@ -1,4 +1,5 @@
 import type {
+  AssemblyConstraint,
   DrawingDocument,
   PartInstance,
   ProjectFile,
@@ -60,52 +61,94 @@ const Q_RZ_NEG90 = quatFromAxisAngle(0, 0, 1, -90);
 const Q_RZ_180 = quatFromAxisAngle(0, 0, 1, 180);
 
 // ---------------------------------------------------------------------------
-// 2. Parametric Shop Table (48" × 24" × 30")
+// 2. Parametric Shop Table (48" × 24" × 34", laminated jack-stud 2x4 legs)
 // ---------------------------------------------------------------------------
 
 function buildShopTableProject(): ProjectFile {
   const TABLE_W = 48;
   const TABLE_D = 24;
-  const TABLE_H = 30;
+  const TABLE_H = 34;
   const TOP_T = 1.5;
-  const LEG_W = 3.5;
-  const LEG_T = 1.5;
-  const APRON_H = 3.5;
+  const OVERHANG = 2;
+  const RAIL_H = 3.5;
+  const BOARD_T = 1.5;
+  const SHELF_H = 6;
 
-  const LEG_H = TABLE_H - TOP_T; // 28.5"
-  const APRON_Y_BOT = LEG_H - APRON_H; // 25.0"
+  const LEG_H = TABLE_H - TOP_T; // 32.5"
+  const UPPER_RAIL_BOT = LEG_H - RAIL_H; // 29.0"
+  const LOWER_RAIL_TOP = SHELF_H + RAIL_H; // 9.5"
+  const BASE_W = TABLE_W - 2 * OVERHANG; // 44.0"
+  const BASE_D = TABLE_D - 2 * OVERHANG; // 20.0"
+  const SHORT_LEN = BASE_D - 2 * BOARD_T; // 17.0"
+  const SHELF_LEN = BASE_W - 2 * RAIL_H; // 37.0"
+  const SHELF_T = 0.75;
+  const LEG_MID_H = LEG_H - 2 * RAIL_H - SHELF_H; // 19.5"
+
   const SIDE_X0 = 58;
   const SIDE_X1 = SIDE_X0 + TABLE_D; // 82"
 
   const drawing: DrawingDocument = {
     points: [
-      // Front Elevation (X in [0, 48], Y in [0, 30])
+      // Front Elevation (X in [0, 48], Y in [0, 34])
       { id: 'f_top_tl', x: 0, y: TABLE_H },
       { id: 'f_top_tr', x: TABLE_W, y: TABLE_H },
       { id: 'f_top_bl', x: 0, y: LEG_H },
       { id: 'f_top_br', x: TABLE_W, y: LEG_H },
-      { id: 'f_legL_bo', x: 0, y: 0 },
-      { id: 'f_legL_bi', x: LEG_W, y: 0 },
-      { id: 'f_legL_ti', x: LEG_W, y: LEG_H },
-      { id: 'f_legR_bi', x: TABLE_W - LEG_W, y: 0 },
-      { id: 'f_legR_bo', x: TABLE_W, y: 0 },
-      { id: 'f_legR_ti', x: TABLE_W - LEG_W, y: LEG_H },
-      { id: 'f_apr_bl', x: LEG_W, y: APRON_Y_BOT },
-      { id: 'f_apr_br', x: TABLE_W - LEG_W, y: APRON_Y_BOT },
 
-      // Side Elevation (X in [58, 82], Y in [0, 30])
+      // Base frame outer edges under 2" overhang (X in [2, 46])
+      { id: 'f_ur_tl', x: OVERHANG, y: LEG_H },
+      { id: 'f_ur_tr', x: TABLE_W - OVERHANG, y: LEG_H },
+      { id: 'f_ur_bl', x: OVERHANG, y: UPPER_RAIL_BOT },
+      { id: 'f_ur_br', x: TABLE_W - OVERHANG, y: UPPER_RAIL_BOT },
+
+      // Left & right laminated leg columns (3.5" wide: [2, 5.5] and [42.5, 46])
+      { id: 'f_legL_ti', x: OVERHANG + RAIL_H, y: UPPER_RAIL_BOT },
+      { id: 'f_legR_ti', x: TABLE_W - OVERHANG - RAIL_H, y: UPPER_RAIL_BOT },
+      { id: 'f_legL_mi', x: OVERHANG + RAIL_H, y: LOWER_RAIL_TOP },
+      { id: 'f_legR_mi', x: TABLE_W - OVERHANG - RAIL_H, y: LOWER_RAIL_TOP },
+
+      // Lower long rail (Y in [6.0, 9.5])
+      { id: 'f_lr_tl', x: OVERHANG, y: LOWER_RAIL_TOP },
+      { id: 'f_lr_tr', x: TABLE_W - OVERHANG, y: LOWER_RAIL_TOP },
+      { id: 'f_lr_bl', x: OVERHANG, y: SHELF_H },
+      { id: 'f_lr_br', x: TABLE_W - OVERHANG, y: SHELF_H },
+
+      // Feet under lower rail (Y in [0, 6.0])
+      { id: 'f_footL_ti', x: OVERHANG + RAIL_H, y: SHELF_H },
+      { id: 'f_footR_ti', x: TABLE_W - OVERHANG - RAIL_H, y: SHELF_H },
+      { id: 'f_legL_bo', x: OVERHANG, y: 0 },
+      { id: 'f_legL_bi', x: OVERHANG + RAIL_H, y: 0 },
+      { id: 'f_legR_bi', x: TABLE_W - OVERHANG - RAIL_H, y: 0 },
+      { id: 'f_legR_bo', x: TABLE_W - OVERHANG, y: 0 },
+
+      // Side Elevation (X in [58, 82], Y in [0, 34])
       { id: 's_top_tl', x: SIDE_X0, y: TABLE_H },
       { id: 's_top_tr', x: SIDE_X1, y: TABLE_H },
       { id: 's_top_bl', x: SIDE_X0, y: LEG_H },
       { id: 's_top_br', x: SIDE_X1, y: LEG_H },
-      { id: 's_legB_bo', x: SIDE_X0, y: 0 },
-      { id: 's_legB_bi', x: SIDE_X0 + LEG_T, y: 0 },
-      { id: 's_legB_ti', x: SIDE_X0 + LEG_T, y: LEG_H },
-      { id: 's_legF_bi', x: SIDE_X1 - LEG_T, y: 0 },
-      { id: 's_legF_bo', x: SIDE_X1, y: 0 },
-      { id: 's_legF_ti', x: SIDE_X1 - LEG_T, y: LEG_H },
-      { id: 's_apr_bl', x: SIDE_X0 + LEG_T, y: APRON_Y_BOT },
-      { id: 's_apr_br', x: SIDE_X1 - LEG_T, y: APRON_Y_BOT },
+
+      // Back & front laminated 2x4 leg profiles under 2" overhang (X in [60, 80])
+      { id: 's_legB_to', x: SIDE_X0 + OVERHANG, y: LEG_H },
+      { id: 's_legB_tm', x: SIDE_X0 + OVERHANG + BOARD_T, y: LEG_H },
+      { id: 's_legB_ti', x: SIDE_X0 + OVERHANG + 2 * BOARD_T, y: LEG_H },
+      { id: 's_legB_bo', x: SIDE_X0 + OVERHANG, y: 0 },
+      { id: 's_legB_bm', x: SIDE_X0 + OVERHANG + BOARD_T, y: 0 },
+      { id: 's_legB_bi', x: SIDE_X0 + OVERHANG + 2 * BOARD_T, y: 0 },
+
+      { id: 's_legF_ti', x: SIDE_X1 - OVERHANG - 2 * BOARD_T, y: LEG_H },
+      { id: 's_legF_tm', x: SIDE_X1 - OVERHANG - BOARD_T, y: LEG_H },
+      { id: 's_legF_to', x: SIDE_X1 - OVERHANG, y: LEG_H },
+      { id: 's_legF_bi', x: SIDE_X1 - OVERHANG - 2 * BOARD_T, y: 0 },
+      { id: 's_legF_bm', x: SIDE_X1 - OVERHANG - BOARD_T, y: 0 },
+      { id: 's_legF_bo', x: SIDE_X1 - OVERHANG, y: 0 },
+
+      // Side elevation upper & lower cross-rail spans (between inner leg cores)
+      { id: 's_ur_bl', x: SIDE_X0 + OVERHANG + 2 * BOARD_T, y: UPPER_RAIL_BOT },
+      { id: 's_ur_br', x: SIDE_X1 - OVERHANG - 2 * BOARD_T, y: UPPER_RAIL_BOT },
+      { id: 's_lr_tl', x: SIDE_X0 + OVERHANG + 2 * BOARD_T, y: LOWER_RAIL_TOP },
+      { id: 's_lr_tr', x: SIDE_X1 - OVERHANG - 2 * BOARD_T, y: LOWER_RAIL_TOP },
+      { id: 's_lr_bl', x: SIDE_X0 + OVERHANG + 2 * BOARD_T, y: SHELF_H },
+      { id: 's_lr_br', x: SIDE_X1 - OVERHANG - 2 * BOARD_T, y: SHELF_H },
     ],
     lines: [
       // Front Elevation
@@ -113,39 +156,58 @@ function buildShopTableProject(): ProjectFile {
       { id: 'f_top_b', p1Id: 'f_top_bl', p2Id: 'f_top_br' },
       { id: 'f_top_l', p1Id: 'f_top_tl', p2Id: 'f_top_bl' },
       { id: 'f_top_r', p1Id: 'f_top_tr', p2Id: 'f_top_br' },
-      { id: 'f_legL_o', p1Id: 'f_top_bl', p2Id: 'f_legL_bo' },
-      { id: 'f_legL_iu', p1Id: 'f_legL_ti', p2Id: 'f_apr_bl' },
-      { id: 'f_legL_il', p1Id: 'f_apr_bl', p2Id: 'f_legL_bi' },
-      { id: 'f_legL_b', p1Id: 'f_legL_bo', p2Id: 'f_legL_bi' },
-      { id: 'f_legR_o', p1Id: 'f_top_br', p2Id: 'f_legR_bo' },
-      { id: 'f_legR_iu', p1Id: 'f_legR_ti', p2Id: 'f_apr_br' },
-      { id: 'f_legR_il', p1Id: 'f_apr_br', p2Id: 'f_legR_bi' },
-      { id: 'f_legR_b', p1Id: 'f_legR_bi', p2Id: 'f_legR_bo' },
-      { id: 'f_apr_b', p1Id: 'f_apr_bl', p2Id: 'f_apr_br' },
+
+      { id: 'f_ur_l', p1Id: 'f_ur_tl', p2Id: 'f_ur_bl' },
+      { id: 'f_ur_r', p1Id: 'f_ur_tr', p2Id: 'f_ur_br' },
+      { id: 'f_ur_b', p1Id: 'f_ur_bl', p2Id: 'f_ur_br' },
+
+      { id: 'f_midL_o', p1Id: 'f_ur_bl', p2Id: 'f_lr_tl' },
+      { id: 'f_midL_i', p1Id: 'f_legL_ti', p2Id: 'f_legL_mi' },
+      { id: 'f_midR_o', p1Id: 'f_ur_br', p2Id: 'f_lr_tr' },
+      { id: 'f_midR_i', p1Id: 'f_legR_ti', p2Id: 'f_legR_mi' },
+
+      { id: 'f_lr_t', p1Id: 'f_lr_tl', p2Id: 'f_lr_tr' },
+      { id: 'f_lr_l', p1Id: 'f_lr_tl', p2Id: 'f_lr_bl' },
+      { id: 'f_lr_r', p1Id: 'f_lr_tr', p2Id: 'f_lr_br' },
+      { id: 'f_lr_b', p1Id: 'f_lr_bl', p2Id: 'f_lr_br' },
+
+      { id: 'f_footL_o', p1Id: 'f_lr_bl', p2Id: 'f_legL_bo' },
+      { id: 'f_footL_i', p1Id: 'f_footL_ti', p2Id: 'f_legL_bi' },
+      { id: 'f_footL_b', p1Id: 'f_legL_bo', p2Id: 'f_legL_bi' },
+      { id: 'f_footR_o', p1Id: 'f_lr_br', p2Id: 'f_legR_bo' },
+      { id: 'f_footR_i', p1Id: 'f_footR_ti', p2Id: 'f_legR_bi' },
+      { id: 'f_footR_b', p1Id: 'f_legR_bi', p2Id: 'f_legR_bo' },
 
       // Side Elevation
       { id: 's_top_t', p1Id: 's_top_tl', p2Id: 's_top_tr' },
       { id: 's_top_b', p1Id: 's_top_bl', p2Id: 's_top_br' },
       { id: 's_top_l', p1Id: 's_top_tl', p2Id: 's_top_bl' },
       { id: 's_top_r', p1Id: 's_top_tr', p2Id: 's_top_br' },
-      { id: 's_legB_o', p1Id: 's_top_bl', p2Id: 's_legB_bo' },
-      { id: 's_legB_iu', p1Id: 's_legB_ti', p2Id: 's_apr_bl' },
-      { id: 's_legB_il', p1Id: 's_apr_bl', p2Id: 's_legB_bi' },
-      { id: 's_legB_b', p1Id: 's_legB_bo', p2Id: 's_legB_bi' },
-      { id: 's_legF_o', p1Id: 's_top_br', p2Id: 's_legF_bo' },
-      { id: 's_legF_iu', p1Id: 's_legF_ti', p2Id: 's_apr_br' },
-      { id: 's_legF_il', p1Id: 's_apr_br', p2Id: 's_legF_bi' },
-      { id: 's_legF_b', p1Id: 's_legF_bi', p2Id: 's_legF_bo' },
-      { id: 's_apr_b', p1Id: 's_apr_bl', p2Id: 's_apr_br' },
+
+      { id: 's_legB_o', p1Id: 's_legB_to', p2Id: 's_legB_bo' },
+      { id: 's_legB_m', p1Id: 's_legB_tm', p2Id: 's_legB_bm' },
+      { id: 's_legB_i', p1Id: 's_legB_ti', p2Id: 's_legB_bi' },
+      { id: 's_legB_b1', p1Id: 's_legB_bo', p2Id: 's_legB_bm' },
+      { id: 's_legB_b2', p1Id: 's_legB_bm', p2Id: 's_legB_bi' },
+
+      { id: 's_legF_i', p1Id: 's_legF_ti', p2Id: 's_legF_bi' },
+      { id: 's_legF_m', p1Id: 's_legF_tm', p2Id: 's_legF_bm' },
+      { id: 's_legF_o', p1Id: 's_legF_to', p2Id: 's_legF_bo' },
+      { id: 's_legF_b1', p1Id: 's_legF_bi', p2Id: 's_legF_bm' },
+      { id: 's_legF_b2', p1Id: 's_legF_bm', p2Id: 's_legF_bo' },
+
+      { id: 's_ur_b', p1Id: 's_ur_bl', p2Id: 's_ur_br' },
+      { id: 's_lr_t', p1Id: 's_lr_tl', p2Id: 's_lr_tr' },
+      { id: 's_lr_b', p1Id: 's_lr_bl', p2Id: 's_lr_br' },
     ],
     circles: [],
     texts: [
-      { id: 't_front', x: 10, y: 38.5, text: 'FRONT ELEVATION (48" × 30")' },
-      { id: 't_side', x: 58, y: 38.5, text: 'SIDE ELEVATION (24" × 30")' },
+      { id: 't_front', x: 5, y: 40, text: 'FRONT ELEVATION (48" × 34" · JACK-STUD LEGS)' },
+      { id: 't_side', x: 57, y: 40, text: 'SIDE ELEVATION (24" × 34")' },
     ],
     constraints: [
-      // Front Elevation driving geometry & named variables
-      { id: 'c_fix_f', kind: 'fix', entityIds: ['f_legL_bo'], x: 0, y: 0 },
+      // Front Elevation anchor & named driving variables
+      { id: 'c_fix_f', kind: 'fix', entityIds: ['f_top_tl'], x: 0, y: TABLE_H },
       {
         id: 'c_table_w',
         kind: 'length',
@@ -153,14 +215,6 @@ function buildShopTableProject(): ProjectFile {
         value: TABLE_W,
         name: 'table_w',
         labelOffset: { dx: 0, dy: 2.2 },
-      },
-      {
-        id: 'c_table_h',
-        kind: 'distance',
-        entityIds: ['f_legL_bo', 'f_top_tl'],
-        value: TABLE_H,
-        name: 'table_h',
-        labelOffset: { dx: -5.5, dy: 0 },
       },
       {
         id: 'c_top_t',
@@ -171,34 +225,81 @@ function buildShopTableProject(): ProjectFile {
         labelOffset: { dx: 4.2, dy: 0 },
       },
       {
-        id: 'c_leg_w',
-        kind: 'length',
-        entityIds: ['f_legL_b'],
-        value: LEG_W,
-        name: 'leg_w',
-        labelOffset: { dx: 0, dy: -2.4 },
+        id: 'c_overhang',
+        kind: 'distance',
+        entityIds: ['f_top_bl', 'f_ur_tl'],
+        value: OVERHANG,
+        name: 'overhang',
+        labelOffset: { dx: -1.5, dy: -2.2 },
       },
+      {
+        id: 'c_rail_h',
+        kind: 'length',
+        entityIds: ['f_ur_l'],
+        value: RAIL_H,
+        name: 'rail_h',
+        labelOffset: { dx: -5.2, dy: 0 },
+      },
+      {
+        id: 'c_shelf_h',
+        kind: 'length',
+        entityIds: ['f_footL_o'],
+        value: SHELF_H,
+        name: 'shelf_h',
+        labelOffset: { dx: -5.2, dy: 0 },
+      },
+      // Vertical table_h distance along the left leg line (exact 34" height variable)
+      {
+        id: 'c_table_h_vert',
+        kind: 'distance',
+        entityIds: ['f_top_t', 'f_footL_b'],
+        value: TABLE_H,
+        name: 'table_h',
+        labelOffset: { dx: -6.5, dy: 0 },
+      },
+
+      // Front Elevation orthogonal & alignment constraints
       { id: 'c_fh_topt', kind: 'horizontal', entityIds: ['f_top_t'] },
       { id: 'c_fh_topb', kind: 'horizontal', entityIds: ['f_top_b'] },
       { id: 'c_fv_topl', kind: 'vertical', entityIds: ['f_top_l'] },
       { id: 'c_fv_topr', kind: 'vertical', entityIds: ['f_top_r'] },
-      { id: 'c_fv_legLo', kind: 'vertical', entityIds: ['f_legL_o'] },
-      { id: 'c_fv_legLiu', kind: 'vertical', entityIds: ['f_legL_iu'] },
-      { id: 'c_fv_legLil', kind: 'vertical', entityIds: ['f_legL_il'] },
-      { id: 'c_fh_legLb', kind: 'horizontal', entityIds: ['f_legL_b'] },
-      { id: 'c_fv_legRo', kind: 'vertical', entityIds: ['f_legR_o'] },
-      { id: 'c_fv_legRiu', kind: 'vertical', entityIds: ['f_legR_iu'] },
-      { id: 'c_fv_legRil', kind: 'vertical', entityIds: ['f_legR_il'] },
-      { id: 'c_fh_legRb', kind: 'horizontal', entityIds: ['f_legR_b'] },
-      { id: 'c_fh_floor', kind: 'horizontal', entityIds: ['f_legL_bo', 'f_legR_bo'] },
-      { id: 'c_feq_legR', kind: 'equal', entityIds: ['f_legR_b', 'f_legL_b'] },
-      { id: 'c_feq_aprH', kind: 'equal', entityIds: ['f_legL_iu', 'f_legL_b'] },
-      { id: 'c_fh_aprb', kind: 'horizontal', entityIds: ['f_apr_b'] },
-      { id: 'c_fpol_L', kind: 'point-on-line', entityIds: ['f_legL_ti', 'f_top_b'] },
-      { id: 'c_fpol_R', kind: 'point-on-line', entityIds: ['f_legR_ti', 'f_top_b'] },
+      { id: 'c_fpol_url', kind: 'point-on-line', entityIds: ['f_ur_tl', 'f_top_b'] },
+      { id: 'c_fpol_urr', kind: 'point-on-line', entityIds: ['f_ur_tr', 'f_top_b'] },
+      { id: 'c_fdist_ohR', kind: 'distance', entityIds: ['f_ur_tr', 'f_top_br'], value: OVERHANG },
+      { id: 'c_fv_url', kind: 'vertical', entityIds: ['f_ur_l'] },
+      { id: 'c_fv_urr', kind: 'vertical', entityIds: ['f_ur_r'] },
+      { id: 'c_fh_urb', kind: 'horizontal', entityIds: ['f_ur_b'] },
 
-      // Side Elevation driving geometry & named variables
-      { id: 'c_fix_s', kind: 'fix', entityIds: ['s_legB_bo'], x: SIDE_X0, y: 0 },
+      { id: 'c_fv_midLo', kind: 'vertical', entityIds: ['f_midL_o'] },
+      { id: 'c_fv_midLi', kind: 'vertical', entityIds: ['f_midL_i'] },
+      { id: 'c_fv_midRo', kind: 'vertical', entityIds: ['f_midR_o'] },
+      { id: 'c_fv_midRi', kind: 'vertical', entityIds: ['f_midR_i'] },
+      { id: 'c_fpol_lLti', kind: 'point-on-line', entityIds: ['f_legL_ti', 'f_ur_b'] },
+      { id: 'c_fpol_lRti', kind: 'point-on-line', entityIds: ['f_legR_ti', 'f_ur_b'] },
+      { id: 'c_fpol_lLmi', kind: 'point-on-line', entityIds: ['f_legL_mi', 'f_lr_t'] },
+      { id: 'c_fpol_lRmi', kind: 'point-on-line', entityIds: ['f_legR_mi', 'f_lr_t'] },
+      { id: 'c_fh_lrt', kind: 'horizontal', entityIds: ['f_lr_t'] },
+      { id: 'c_fv_lrl', kind: 'vertical', entityIds: ['f_lr_l'] },
+      { id: 'c_fv_lrr', kind: 'vertical', entityIds: ['f_lr_r'] },
+      { id: 'c_fh_lrb', kind: 'horizontal', entityIds: ['f_lr_b'] },
+      { id: 'c_feq_lrh', kind: 'equal', entityIds: ['f_lr_l', 'f_ur_l'] },
+
+      { id: 'c_fv_footLo', kind: 'vertical', entityIds: ['f_footL_o'] },
+      { id: 'c_fv_footLi', kind: 'vertical', entityIds: ['f_footL_i'] },
+      { id: 'c_fh_footLb', kind: 'horizontal', entityIds: ['f_footL_b'] },
+      { id: 'c_fv_footRo', kind: 'vertical', entityIds: ['f_footR_o'] },
+      { id: 'c_fv_footRi', kind: 'vertical', entityIds: ['f_footR_i'] },
+      { id: 'c_fh_footRb', kind: 'horizontal', entityIds: ['f_footR_b'] },
+      { id: 'c_fpol_fLti', kind: 'point-on-line', entityIds: ['f_footL_ti', 'f_lr_b'] },
+      { id: 'c_fpol_fRti', kind: 'point-on-line', entityIds: ['f_footR_ti', 'f_lr_b'] },
+      { id: 'c_feq_footLb', kind: 'equal', entityIds: ['f_footL_b', 'f_ur_l'] },
+      { id: 'c_feq_footRb', kind: 'equal', entityIds: ['f_footR_b', 'f_ur_l'] },
+      { id: 'c_fcol_midLi', kind: 'collinear', entityIds: ['f_midL_i', 'f_footL_i'] },
+      { id: 'c_fcol_midRi', kind: 'collinear', entityIds: ['f_midR_i', 'f_footR_i'] },
+      { id: 'c_fh_floor', kind: 'horizontal', entityIds: ['f_legL_bo', 'f_legR_bo'] },
+
+      // Side Elevation anchor & named driving variables
+      { id: 'c_fix_s', kind: 'fix', entityIds: ['s_top_tl'], x: SIDE_X0, y: TABLE_H },
       {
         id: 'c_table_d',
         kind: 'length',
@@ -208,182 +309,335 @@ function buildShopTableProject(): ProjectFile {
         labelOffset: { dx: 0, dy: 2.2 },
       },
       {
-        id: 'c_leg_t',
+        id: 'c_board_t',
         kind: 'length',
-        entityIds: ['s_legB_b'],
-        value: LEG_T,
-        name: 'leg_t',
-        labelOffset: { dx: 0, dy: -2.4 },
+        entityIds: ['s_legB_b1'],
+        value: BOARD_T,
+        name: 'board_t',
+        labelOffset: { dx: -1.5, dy: -2.4 },
       },
-      { id: 'c_sh_topLink', kind: 'horizontal', entityIds: ['f_top_tl', 's_top_tl'] },
       { id: 'c_sh_topt', kind: 'horizontal', entityIds: ['s_top_t'] },
       { id: 'c_sh_topb', kind: 'horizontal', entityIds: ['s_top_b'] },
       { id: 'c_sv_topl', kind: 'vertical', entityIds: ['s_top_l'] },
       { id: 'c_sv_topr', kind: 'vertical', entityIds: ['s_top_r'] },
       { id: 'c_seq_topT', kind: 'equal', entityIds: ['s_top_r', 'f_top_r'] },
-      { id: 'c_sv_legBo', kind: 'vertical', entityIds: ['s_legB_o'] },
-      { id: 'c_sv_legBiu', kind: 'vertical', entityIds: ['s_legB_iu'] },
-      { id: 'c_sv_legBil', kind: 'vertical', entityIds: ['s_legB_il'] },
-      { id: 'c_sh_legBb', kind: 'horizontal', entityIds: ['s_legB_b'] },
-      { id: 'c_sv_legFo', kind: 'vertical', entityIds: ['s_legF_o'] },
-      { id: 'c_sv_legFiu', kind: 'vertical', entityIds: ['s_legF_iu'] },
-      { id: 'c_sv_legFil', kind: 'vertical', entityIds: ['s_legF_il'] },
-      { id: 'c_sh_legFb', kind: 'horizontal', entityIds: ['s_legF_b'] },
-      { id: 'c_sh_floor', kind: 'horizontal', entityIds: ['s_legB_bo', 's_legF_bo'] },
-      { id: 'c_seq_legF', kind: 'equal', entityIds: ['s_legF_b', 's_legB_b'] },
-      { id: 'c_seq_aprH', kind: 'equal', entityIds: ['s_legB_iu', 'f_legL_b'] },
-      { id: 'c_sh_aprb', kind: 'horizontal', entityIds: ['s_apr_b'] },
-      { id: 'c_spol_B', kind: 'point-on-line', entityIds: ['s_legB_ti', 's_top_b'] },
-      { id: 'c_spol_F', kind: 'point-on-line', entityIds: ['s_legF_ti', 's_top_b'] },
+      { id: 'c_spol_lBto', kind: 'point-on-line', entityIds: ['s_legB_to', 's_top_b'] },
+      { id: 'c_spol_lBtm', kind: 'point-on-line', entityIds: ['s_legB_tm', 's_top_b'] },
+      { id: 'c_spol_lBti', kind: 'point-on-line', entityIds: ['s_legB_ti', 's_top_b'] },
+      { id: 'c_spol_lFti', kind: 'point-on-line', entityIds: ['s_legF_ti', 's_top_b'] },
+      { id: 'c_spol_lFtm', kind: 'point-on-line', entityIds: ['s_legF_tm', 's_top_b'] },
+      { id: 'c_spol_lFto', kind: 'point-on-line', entityIds: ['s_legF_to', 's_top_b'] },
+      { id: 'c_sdist_ohB', kind: 'distance', entityIds: ['s_top_bl', 's_legB_to'], value: OVERHANG },
+      { id: 'c_sdist_ohF', kind: 'distance', entityIds: ['s_legF_to', 's_top_br'], value: OVERHANG },
+      { id: 'c_sv_lBo', kind: 'vertical', entityIds: ['s_legB_o'] },
+      { id: 'c_sv_lBm', kind: 'vertical', entityIds: ['s_legB_m'] },
+      { id: 'c_sv_lBi', kind: 'vertical', entityIds: ['s_legB_i'] },
+      { id: 'c_sv_lFi', kind: 'vertical', entityIds: ['s_legF_i'] },
+      { id: 'c_sv_lFm', kind: 'vertical', entityIds: ['s_legF_m'] },
+      { id: 'c_sv_lFo', kind: 'vertical', entityIds: ['s_legF_o'] },
+      { id: 'c_sh_lBb1', kind: 'horizontal', entityIds: ['s_legB_b1'] },
+      { id: 'c_sh_lBb2', kind: 'horizontal', entityIds: ['s_legB_b2'] },
+      { id: 'c_sh_lFb1', kind: 'horizontal', entityIds: ['s_legF_b1'] },
+      { id: 'c_sh_lFb2', kind: 'horizontal', entityIds: ['s_legF_b2'] },
+      { id: 'c_seq_lBb2', kind: 'equal', entityIds: ['s_legB_b2', 's_legB_b1'] },
+      { id: 'c_seq_lFb1', kind: 'equal', entityIds: ['s_legF_b1', 's_legB_b1'] },
+      { id: 'c_seq_lFb2', kind: 'equal', entityIds: ['s_legF_b2', 's_legB_b1'] },
+      { id: 'c_sh_sfloor', kind: 'horizontal', entityIds: ['f_legL_bo', 's_legB_bo'] },
+      { id: 'c_sh_sfloorF', kind: 'horizontal', entityIds: ['s_legB_bo', 's_legF_bo'] },
+      { id: 'c_spol_urbl', kind: 'point-on-line', entityIds: ['s_ur_bl', 's_legB_i'] },
+      { id: 'c_spol_urbr', kind: 'point-on-line', entityIds: ['s_ur_br', 's_legF_i'] },
+      { id: 'c_sh_urb', kind: 'horizontal', entityIds: ['s_ur_b'] },
+      { id: 'c_sh_urLink', kind: 'horizontal', entityIds: ['f_ur_bl', 's_ur_bl'] },
+      { id: 'c_spol_lrtl', kind: 'point-on-line', entityIds: ['s_lr_tl', 's_legB_i'] },
+      { id: 'c_spol_lrtr', kind: 'point-on-line', entityIds: ['s_lr_tr', 's_legF_i'] },
+      { id: 'c_sh_lrt', kind: 'horizontal', entityIds: ['s_lr_t'] },
+      { id: 'c_sh_lrtLink', kind: 'horizontal', entityIds: ['f_lr_tl', 's_lr_tl'] },
+      { id: 'c_spol_lrbl', kind: 'point-on-line', entityIds: ['s_lr_bl', 's_legB_i'] },
+      { id: 'c_spol_lrbr', kind: 'point-on-line', entityIds: ['s_lr_br', 's_legF_i'] },
+      { id: 'c_sh_lrb', kind: 'horizontal', entityIds: ['s_lr_b'] },
+      { id: 'c_sh_lrbLink', kind: 'horizontal', entityIds: ['f_lr_bl', 's_lr_bl'] },
     ],
     gridSnap: { enabled: true, step: 0.5 },
   };
 
   const cutScript = [
-    '# Parametric Shop Table — live-linked from Drawing variables!',
-    '# Drawing exports: table_w (48"), table_d (24"), table_h (30"), leg_w (3 1/2"), leg_t (1 1/2"), top_t (1 1/2")',
+    '# Parametric Shop Table (48" x 24" x 34") — 100% straight 90° miter-saw cuts!',
+    '# Drawing exports: table_w (48"), table_d (24"), table_h (34"), top_t (1 1/2"),',
+    '#                  overhang (2"), rail_h (3 1/2"), board_t (1 1/2"), shelf_h (6")',
     'leg_len = table_h - top_t',
-    'apron_long = table_w - 2 * leg_w',
-    'apron_short = table_d - 2 * leg_t',
+    'leg_mid_len = leg_len - 2 * rail_h - shelf_h',
+    'base_w = table_w - 2 * overhang',
+    'base_d = table_d - 2 * overhang',
+    'short_len = base_d - 2 * board_t',
+    'shelf_len = base_w - 2 * rail_h',
     '',
-    '# 2x4 legs (4x)',
+    '# Full-height 2x4 inner corner posts (4x, continuous floor-to-top compression)',
     "stock 2x4 8'",
-    'crosscut leg_len as leg',
+    'crosscut leg_len as leg_core',
     '',
-    '# 2x4 front & back aprons (2x)',
+    '# Laminated 2x4 jack-stud spacers between upper & lower long rails (4x)',
     "stock 2x4 8'",
-    'crosscut apron_long as long_apron',
+    'crosscut leg_mid_len as leg_mid',
     '',
-    '# 2x4 left & right side aprons (2x)',
+    '# Laminated 2x4 feet directly under lower long rails down to Y = 0 (4x)',
     "stock 2x4 8'",
-    'crosscut apron_short as short_apron',
+    'crosscut shelf_h as leg_foot',
     '',
-    '# 2x6 tabletop planks (4x, spanning 48" x 24")',
-    "stock 2x6 8'",
-    'crosscut table_w as top_plank',
+    '# Upper & lower front/back 2x4 long rails (4x, bearing directly on jack-studs)',
+    "stock 2x4 8'",
+    'crosscut base_w as long_rail',
+    '',
+    '# Upper & lower left, center & right 2x4 cross-rails (6x, including center cross-braces)',
+    "stock 2x4 8'",
+    'crosscut short_len as short_rail',
+    '',
+    '# Doubled 3/4" ply/MDF tabletop (1x, solid gap-free top with 2" perimeter overhang)',
+    'stock 1.5"x24" 8\'',
+    'crosscut table_w as tabletop',
+    '',
+    '# 3/4" plywood lower shelf resting cleanly on the 3 lower cross-rails (1x)',
+    'stock 0.75"x17" 8\'',
+    'crosscut shelf_len as lower_shelf',
   ].join('\n');
 
   // Orientations:
-  // - leg: local X (length 28.5") -> world Y, local Z (width 3.5") -> world X, local Y (thickness 1.5") -> world Z
+  // - leg_core / leg_mid / leg_foot: local X (length) -> world +Y, local Y (1.5") -> world +Z, local Z (3.5") -> world +X
   const qLeg = quatMultiply(Q_RZ_90, Q_RX_90);
-  // - long_apron: local X (41") -> world X, local Z (3.5") -> world Y, local Y (1.5") -> world Z
-  const qLongApron = Q_RX_90;
-  // - short_apron: local X (21") -> world Z, local Z (3.5") -> world Y, local Y (1.5") -> world X
-  const qShortApron = quatMultiply(Q_RY_90, Q_RX_90);
-  // - top_plank: flat (local X 48" -> world X, local Y 1.5" -> world Y, local Z 5.5" -> world Z)
-  const qTopPlank = Q_IDENTITY;
+  // - long_rail: local X (44") -> world +X, local Y (1.5") -> world +Z, local Z (3.5") -> world -Y
+  const qLongRail = Q_RX_90;
+  // - short_rail: local X (17") -> world -Z, local Y (1.5") -> world +X, local Z (3.5") -> world -Y
+  const qShortRail = quatMultiply(Q_RY_90, Q_RX_90);
+  // - tabletop / lower_shelf: flat (local X -> world +X, local Y -> world +Y, local Z -> world +Z)
+  const qFlat = Q_IDENTITY;
 
-  const legCenterY = LEG_H / 2; // 14.25"
-  const apronCenterY = LEG_H - APRON_H / 2; // 26.75"
-  const topCenterY = TABLE_H - TOP_T / 2; // 29.25"
+  const legCenterX = BASE_W / 2 - RAIL_H / 2; // 20.25" (X in [±18.5, ±22.0])
+  const outerZ = BASE_D / 2 - BOARD_T / 2; // 9.25" (Z in [±8.5, ±10.0])
+  const innerZ = BASE_D / 2 - BOARD_T - BOARD_T / 2; // 7.75" (Z in [±7.0, ±8.5])
+  const sideRailX = BASE_W / 2 - RAIL_H - BOARD_T / 2; // 17.75" (X in [±17.0, ±18.5])
 
-  const legCenterX = TABLE_W / 2 - LEG_W / 2; // 22.25"
-  const legCenterZ = TABLE_D / 2 - LEG_T / 2; // 11.25"
-  const sideApronCenterX = TABLE_W / 2 - LEG_T / 2; // 23.25"
-
-  // 4 x 2x6 (5.5" wide) planks flush with Z = -12" and Z = +12", equal 2/3" breather gaps
-  const plankZs = [-9.25, -37 / 12, 37 / 12, 9.25];
+  const legCoreCenterY = LEG_H / 2; // 16.25"
+  const legMidCenterY = LOWER_RAIL_TOP + LEG_MID_H / 2; // 19.25"
+  const legFootCenterY = SHELF_H / 2; // 3.0"
+  const upperRailCenterY = LEG_H - RAIL_H / 2; // 30.75"
+  const lowerRailCenterY = SHELF_H + RAIL_H / 2; // 7.75"
+  const topCenterY = TABLE_H - TOP_T / 2; // 33.25"
+  const shelfCenterY = LOWER_RAIL_TOP + SHELF_T / 2; // 9.875"
 
   const instances: PartInstance[] = [
-    // 4 legs
-    {
-      id: 'st-leg-fl',
-      label: 'leg (front-left)',
-      partId: 'leg',
-      position: [-legCenterX, legCenterY, legCenterZ],
-      quaternion: qLeg,
-    },
-    {
-      id: 'st-leg-fr',
-      label: 'leg (front-right)',
-      partId: 'leg',
-      position: [legCenterX, legCenterY, legCenterZ],
-      quaternion: qLeg,
-    },
-    {
-      id: 'st-leg-bl',
-      label: 'leg (back-left)',
-      partId: 'leg',
-      position: [-legCenterX, legCenterY, -legCenterZ],
-      quaternion: qLeg,
-    },
-    {
-      id: 'st-leg-br',
-      label: 'leg (back-right)',
-      partId: 'leg',
-      position: [legCenterX, legCenterY, -legCenterZ],
-      quaternion: qLeg,
-    },
-    // 4 aprons
-    {
-      id: 'st-apron-front',
-      label: 'long_apron (front)',
-      partId: 'long_apron',
-      position: [0, apronCenterY, legCenterZ],
-      quaternion: qLongApron,
-    },
-    {
-      id: 'st-apron-back',
-      label: 'long_apron (back)',
-      partId: 'long_apron',
-      position: [0, apronCenterY, -legCenterZ],
-      quaternion: qLongApron,
-    },
-    {
-      id: 'st-apron-left',
-      label: 'short_apron (left)',
-      partId: 'short_apron',
-      position: [-sideApronCenterX, apronCenterY, 0],
-      quaternion: qShortApron,
-    },
-    {
-      id: 'st-apron-right',
-      label: 'short_apron (right)',
-      partId: 'short_apron',
-      position: [sideApronCenterX, apronCenterY, 0],
-      quaternion: qShortApron,
-    },
-    // 4 tabletop planks
-    ...plankZs.map((z, idx): PartInstance => ({
-      id: `st-plank-${idx + 1}`,
-      label: `top_plank #${idx + 1}`,
-      partId: 'top_plank',
-      position: [0, topCenterY, z],
-      quaternion: qTopPlank,
-    })),
+    // 4 full-height inner corner posts (floor Y=0 to tabletop Y=32.5)
+    { id: 'st-core-fl', label: 'leg_core (front-left)', partId: 'leg_core', position: [-legCenterX, legCoreCenterY, innerZ], quaternion: qLeg },
+    { id: 'st-core-fr', label: 'leg_core (front-right)', partId: 'leg_core', position: [legCenterX, legCoreCenterY, innerZ], quaternion: qLeg },
+    { id: 'st-core-bl', label: 'leg_core (back-left)', partId: 'leg_core', position: [-legCenterX, legCoreCenterY, -innerZ], quaternion: qLeg },
+    { id: 'st-core-br', label: 'leg_core (back-right)', partId: 'leg_core', position: [legCenterX, legCoreCenterY, -innerZ], quaternion: qLeg },
+
+    // 4 jack-stud mid spacers (between lower & upper long rails, Y in [9.5, 29.0])
+    { id: 'st-mid-fl', label: 'leg_mid (front-left)', partId: 'leg_mid', position: [-legCenterX, legMidCenterY, outerZ], quaternion: qLeg },
+    { id: 'st-mid-fr', label: 'leg_mid (front-right)', partId: 'leg_mid', position: [legCenterX, legMidCenterY, outerZ], quaternion: qLeg },
+    { id: 'st-mid-bl', label: 'leg_mid (back-left)', partId: 'leg_mid', position: [-legCenterX, legMidCenterY, -outerZ], quaternion: qLeg },
+    { id: 'st-mid-br', label: 'leg_mid (back-right)', partId: 'leg_mid', position: [legCenterX, legMidCenterY, -outerZ], quaternion: qLeg },
+
+    // 4 feet (under lower long rails, Y in [0, 6.0])
+    { id: 'st-foot-fl', label: 'leg_foot (front-left)', partId: 'leg_foot', position: [-legCenterX, legFootCenterY, outerZ], quaternion: qLeg },
+    { id: 'st-foot-fr', label: 'leg_foot (front-right)', partId: 'leg_foot', position: [legCenterX, legFootCenterY, outerZ], quaternion: qLeg },
+    { id: 'st-foot-bl', label: 'leg_foot (back-left)', partId: 'leg_foot', position: [-legCenterX, legFootCenterY, -outerZ], quaternion: qLeg },
+    { id: 'st-foot-br', label: 'leg_foot (back-right)', partId: 'leg_foot', position: [legCenterX, legFootCenterY, -outerZ], quaternion: qLeg },
+
+    // 4 long rails (upper & lower front/back, spanning 44" between outer corners)
+    { id: 'st-lrail-uf', label: 'long_rail (upper front)', partId: 'long_rail', position: [0, upperRailCenterY, outerZ], quaternion: qLongRail },
+    { id: 'st-lrail-ub', label: 'long_rail (upper back)', partId: 'long_rail', position: [0, upperRailCenterY, -outerZ], quaternion: qLongRail },
+    { id: 'st-lrail-lf', label: 'long_rail (lower front)', partId: 'long_rail', position: [0, lowerRailCenterY, outerZ], quaternion: qLongRail },
+    { id: 'st-lrail-lb', label: 'long_rail (lower back)', partId: 'long_rail', position: [0, lowerRailCenterY, -outerZ], quaternion: qLongRail },
+
+    // 6 short rails (upper & lower left, center cross-brace, and right)
+    { id: 'st-srail-ul', label: 'short_rail (upper left)', partId: 'short_rail', position: [-sideRailX, upperRailCenterY, 0], quaternion: qShortRail },
+    { id: 'st-srail-uc', label: 'short_rail (upper center)', partId: 'short_rail', position: [0, upperRailCenterY, 0], quaternion: qShortRail },
+    { id: 'st-srail-ur', label: 'short_rail (upper right)', partId: 'short_rail', position: [sideRailX, upperRailCenterY, 0], quaternion: qShortRail },
+    { id: 'st-srail-ll', label: 'short_rail (lower left)', partId: 'short_rail', position: [-sideRailX, lowerRailCenterY, 0], quaternion: qShortRail },
+    { id: 'st-srail-lc', label: 'short_rail (lower center)', partId: 'short_rail', position: [0, lowerRailCenterY, 0], quaternion: qShortRail },
+    { id: 'st-srail-lr', label: 'short_rail (lower right)', partId: 'short_rail', position: [sideRailX, lowerRailCenterY, 0], quaternion: qShortRail },
+
+    // Solid doubled tabletop (48" x 24" x 1.5") & 3/4" lower shelf (37" x 17" x 0.75")
+    { id: 'st-tabletop', label: 'tabletop', partId: 'tabletop', position: [0, topCenterY, 0], quaternion: qFlat },
+    { id: 'st-lower-shelf', label: 'lower_shelf', partId: 'lower_shelf', position: [0, shelfCenterY, 0], quaternion: qFlat },
   ];
+
+  // Permanent Assembly Constraints locking left & right corners + cross-rails + top/shelf
+  // so resizing table_w in Drawing replays cleanly with 0 interferences!
+  const rightEndRail = (instanceId: string) => ({
+    instanceId,
+    origin: 'cut' as const,
+    localNormal: [1, 0, 0] as [number, number, number],
+    localCentroid: [BASE_W / 2, 0, 0] as [number, number, number],
+    localNormalizedCentroid: [1, 0, 0] as [number, number, number],
+  });
+  const leftEndRail = (instanceId: string) => ({
+    instanceId,
+    origin: 'stock' as const,
+    localNormal: [-1, 0, 0] as [number, number, number],
+    localCentroid: [-BASE_W / 2, 0, 0] as [number, number, number],
+    localNormalizedCentroid: [-1, 0, 0] as [number, number, number],
+  });
+  const legRightFace = (instanceId: string) => ({
+    instanceId,
+    origin: 'stock' as const,
+    localNormal: [0, 0, 1] as [number, number, number],
+    localCentroid: [0, 0, RAIL_H / 2] as [number, number, number],
+    localNormalizedCentroid: [0, 0, 1] as [number, number, number],
+  });
+  const legLeftFace = (instanceId: string) => ({
+    instanceId,
+    origin: 'stock' as const,
+    localNormal: [0, 0, -1] as [number, number, number],
+    localCentroid: [0, 0, -RAIL_H / 2] as [number, number, number],
+    localNormalizedCentroid: [0, 0, -1] as [number, number, number],
+  });
+
+  const constraints: AssemblyConstraint[] = [
+    // Right corner flush with long_rail right ends (+X)
+    { id: 'st-c-core-fr', kind: 'flush', source: legRightFace('st-core-fr'), target: rightEndRail('st-lrail-uf') },
+    { id: 'st-c-mid-fr', kind: 'flush', source: legRightFace('st-mid-fr'), target: rightEndRail('st-lrail-uf') },
+    { id: 'st-c-foot-fr', kind: 'flush', source: legRightFace('st-foot-fr'), target: rightEndRail('st-lrail-lf') },
+    { id: 'st-c-core-br', kind: 'flush', source: legRightFace('st-core-br'), target: rightEndRail('st-lrail-ub') },
+    { id: 'st-c-mid-br', kind: 'flush', source: legRightFace('st-mid-br'), target: rightEndRail('st-lrail-ub') },
+    { id: 'st-c-foot-br', kind: 'flush', source: legRightFace('st-foot-br'), target: rightEndRail('st-lrail-lb') },
+    // Right short rails mated against right leg_core inner face (-X)
+    {
+      id: 'st-c-srail-ur',
+      kind: 'mate',
+      source: {
+        instanceId: 'st-srail-ur',
+        origin: 'stock',
+        localNormal: [0, 1, 0],
+        localCentroid: [0, BOARD_T / 2, 0],
+        localNormalizedCentroid: [0, 1, 0],
+      },
+      target: legLeftFace('st-core-fr'),
+    },
+    {
+      id: 'st-c-srail-lr',
+      kind: 'mate',
+      source: {
+        instanceId: 'st-srail-lr',
+        origin: 'stock',
+        localNormal: [0, 1, 0],
+        localCentroid: [0, BOARD_T / 2, 0],
+        localNormalizedCentroid: [0, 1, 0],
+      },
+      target: legLeftFace('st-core-fr'),
+    },
+
+    // Left corner flush with long_rail left ends (-X)
+    { id: 'st-c-core-fl', kind: 'flush', source: legLeftFace('st-core-fl'), target: leftEndRail('st-lrail-uf') },
+    { id: 'st-c-mid-fl', kind: 'flush', source: legLeftFace('st-mid-fl'), target: leftEndRail('st-lrail-uf') },
+    { id: 'st-c-foot-fl', kind: 'flush', source: legLeftFace('st-foot-fl'), target: leftEndRail('st-lrail-lf') },
+    { id: 'st-c-core-bl', kind: 'flush', source: legLeftFace('st-core-bl'), target: leftEndRail('st-lrail-ub') },
+    { id: 'st-c-mid-bl', kind: 'flush', source: legLeftFace('st-mid-bl'), target: leftEndRail('st-lrail-ub') },
+    { id: 'st-c-foot-bl', kind: 'flush', source: legLeftFace('st-foot-bl'), target: leftEndRail('st-lrail-lb') },
+    // Left short rails mated against left leg_core inner face (+X)
+    {
+      id: 'st-c-srail-ul',
+      kind: 'mate',
+      source: {
+        instanceId: 'st-srail-ul',
+        origin: 'stock',
+        localNormal: [0, -1, 0],
+        localCentroid: [0, -BOARD_T / 2, 0],
+        localNormalizedCentroid: [0, -1, 0],
+      },
+      target: legRightFace('st-core-fl'),
+    },
+    {
+      id: 'st-c-srail-ll',
+      kind: 'mate',
+      source: {
+        instanceId: 'st-srail-ll',
+        origin: 'stock',
+        localNormal: [0, -1, 0],
+        localCentroid: [0, -BOARD_T / 2, 0],
+        localNormalizedCentroid: [0, -1, 0],
+      },
+      target: legRightFace('st-core-fl'),
+    },
+
+    // Tabletop seated on upper front long_rail, lower shelf seated on lower center short_rail
+    {
+      id: 'st-c-top-on-frame',
+      kind: 'mate',
+      source: {
+        instanceId: 'st-tabletop',
+        origin: 'stock',
+        localNormal: [0, -1, 0],
+        localCentroid: [0, -TOP_T / 2, 0],
+        localNormalizedCentroid: [0, -1, 0],
+      },
+      target: {
+        instanceId: 'st-lrail-uf',
+        origin: 'stock',
+        localNormal: [0, 0, -1],
+        localCentroid: [0, 0, -RAIL_H / 2],
+        localNormalizedCentroid: [0, 0, -1],
+      },
+    },
+    {
+      id: 'st-c-shelf-on-rail',
+      kind: 'mate',
+      source: {
+        instanceId: 'st-lower-shelf',
+        origin: 'stock',
+        localNormal: [0, -1, 0],
+        localCentroid: [0, -SHELF_T / 2, 0],
+        localNormalizedCentroid: [0, -1, 0],
+      },
+      target: {
+        instanceId: 'st-srail-lc',
+        origin: 'stock',
+        localNormal: [0, 0, -1],
+        localCentroid: [0, 0, -RAIL_H / 2],
+        localNormalizedCentroid: [0, 0, -1],
+      },
+    },
+  ];
+
+  // Sanity reference check kept explicit for readability:
+  void SHORT_LEN;
+  void SHELF_LEN;
 
   return {
     schemaVersion: 1,
     name: 'Parametric Shop Table',
     settings: createStandardSettings(),
     cutScript,
-    assembly: { instances },
+    assembly: { instances, constraints },
     drawing,
   };
 }
 
 // ---------------------------------------------------------------------------
-// 3. Z-Brace Barn Gate (32" × 20" opening, solver-computed L1 & A1 brace)
+// 3. Z-Brace Barn Gate (36" × 42" portrait gate, 29" × 35" opening, half-lap corners + 1x6 pickets)
 // ---------------------------------------------------------------------------
 
 function buildZBraceGateProject(): ProjectFile {
-  const L = 32;
-  const H = 20;
-  const W = 3.5;
+  const L = 29; // opening_w
+  const H = 35; // opening_h
+  const W = 3.5; // frame_w (2x4 actual width)
+  const T = 1.5; // 2x4 actual thickness
+  const PICKET_T = 0.75; // 1x6 actual thickness
+  const PICKET_W = 5.5; // 1x6 actual width
+  const GATE_W = L + 2 * W; // 36"
+  const GATE_H = H + 2 * W; // 42"
 
-  // Exact analytical diagonal brace geometry
+  // Exact analytical diagonal brace geometry (A1 ≈ 35.23° — safe on every miter saw!)
   const diag = Math.hypot(L, H);
   const phi = Math.atan2(H, L);
-  const theta = phi + Math.asin(W / diag); // brace grain angle above horizontal (~37.3273°)
+  const theta = phi + Math.asin(W / diag); // brace grain angle above horizontal (~54.772°)
   const thetaDeg = (theta * 180) / Math.PI;
-  const l1Val = Math.sqrt(L * L + H * H - W * W); // ~37.57326"
-  const a1Val = 90 - thetaDeg; // ~52.67266°
+  const l1Val = Math.sqrt(L * L + H * H - W * W); // ~45.3183"
+  const a1Val = 90 - thetaDeg; // ~35.2278°
 
-  const xTop = H / Math.tan(theta); // ~26.22157"
-  const xBot = L - xTop; // ~5.77843"
-  const projX = l1Val * Math.cos(theta); // ~29.87810"
-  const projY = l1Val * Math.sin(theta); // ~22.78348"
+  const xTop = H / Math.tan(theta); // ~24.7176"
+  const xBot = L - xTop; // ~4.2824"
+  const projX = l1Val * Math.cos(theta);
+  const projY = l1Val * Math.sin(theta);
 
   const drawing: DrawingDocument = {
     points: [
@@ -396,12 +650,12 @@ function buildZBraceGateProject(): ProjectFile {
       { id: 'pProj', x: projX, y: projY },
     ],
     lines: [
-      // Frame opening rectangle (32" × 20")
+      // Frame opening rectangle (29" × 35")
       { id: 'open-bot', p1Id: 'pBL', p2Id: 'pBR' },
       { id: 'open-right', p1Id: 'pBR', p2Id: 'pTR' },
       { id: 'open-top', p1Id: 'pTR', p2Id: 'pTL' },
       { id: 'open-left', p1Id: 'pTL', p2Id: 'pBL' },
-      // Diagonal 2x4 brace polygon
+      // Diagonal 2x4 brace polygon (bottom-left hinge corner -> top-right latch corner)
       { id: 'brace-bot', p1Id: 'pBL', p2Id: 'pB1' },
       { id: 'brace-right', p1Id: 'pB1', p2Id: 'pTR' },
       { id: 'brace-top', p1Id: 'pTR', p2Id: 'pT1' },
@@ -413,9 +667,15 @@ function buildZBraceGateProject(): ProjectFile {
     texts: [
       {
         id: 't_gate',
-        x: 1,
-        y: 25.5,
-        text: 'Z-BRACE GATE OPENING (32" × 20") — LIVE L1 & A1',
+        x: -1,
+        y: 40.5,
+        text: 'Z-BRACE BARN GATE (36" × 42" · 29" × 35" OPENING)',
+      },
+      {
+        id: 't_hinge',
+        x: -1,
+        y: 37.8,
+        text: 'HINGES LEFT — BRACE IN COMPRESSION',
       },
     ],
     constraints: [
@@ -430,7 +690,7 @@ function buildZBraceGateProject(): ProjectFile {
         entityIds: ['open-bot'],
         value: L,
         name: 'opening_w',
-        labelOffset: { dx: 0, dy: -2.5 },
+        labelOffset: { dx: 0, dy: -2.8 },
       },
       {
         id: 'open-h',
@@ -459,7 +719,7 @@ function buildZBraceGateProject(): ProjectFile {
         value: l1Val,
         driven: true,
         name: 'L1',
-        labelOffset: { dx: -3.2, dy: 2.8 },
+        labelOffset: { dx: -3.5, dy: 2.5 },
       },
       {
         id: 'c_A1',
@@ -468,43 +728,70 @@ function buildZBraceGateProject(): ProjectFile {
         value: a1Val,
         driven: true,
         name: 'A1',
-        labelOffset: { dx: -4.2, dy: 3.0 },
+        labelOffset: { dx: -3.8, dy: 2.4 },
       },
     ],
     gridSnap: { enabled: true, step: 0.25 },
   };
 
   const cutScript = [
-    '# Z-Brace Barn Gate — diagonal brace driven live by Drawing solver (L1, A1)',
-    '# Frame opening: opening_w (32") x opening_h (20"), 2x4 frame width: frame_w (3 1/2")',
+    '# Z-Brace Barn Gate (36" W x 42" H) — half-lap 2x4 frame + 1x6 front pickets',
+    '# Drawing exports: opening_w (29"), opening_h (35"), frame_w (3 1/2"), L1 (~45.32"), A1 (~35.23°)',
     'rail_len = opening_w + 2 * frame_w',
+    'gate_h = opening_h + 2 * frame_w',
     '',
-    '# Top & bottom horizontal 2x4 rails (39" long)',
+    '# Top & bottom horizontal 2x4 rails (36" long) with 3/4" corner half-laps',
     "stock 2x4 8'",
     'crosscut rail_len as rail',
+    'select rail',
+    'dado 0" width frame_w depth 3/4"',
+    'dado 0" width frame_w depth 3/4" from right',
     '',
-    '# Left & right vertical 2x4 stiles (20" tall)',
+    '# Left (hinge) & right (latch) vertical 2x4 stiles (42" tall) with 3/4" corner half-laps',
     "stock 2x4 8'",
-    'crosscut opening_h as stile',
+    'crosscut gate_h as stile',
+    'select stile',
+    'dado 0" width frame_w depth 3/4"',
+    'dado 0" width frame_w depth 3/4" from right',
     '',
-    '# Solver-computed diagonal 2x4 Z-brace (long-point L1 ~ 37.573", miter A1 ~ 52.67°)',
+    '# Compression diagonal 2x4 brace (A1 ~ 35.23° — safe on every miter saw!)',
+    '# Shop tip: dry-fit the half-lap frame dead-square first, then scribe-fit the brace in place.',
     "stock 2x4 8'",
     'trim left 0" miter A1',
     'crosscut L1 miter A1 as brace',
+    '',
+    '# 6 vertical 1x6 front pickets (42" tall) tying the frame & diagonal brace in-plane',
+    "stock 1x6 8'",
+    'crosscut gate_h as picket',
   ].join('\n');
 
-  // Gate stands upright in XY plane on Y = 0 (Z in [-0.75, +0.75]):
-  // - Bottom rail: Y in [0, 3.5], X in [-19.5, +19.5]
-  // - Top rail:    Y in [23.5, 27.0], X in [-19.5, +19.5]
-  // - Left stile:  X in [-19.5, -16.0], Y in [3.5, 23.5]
-  // - Right stile: X in [+16.0, +19.5], Y in [3.5, 23.5]
-  // - Brace:       centered in opening [0, 13.5, 0], rotated R_z(+theta) * R_x(+90°)
+  // Gate stands upright in XY plane on Y = 0:
+  // - Frame & brace occupy Z in [-0.75, +0.75]:
+  //   - Rails:  local +Y -> world +Z (half-lap cheek in back Z in [-0.75, 0], pocket in front [0, +0.75])
+  //   - Stiles: local +Y -> world -Z (half-lap cheek in front Z in [0, +0.75], pocket in back [-0.75, 0])
+  //   - Brace:  centered in 29" x 35" opening at [0, 21.0, 0]
+  // - 6 vertical 1x6 front pickets occupy Z in [+0.75, +1.50] across X in [-18, +18]
   const qRail = Q_RX_90;
-  const qStile = quatMultiply(Q_RZ_90, Q_RX_90);
+  const qStile = quatMultiply(Q_RY_180, quatMultiply(Q_RZ_90, Q_RX_90));
   const qBrace = quatMultiply(quatFromAxisAngle(0, 0, 1, thetaDeg), Q_RX_90);
+  const qPicket = quatMultiply(Q_RZ_90, Q_RX_90);
 
-  const openingCenterY = W + H / 2; // 13.5"
-  const stileCenterX = L / 2 + W / 2; // 17.75"
+  const openingCenterY = W + H / 2; // 21.0"
+  const stileCenterX = L / 2 + W / 2; // 16.25"
+  const picketCount = 6;
+  const picketGap = (GATE_W - picketCount * PICKET_W) / (picketCount - 1); // 0.6"
+  const picketCenterZ = T / 2 + PICKET_T / 2; // 1.125"
+
+  const picketInstances: PartInstance[] = Array.from({ length: picketCount }, (_, idx) => {
+    const x = -GATE_W / 2 + PICKET_W / 2 + idx * (PICKET_W + picketGap);
+    return {
+      id: `zb-picket-${idx + 1}`,
+      label: `picket #${idx + 1}`,
+      partId: 'picket',
+      position: [x, GATE_H / 2, picketCenterZ],
+      quaternion: qPicket,
+    };
+  });
 
   const instances: PartInstance[] = [
     {
@@ -523,25 +810,147 @@ function buildZBraceGateProject(): ProjectFile {
     },
     {
       id: 'zb-stile-left',
-      label: 'stile (left)',
+      label: 'stile (left — hinge side)',
       partId: 'stile',
       position: [-stileCenterX, openingCenterY, 0],
       quaternion: qStile,
     },
     {
       id: 'zb-stile-right',
-      label: 'stile (right)',
+      label: 'stile (right — latch side)',
       partId: 'stile',
       position: [stileCenterX, openingCenterY, 0],
       quaternion: qStile,
     },
     {
       id: 'zb-brace',
-      label: 'brace (diagonal)',
+      label: 'brace (diagonal — compression)',
       partId: 'brace',
       position: [0, openingCenterY, 0],
       quaternion: qBrace,
     },
+    ...picketInstances,
+  ];
+
+  // Permanent Assembly Constraints mating half-lapped frame corners & front pickets cleanly
+  const railFrontFace = {
+    instanceId: 'zb-rail-bottom',
+    origin: 'stock' as const,
+    localNormal: [0, 1, 0] as [number, number, number],
+    localCentroid: [0, T / 2, 0] as [number, number, number],
+    localNormalizedCentroid: [0, 1, 0] as [number, number, number],
+  };
+
+  const constraints: AssemblyConstraint[] = [
+    // Left stile outer edge (-X = local +Z) flush with bottom rail left end (-X = local -X)
+    {
+      id: 'zb-c-stileL-x',
+      kind: 'flush',
+      source: {
+        instanceId: 'zb-stile-left',
+        origin: 'stock',
+        localNormal: [0, 0, 1],
+        localCentroid: [0, 0, W / 2],
+        localNormalizedCentroid: [0, 0, 1],
+      },
+      target: {
+        instanceId: 'zb-rail-bottom',
+        origin: 'stock',
+        localNormal: [-1, 0, 0],
+        localCentroid: [-GATE_W / 2, -T / 4, 0],
+        localNormalizedCentroid: [-1, -0.5, 0],
+      },
+    },
+    // Right stile outer edge (+X = local -Z) flush with bottom rail right end (+X = local +X)
+    {
+      id: 'zb-c-stileR-x',
+      kind: 'flush',
+      source: {
+        instanceId: 'zb-stile-right',
+        origin: 'stock',
+        localNormal: [0, 0, -1],
+        localCentroid: [0, 0, -W / 2],
+        localNormalizedCentroid: [0, 0, -1],
+      },
+      target: {
+        instanceId: 'zb-rail-bottom',
+        origin: 'cut',
+        localNormal: [1, 0, 0],
+        localCentroid: [GATE_W / 2, -T / 4, 0],
+        localNormalizedCentroid: [1, -0.5, 0],
+      },
+    },
+    // Left & right stile bottom ends (-Y = local -X) flush with bottom rail bottom face (-Y = local +Z)
+    {
+      id: 'zb-c-stileL-y',
+      kind: 'flush',
+      source: {
+        instanceId: 'zb-stile-left',
+        origin: 'stock',
+        localNormal: [-1, 0, 0],
+        localCentroid: [-GATE_H / 2, -T / 4, 0],
+        localNormalizedCentroid: [-1, -0.5, 0],
+      },
+      target: {
+        instanceId: 'zb-rail-bottom',
+        origin: 'stock',
+        localNormal: [0, 0, 1],
+        localCentroid: [0, 0, W / 2],
+        localNormalizedCentroid: [0, 0, 1],
+      },
+    },
+    {
+      id: 'zb-c-stileR-y',
+      kind: 'flush',
+      source: {
+        instanceId: 'zb-stile-right',
+        origin: 'stock',
+        localNormal: [-1, 0, 0],
+        localCentroid: [-GATE_H / 2, -T / 4, 0],
+        localNormalizedCentroid: [-1, -0.5, 0],
+      },
+      target: {
+        instanceId: 'zb-rail-bottom',
+        origin: 'stock',
+        localNormal: [0, 0, 1],
+        localCentroid: [0, 0, W / 2],
+        localNormalizedCentroid: [0, 0, 1],
+      },
+    },
+    // Top rail top face (+Y = local -Z) flush with left stile top end (+Y = local +X)
+    {
+      id: 'zb-c-railT-y',
+      kind: 'flush',
+      source: {
+        instanceId: 'zb-rail-top',
+        origin: 'stock',
+        localNormal: [0, 0, -1],
+        localCentroid: [0, 0, -W / 2],
+        localNormalizedCentroid: [0, 0, -1],
+      },
+      target: {
+        instanceId: 'zb-stile-left',
+        origin: 'cut',
+        localNormal: [1, 0, 0],
+        localCentroid: [GATE_H / 2, -T / 4, 0],
+        localNormalizedCentroid: [1, -0.5, 0],
+      },
+    },
+    // All 6 vertical 1x6 front pickets mated flush onto the front face of the gate frame
+    ...picketInstances.map(
+      (picket, idx): AssemblyConstraint => ({
+        id: `zb-c-picket-${idx + 1}`,
+        kind: 'mate',
+        source: {
+          instanceId: picket.id,
+          origin: 'stock',
+          localNormal: [0, -1, 0],
+          localCentroid: [0, -PICKET_T / 2, 0],
+          localNormalizedCentroid: [0, -1, 0],
+        },
+        target: railFrontFace,
+      }),
+    ),
   ];
 
   return {
@@ -549,7 +958,7 @@ function buildZBraceGateProject(): ProjectFile {
     name: 'Z-Brace Barn Gate',
     settings: createStandardSettings(),
     cutScript,
-    assembly: { instances },
+    assembly: { instances, constraints },
     drawing,
   };
 }
@@ -1716,19 +2125,19 @@ export const GALLERY_PROJECTS: readonly GalleryProjectEntry[] = [
   {
     id: 'sawhorse',
     title: 'Stackable Sawhorse',
-    subtitle: '2x4 I-beam shop sawhorse · 3 boards',
+    subtitle: '30" 2x4 I-beam shop sawhorse · 3 boards',
     description:
-      'Classic 2x4 I-beam sawhorse with 15° beveled splay legs, opposite-mitered gussets, and a 3-board 8\' cut list.',
-    tags: ['Bevel Cuts', 'Miters', '3D Assembly'],
+      'Stackable 30" 2x4 I-beam sawhorse with parallel 15° beveled legs, 4 symmetric opposite-mitered gussets, side-elevation Drawing, and a 3-board 8\' cut list.',
+    tags: ['Bevel Cuts', 'Miters', 'Drawing', '3D Assembly'],
     initialMode: 'assembly',
     project: DEFAULT_SAWHORSE_PROJECT,
   },
   {
     id: 'shop-table',
     title: 'Parametric Shop Table',
-    subtitle: '48" × 24" × 30" framing table · parametric Drawing → Cut DSL',
+    subtitle: '48" × 24" × 34" jack-stud workbench · 100% straight 90° cuts',
     description:
-      'Named 2D Drawing dimensions drive Cut DSL arithmetic for 2x4 legs, aprons, and a 2x6 plank tabletop.',
+      'Laminated 2x4 jack-stud corner legs, doubled solid tabletop with 2" clamping overhang, center cross-braces, and lower shelf driven live from Drawing variables.',
     tags: ['Drawing', 'Named Variables', 'Arithmetic', 'Assembly'],
     initialMode: 'drawing',
     project: buildShopTableProject(),
@@ -1736,10 +2145,10 @@ export const GALLERY_PROJECTS: readonly GalleryProjectEntry[] = [
   {
     id: 'z-brace-gate',
     title: 'Z-Brace Barn Gate',
-    subtitle: 'Framed 2x4 panel with solver-computed diagonal brace',
+    subtitle: '36" × 42" half-lap 2x4 gate with 1x6 pickets & 35.2° compression brace',
     description:
-      '2D geometric solver computes exact diagonal brace long-point length (L1) and miter angle (A1) live into the Cut DSL.',
-    tags: ['Drawing', 'L1/A1 Export', 'Diagonal Miter', 'Assembly'],
+      'Portrait 36" × 42" barn gate with 3/4" corner half-laps, 6 vertical 1x6 front pickets, and solver-computed diagonal brace (L1 & miter-saw-safe A1 = 35.23°).',
+    tags: ['Drawing', 'Half-Lap', 'L1/A1 Export', 'Assembly'],
     initialMode: 'drawing',
     project: buildZBraceGateProject(),
   },

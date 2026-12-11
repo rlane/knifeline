@@ -278,30 +278,30 @@ describe('Headless end-to-end CAD pipeline integration', () => {
     // 3. Store orphan-part protection on transient DSL syntax error
     const store = useProjectStore.getState();
     const initialInstances = store.instances;
-    expect(initialInstances).toHaveLength(9);
+    expect(initialInstances).toHaveLength(11);
 
-    // Break DSL with a malformed `as` clause on the leg_a line
+    // Break DSL with a malformed `as` clause on the leg line
     const brokenDsl = DEFAULT_SAWHORSE_DSL.replace(
-      'crosscut 31 3/4" bevel 15 as leg_a',
-      'crosscut 31 3/4" bevel 15 as',
+      'crosscut 29.9073" bevel 15 as leg',
+      'crosscut 29.9073" bevel 15 as',
     );
     store.setCutScript(brokenDsl);
 
     const brokenState = useProjectStore.getState();
     expect(brokenState.evaluation.diagnostics.length).toBeGreaterThan(0);
-    expect(brokenState.isPartOrphaned('leg_a')).toBe(true);
-    // All 9 assembly instances remain intact (including both leg_a instances)
-    expect(brokenState.instances).toHaveLength(9);
-    expect(brokenState.instances.filter((i) => i.partId === 'leg_a')).toHaveLength(2);
+    expect(brokenState.isPartOrphaned('leg')).toBe(true);
+    // All 11 assembly instances remain intact (including all 4 leg instances)
+    expect(brokenState.instances).toHaveLength(11);
+    expect(brokenState.instances.filter((i) => i.partId === 'leg')).toHaveLength(4);
     // Cached geometry remains resolvable while orphaned
-    expect(brokenState.getResolvedPart('leg_a')?.dimensions.length).toBeCloseTo(31.75, 5);
+    expect(brokenState.getResolvedPart('leg')?.dimensions.length).toBeCloseTo(29.9073, 4);
 
     // Restore valid default Sawhorse DSL and verify full recovery
     brokenState.setCutScript(DEFAULT_SAWHORSE_DSL);
     const recovered = useProjectStore.getState();
     expect(recovered.evaluation.diagnostics).toEqual([]);
-    expect(recovered.isPartOrphaned('leg_a')).toBe(false);
-    expect(recovered.instances).toHaveLength(9);
+    expect(recovered.isPartOrphaned('leg')).toBe(false);
+    expect(recovered.instances).toHaveLength(11);
 
     // 4. Cut-list optimization (3 × 2x4 @ 8'-0")
     const cutList = optimizeCutList(
@@ -309,7 +309,7 @@ describe('Headless end-to-end CAD pipeline integration', () => {
       recovered.instances,
       recovered.settings.kerf,
     );
-    assertCutListInvariants(cutList, 9);
+    assertCutListInvariants(cutList, 11);
 
     const bom2x4 = cutList.bom.find((b) => b.stockLabel === '2x4');
     expect(bom2x4).toBeDefined();
@@ -330,14 +330,14 @@ describe('Headless end-to-end CAD pipeline integration', () => {
     // Reload round-tripped file into store
     useProjectStore.getState().loadProjectFile(reparsed, 'sawhorse.knifeline.json', null);
     expect(useProjectStore.getState().isDirty).toBe(false);
-    expect(useProjectStore.getState().instances).toHaveLength(9);
+    expect(useProjectStore.getState().instances).toHaveLength(11);
 
     // 6. PDF composition
     const doc = generatePlanPdf({
       projectName: reparsed.name,
       kerf: reparsed.settings.kerf,
       cutList,
-      capturedViews: makeStubCapturedViews({ length: 32.5, width: 21.17, height: 32.01 }),
+      capturedViews: makeStubCapturedViews({ length: 32, width: 20, height: 30 }),
       date: new Date('2026-12-07T12:00:00Z'),
     });
     const rawPdf = doc.output();
@@ -350,8 +350,7 @@ describe('Headless end-to-end CAD pipeline integration', () => {
     expect(decodedPdf).toContain('2x4');
     expect(decodedPdf).toContain("8'-0\"");
     expect(decodedPdf).toContain('crossmember');
-    expect(decodedPdf).toContain('leg_a');
-    expect(decodedPdf).toContain('leg_b');
+    expect(decodedPdf).toContain('leg');
     expect(decodedPdf).toContain('gusset');
     expect(decodedPdf).toContain('Board #1');
   });

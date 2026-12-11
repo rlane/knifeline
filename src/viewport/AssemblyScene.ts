@@ -2129,6 +2129,10 @@ export class AssemblyScene {
     if (!this.hoveredConstraint || !this.state) return;
 
     const constraint = this.hoveredConstraint;
+    if (constraint.kind === 'fix') {
+      return;
+    }
+
     const sourceInst = this.state.instances.find(
       (i) => i.id === constraint.source.instanceId,
     );

@@ -8,9 +8,11 @@ import {
 import { computeAssemblyInterferences } from '../geometry/interference';
 import type { AssemblyConstraint, ConvexPart, PartInstance } from '../types';
 import {
+  cloneAssemblyConstraint,
   createEdgeSignature,
   createFaceSignature,
   generateAssemblyConstraintId,
+  pruneConstraintsForDeletedInstance,
   replayAssemblyConstraints,
   resolveEdgeSignature,
   resolveFaceSignature,
@@ -419,8 +421,10 @@ describe('assembly/constraints', () => {
     const swappedFace = swapAssemblyConstraint(faceC);
     expect(swappedFace.id).toBe(faceC.id);
     expect(swappedFace.kind).toBe('mate');
-    expect(swappedFace.source.instanceId).toBe('B');
-    expect(swappedFace.target.instanceId).toBe('A');
+    if (swappedFace.kind === 'mate') {
+      expect(swappedFace.source.instanceId).toBe('B');
+      expect(swappedFace.target.instanceId).toBe('A');
+    }
     // Original was not mutated
     expect(faceC.source.instanceId).toBe('A');
 
@@ -434,8 +438,10 @@ describe('assembly/constraints', () => {
     expect(edgeC.id).not.toBe(faceC.id);
     const swappedEdge = swapAssemblyConstraint(edgeC);
     expect(swappedEdge.kind).toBe('mate-edge');
-    expect(swappedEdge.source.instanceId).toBe('B');
-    expect(swappedEdge.target.instanceId).toBe('A');
+    if (swappedEdge.kind === 'mate-edge') {
+      expect(swappedEdge.source.instanceId).toBe('B');
+      expect(swappedEdge.target.instanceId).toBe('A');
+    }
   });
 
   it('accumulates lockedNormals per pass so a second face constraint never twists the first', () => {
@@ -554,5 +560,311 @@ describe('assembly/constraints', () => {
     expect(resOpposing.converged).toBe(true);
     const outBOpposing = resOpposing.instances.find((i) => i.id === 'B')!;
     expect(getWorldFaceFrame(topFace, outBOpposing).normal.y).toBeCloseTo(-1, 5);
+  });
+
+  it('keeps fixed source bit-for-bit stationary and moves unfixed target across mate, flush, parallel, and mate-edge', () => {
+    const board = evalPart(`stock 2x4 8'\ncrosscut 20" as block\n`, 'block');
+    const parts = new Map<string, ConvexPart>([['block', board]]);
+
+    const plusX = board.faces.find((f) => f.normal.x > 0.99)!;
+    const minusX = board.faces.find((f) => f.normal.x < -0.99)!;
+    const topFace = board.faces.find((f) => f.normal.y > 0.99)!;
+    const edges = extractPartEdges(board);
+    const topFrontEdge = edges.find(
+      (e) =>
+        Math.abs(e.direction.x) > 0.99 &&
+        e.midpoint.y > 0.5 &&
+        e.midpoint.z > 1.0,
+    )!;
+    const topBackEdge = edges.find(
+      (e) =>
+        Math.abs(e.direction.x) > 0.99 &&
+        e.midpoint.y > 0.5 &&
+        e.midpoint.z < -1.0,
+    )!;
+
+    // 1. Mate with fixed source S and unfixed target T -> S stays exact, T moves to mate S
+    const sMate = makeInstance('S', 'block', [10, 0.75, 0], [0, 0, 0, 1]);
+    const tMate = makeInstance('T', 'block', [60, 0.75, 0], [0, 0, 0, 1]);
+    const resMate = replayAssemblyConstraints([sMate, tMate], parts, [
+      { id: 'fix-s', kind: 'fix', instanceId: 'S' },
+      {
+        id: 'c-mate',
+        kind: 'mate',
+        source: createFaceSignature('S', board, plusX),
+        target: createFaceSignature('T', board, minusX),
+      },
+    ]);
+    expect(resMate.converged).toBe(true);
+    expect(resMate.results['fix-s']).toEqual({ status: 'ok' });
+    expect(resMate.results['c-mate']).toEqual({ status: 'ok' });
+    const outSMate = resMate.instances.find((i) => i.id === 'S')!;
+    const outTMate = resMate.instances.find((i) => i.id === 'T')!;
+    expect(outSMate.position).toEqual(sMate.position);
+    expect(outSMate.quaternion).toEqual(sMate.quaternion);
+    expect(outTMate.position[0]).toBeCloseTo(30, 4);
+
+    // 2. Flush with fixed source S and unfixed target T -> S stays exact, T moves to flush Y
+    const sFlush = makeInstance('S', 'block', [0, 5, 0], [0, 0, 0, 1]);
+    const tFlush = makeInstance('T', 'block', [30, 12, 0], [0, 0, 0, 1]);
+    const resFlush = replayAssemblyConstraints([sFlush, tFlush], parts, [
+      { id: 'fix-s', kind: 'fix', instanceId: 'S' },
+      {
+        id: 'c-flush',
+        kind: 'flush',
+        source: createFaceSignature('S', board, topFace),
+        target: createFaceSignature('T', board, topFace),
+      },
+    ]);
+    expect(resFlush.converged).toBe(true);
+    expect(resFlush.results['c-flush']).toEqual({ status: 'ok' });
+    const outSFlush = resFlush.instances.find((i) => i.id === 'S')!;
+    const outTFlush = resFlush.instances.find((i) => i.id === 'T')!;
+    expect(outSFlush.position).toEqual(sFlush.position);
+    expect(outSFlush.quaternion).toEqual(sFlush.quaternion);
+    expect(outTFlush.position[1]).toBeCloseTo(5, 4);
+
+    // 3. Parallel (opposing & codirectional) with fixed source S and tilted unfixed target T
+    const halfAngle = Math.PI / 8; // 45° around Z
+    const tiltedQuat: [number, number, number, number] = [
+      0,
+      0,
+      Math.sin(halfAngle),
+      Math.cos(halfAngle),
+    ];
+    const sPar = makeInstance('S', 'block', [0, 0.75, 0], [0, 0, 0, 1]);
+    const tPar = makeInstance('T', 'block', [30, 10, 0], tiltedQuat);
+
+    const resParCodir = replayAssemblyConstraints([sPar, tPar], parts, [
+      { id: 'fix-s', kind: 'fix', instanceId: 'S' },
+      {
+        id: 'c-par-codir',
+        kind: 'parallel',
+        source: createFaceSignature('S', board, topFace),
+        target: createFaceSignature('T', board, topFace),
+        parallelMode: 'codirectional',
+      },
+    ]);
+    expect(resParCodir.converged).toBe(true);
+    const outSParC = resParCodir.instances.find((i) => i.id === 'S')!;
+    const outTParC = resParCodir.instances.find((i) => i.id === 'T')!;
+    expect(outSParC.position).toEqual(sPar.position);
+    expect(outSParC.quaternion).toEqual(sPar.quaternion);
+    expect(getWorldFaceFrame(topFace, outTParC).normal.y).toBeCloseTo(1, 5);
+
+    const resParOpp = replayAssemblyConstraints([sPar, tPar], parts, [
+      { id: 'fix-s', kind: 'fix', instanceId: 'S' },
+      {
+        id: 'c-par-opp',
+        kind: 'parallel',
+        source: createFaceSignature('S', board, topFace),
+        target: createFaceSignature('T', board, topFace),
+        parallelMode: 'opposing',
+      },
+    ]);
+    expect(resParOpp.converged).toBe(true);
+    const outSParO = resParOpp.instances.find((i) => i.id === 'S')!;
+    const outTParO = resParOpp.instances.find((i) => i.id === 'T')!;
+    expect(outSParO.position).toEqual(sPar.position);
+    expect(outSParO.quaternion).toEqual(sPar.quaternion);
+    expect(getWorldFaceFrame(topFace, outTParO).normal.y).toBeCloseTo(-1, 5);
+
+    // 4. Mate-edge with fixed source S and unfixed target T -> S stays exact, T translates onto S's edge
+    const sEdge = makeInstance('S', 'block', [0, 0.75, 0], [0, 0, 0, 1]);
+    const tEdge = makeInstance('T', 'block', [5, 10, 20], [0, 0, 0, 1]);
+    const resEdge = replayAssemblyConstraints([sEdge, tEdge], parts, [
+      { id: 'fix-s', kind: 'fix', instanceId: 'S' },
+      {
+        id: 'c-edge',
+        kind: 'mate-edge',
+        source: createEdgeSignature('S', board, topFrontEdge.start, topFrontEdge.end),
+        target: createEdgeSignature('T', board, topBackEdge.start, topBackEdge.end),
+      },
+    ]);
+    expect(resEdge.converged).toBe(true);
+    expect(resEdge.results['c-edge']).toEqual({ status: 'ok' });
+    const outSEdge = resEdge.instances.find((i) => i.id === 'S')!;
+    const outTEdge = resEdge.instances.find((i) => i.id === 'T')!;
+    expect(outSEdge.position).toEqual(sEdge.position);
+    expect(outSEdge.quaternion).toEqual(sEdge.quaternion);
+    const worldSEdge = getWorldEdgeFrame(topFrontEdge, outSEdge);
+    const worldTEdge = getWorldEdgeFrame(topBackEdge, outTEdge);
+    expect(worldTEdge.midpoint.y).toBeCloseTo(worldSEdge.midpoint.y, 4);
+    expect(worldTEdge.midpoint.z).toBeCloseTo(worldSEdge.midpoint.z, 4);
+  });
+
+  it('propagates a multi-part chain (C -> B -> A) from a fixed anchor C when C is moved manually', () => {
+    const board = evalPart(`stock 2x4 8'\ncrosscut 20" as block\n`, 'block');
+    const parts = new Map<string, ConvexPart>([['block', board]]);
+    const plusX = board.faces.find((f) => f.normal.x > 0.99)!;
+    const minusX = board.faces.find((f) => f.normal.x < -0.99)!;
+
+    // Initial solved chain: A at 0, B at 20, C at 40, with C -> B and B -> A.
+    // Now user fixes C, manually moves C from X=40 to X=70, and replays!
+    // Even if `fix(C)` is listed last and `B -> A` is listed before `C -> B`,
+    // C must remain bit-for-bit at X=70 while B follows to X=50 and A follows to X=30.
+    const instA = makeInstance('A', 'block', [0, 0.75, 0]);
+    const instB = makeInstance('B', 'block', [20, 0.75, 0]);
+    const instC = makeInstance('C', 'block', [70, 0.75, 0]);
+
+    const constraints: AssemblyConstraint[] = [
+      {
+        id: 'c-ba',
+        kind: 'mate',
+        source: createFaceSignature('B', board, minusX),
+        target: createFaceSignature('A', board, plusX),
+      },
+      {
+        id: 'c-cb',
+        kind: 'mate',
+        source: createFaceSignature('C', board, minusX),
+        target: createFaceSignature('B', board, plusX),
+      },
+      {
+        id: 'fix-c',
+        kind: 'fix',
+        instanceId: 'C',
+      },
+    ];
+
+    const replayed = replayAssemblyConstraints(
+      [instA, instB, instC],
+      parts,
+      constraints,
+    );
+
+    expect(replayed.converged).toBe(true);
+    expect(replayed.results['fix-c']).toEqual({ status: 'ok' });
+    expect(replayed.results['c-cb']).toEqual({ status: 'ok' });
+    expect(replayed.results['c-ba']).toEqual({ status: 'ok' });
+
+    const outA = replayed.instances.find((i) => i.id === 'A')!;
+    const outB = replayed.instances.find((i) => i.id === 'B')!;
+    const outC = replayed.instances.find((i) => i.id === 'C')!;
+
+    expect(outC.position).toEqual(instC.position);
+    expect(outC.quaternion).toEqual(instC.quaternion);
+    expect(outB.position[0]).toBeCloseTo(50, 4);
+    expect(outA.position[0]).toBeCloseTo(30, 4);
+    expect(computeAssemblyInterferences(parts, replayed.instances)).toEqual([]);
+  });
+
+  it('never moves either part when both source and target are fixed, reporting ok if satisfied and conflict otherwise', () => {
+    const board = evalPart(`stock 2x4 8'\ncrosscut 20" as block\n`, 'block');
+    const parts = new Map<string, ConvexPart>([['block', board]]);
+    const plusX = board.faces.find((f) => f.normal.x > 0.99)!;
+    const minusX = board.faces.find((f) => f.normal.x < -0.99)!;
+    const edges = extractPartEdges(board);
+    const topFrontEdge = edges.find(
+      (e) =>
+        Math.abs(e.direction.x) > 0.99 &&
+        e.midpoint.y > 0.5 &&
+        e.midpoint.z > 1.0,
+    )!;
+    const topBackEdge = edges.find(
+      (e) =>
+        Math.abs(e.direction.x) > 0.99 &&
+        e.midpoint.y > 0.5 &&
+        e.midpoint.z < -1.0,
+    )!;
+
+    // Already satisfied mate: A at X=0, B at X=20 -> 'ok' and zero movement
+    const instAOk = makeInstance('A', 'block', [0, 0.75, 0]);
+    const instBOk = makeInstance('B', 'block', [20, 0.75, 0]);
+    const resOk = replayAssemblyConstraints([instAOk, instBOk], parts, [
+      { id: 'fix-a', kind: 'fix', instanceId: 'A' },
+      { id: 'fix-b', kind: 'fix', instanceId: 'B' },
+      {
+        id: 'c-mate',
+        kind: 'mate',
+        source: createFaceSignature('B', board, minusX),
+        target: createFaceSignature('A', board, plusX),
+      },
+    ]);
+    expect(resOk.converged).toBe(true);
+    expect(resOk.results['c-mate']).toEqual({ status: 'ok' });
+    expect(resOk.instances.find((i) => i.id === 'A')!.position).toEqual(
+      instAOk.position,
+    );
+    expect(resOk.instances.find((i) => i.id === 'B')!.position).toEqual(
+      instBOk.position,
+    );
+
+    // Unsatisfied mate + unsatisfied mate-edge between two fixed parts -> 'conflict' and zero movement
+    const instAConf = makeInstance('A', 'block', [0, 0.75, 0]);
+    const instBConf = makeInstance('B', 'block', [50, 5, 10]);
+    const resConf = replayAssemblyConstraints([instAConf, instBConf], parts, [
+      { id: 'fix-a', kind: 'fix', instanceId: 'A' },
+      { id: 'fix-b', kind: 'fix', instanceId: 'B' },
+      {
+        id: 'c-mate',
+        kind: 'mate',
+        source: createFaceSignature('B', board, minusX),
+        target: createFaceSignature('A', board, plusX),
+      },
+      {
+        id: 'c-edge',
+        kind: 'mate-edge',
+        source: createEdgeSignature('B', board, topBackEdge.start, topBackEdge.end),
+        target: createEdgeSignature('A', board, topFrontEdge.start, topFrontEdge.end),
+      },
+    ]);
+    expect(resConf.results['fix-a']).toEqual({ status: 'ok' });
+    expect(resConf.results['fix-b']).toEqual({ status: 'ok' });
+    expect(resConf.results['c-mate'].status).toBe('conflict');
+    expect(resConf.results['c-mate'].message).toMatch(/both parts are fixed/i);
+    expect(resConf.results['c-edge'].status).toBe('conflict');
+    expect(resConf.results['c-edge'].message).toMatch(/both parts are fixed/i);
+    expect(resConf.instances.find((i) => i.id === 'A')!.position).toEqual(
+      instAConf.position,
+    );
+    expect(resConf.instances.find((i) => i.id === 'B')!.position).toEqual(
+      instBConf.position,
+    );
+  });
+
+  it('flags missing fixed instanceId as broken and handles fix in clone/swap/prune helpers', () => {
+    const board = evalPart(`stock 2x4 8'\ncrosscut 18" as board\n`, 'board');
+    const parts = new Map<string, ConvexPart>([['board', board]]);
+    const plusX = board.faces.find((f) => f.normal.x > 0.99)!;
+    const minusX = board.faces.find((f) => f.normal.x < -0.99)!;
+
+    const instA = makeInstance('A', 'board', [0, 0.75, 0]);
+    const instB = makeInstance('B', 'board', [25, 0.75, 0]);
+
+    const fixMissing: AssemblyConstraint = {
+      id: 'fix-ghost',
+      kind: 'fix',
+      instanceId: 'ghost-inst',
+    };
+    const res = replayAssemblyConstraints([instA], parts, [fixMissing]);
+    expect(res.converged).toBe(true);
+    expect(res.results['fix-ghost'].status).toBe('broken');
+    expect(res.results['fix-ghost'].message).toMatch(/ghost-inst/);
+
+    // cloneAssemblyConstraint and swapAssemblyConstraint are safe immutable no-ops on fix
+    const fixA: AssemblyConstraint = { id: 'fix-a', kind: 'fix', instanceId: 'A' };
+    const clonedFix = cloneAssemblyConstraint(fixA);
+    expect(clonedFix).toEqual(fixA);
+    expect(clonedFix).not.toBe(fixA);
+
+    const swappedFix = swapAssemblyConstraint(fixA);
+    expect(swappedFix).toEqual(fixA);
+    expect(swappedFix).not.toBe(fixA);
+
+    // pruneConstraintsForDeletedInstance removes fix and pairwise constraints referencing deleted instance
+    const fixB: AssemblyConstraint = { id: 'fix-b', kind: 'fix', instanceId: 'B' };
+    const mateAB: AssemblyConstraint = {
+      id: 'mate-ab',
+      kind: 'mate',
+      source: createFaceSignature('A', board, plusX),
+      target: createFaceSignature('B', board, minusX),
+    };
+    const pruned = pruneConstraintsForDeletedInstance(
+      [fixA, fixB, mateAB],
+      'A',
+    );
+    expect(pruned).toEqual([fixB]);
+    expect(instB).toBeDefined();
   });
 });

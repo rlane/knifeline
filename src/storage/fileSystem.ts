@@ -611,6 +611,22 @@ function validateAssemblyConstraints(raw: unknown): AssemblyConstraint[] {
       );
     }
 
+    if (item.kind === 'fix') {
+      if (
+        typeof item.instanceId !== 'string' ||
+        item.instanceId.trim().length === 0
+      ) {
+        throw new ProjectValidationError(
+          `Invalid project file: "${path}.instanceId" must be a non-empty string.`,
+        );
+      }
+      return {
+        id: item.id,
+        kind: 'fix',
+        instanceId: item.instanceId,
+      };
+    }
+
     if (item.kind === 'mate-edge') {
       return {
         id: item.id,

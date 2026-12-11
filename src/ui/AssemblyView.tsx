@@ -55,6 +55,8 @@ function formatAssemblyConstraintKind(kind: AssemblyConstraintKind): string {
       return 'Flush';
     case 'mate-edge':
       return 'Edge Mate';
+    case 'fix':
+      return 'Fix';
   }
 }
 
@@ -1411,12 +1413,20 @@ export function AssemblyView() {
                     status: 'ok' as const,
                   };
                   const isHovered = hoveredAssemblyConstraintId === c.id;
+                  const fixedLabel =
+                    c.kind === 'fix'
+                      ? (instanceLabelById.get(c.instanceId) ?? c.instanceId)
+                      : '';
                   const sourceLabel =
-                    instanceLabelById.get(c.source.instanceId) ??
-                    c.source.instanceId;
+                    c.kind === 'fix'
+                      ? ''
+                      : (instanceLabelById.get(c.source.instanceId) ??
+                        c.source.instanceId);
                   const targetLabel =
-                    instanceLabelById.get(c.target.instanceId) ??
-                    c.target.instanceId;
+                    c.kind === 'fix'
+                      ? ''
+                      : (instanceLabelById.get(c.target.instanceId) ??
+                        c.target.instanceId);
                   const kindLabel = formatAssemblyConstraintKind(c.kind);
 
                   const rowClasses = isHovered
@@ -1487,19 +1497,21 @@ export function AssemblyView() {
                               <path d="M6 2.5V9.5M3 6.5L6 9.5L9 6.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
                             </svg>
                           </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              swapAssemblyConstraintDirection(c.id)
-                            }
-                            aria-label="Swap constraint direction"
-                            title="Swap moving ↔ anchor"
-                            className="flex h-5 w-5 cursor-pointer items-center justify-center rounded bg-[#181B20] text-[#9AA2B1] ring-1 ring-[#2E3440] transition-colors hover:text-[#E08E45] hover:ring-[#E08E45]"
-                          >
-                            <svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-                              <path d="M2 4H10M8 2L10 4L8 6M10 8H2M4 6L2 8L4 10" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
-                            </svg>
-                          </button>
+                          {c.kind !== 'fix' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                swapAssemblyConstraintDirection(c.id)
+                              }
+                              aria-label="Swap constraint direction"
+                              title="Swap moving ↔ anchor"
+                              className="flex h-5 w-5 cursor-pointer items-center justify-center rounded bg-[#181B20] text-[#9AA2B1] ring-1 ring-[#2E3440] transition-colors hover:text-[#E08E45] hover:ring-[#E08E45]"
+                            >
+                              <svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                                <path d="M2 4H10M8 2L10 4L8 6M10 8H2M4 6L2 8L4 10" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+                              </svg>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => deleteAssemblyConstraint(c.id)}
@@ -1514,14 +1526,23 @@ export function AssemblyView() {
                         </div>
                       </div>
 
-                      <div
-                        title={`${sourceLabel} → ${targetLabel}`}
-                        className="mt-1 truncate font-mono text-[10.5px]"
-                      >
-                        <span className="text-[#E08E45]">{sourceLabel}</span>
-                        <span className="mx-1 text-[#6A7485]">→</span>
-                        <span className="text-[#38BDF8]">{targetLabel}</span>
-                      </div>
+                      {c.kind === 'fix' ? (
+                        <div
+                          title={fixedLabel}
+                          className="mt-1 truncate font-mono text-[10.5px]"
+                        >
+                          <span className="text-[#38BDF8]">{fixedLabel}</span>
+                        </div>
+                      ) : (
+                        <div
+                          title={`${sourceLabel} → ${targetLabel}`}
+                          className="mt-1 truncate font-mono text-[10.5px]"
+                        >
+                          <span className="text-[#E08E45]">{sourceLabel}</span>
+                          <span className="mx-1 text-[#6A7485]">→</span>
+                          <span className="text-[#38BDF8]">{targetLabel}</span>
+                        </div>
+                      )}
 
                       {(res.status === 'broken' ||
                         res.status === 'conflict') && (

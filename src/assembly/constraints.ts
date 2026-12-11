@@ -31,6 +31,7 @@ export const ASSEMBLY_CONSTRAINT_KINDS: readonly AssemblyConstraintKind[] = [
   'mate',
   'flush',
   'mate-edge',
+  'fix',
 ] as const;
 
 export const ASSEMBLY_CONSTRAINT_KIND_SET: ReadonlySet<string> = new Set(
@@ -201,6 +202,13 @@ export function cloneEdgeSignature(
 export function cloneAssemblyConstraint(
   c: AssemblyConstraint,
 ): AssemblyConstraint {
+  if (c.kind === 'fix') {
+    return {
+      id: c.id,
+      kind: 'fix',
+      instanceId: c.instanceId,
+    };
+  }
   if (c.kind === 'mate-edge') {
     return {
       id: c.id,
@@ -216,6 +224,107 @@ export function cloneAssemblyConstraint(
     target: cloneFaceSignature(c.target),
     ...(c.parallelMode ? { parallelMode: c.parallelMode } : {}),
   };
+}
+
+/**
+ * Returns true if `c` references `instanceId` (as fixed instance, source, or target).
+ */
+export function constraintReferencesInstance(
+  c: AssemblyConstraint,
+  instanceId: string,
+): boolean {
+  if (c.kind === 'fix') {
+    return c.instanceId === instanceId;
+  }
+  return c.source.instanceId === instanceId || c.target.instanceId === instanceId;
+}
+
+/**
+ * Removes all constraints referencing `deletedInstanceId` (including `fix` constraints).
+ */
+export function pruneConstraintsForDeletedInstance(
+  constraints: readonly AssemblyConstraint[],
+  deletedInstanceId: string,
+): AssemblyConstraint[] {
+  return constraints.filter(
+    (c) => !constraintReferencesInstance(c, deletedInstanceId),
+  );
+}
+
+/**
+ * Returns the set of instance IDs that have a `fix` constraint in `constraints`.
+ */
+export function getFixedInstanceIds(
+  constraints: readonly AssemblyConstraint[],
+): Set<string> {
+  const fixedIds = new Set<string>();
+  for (const c of constraints) {
+    if (c.kind === 'fix') {
+      fixedIds.add(c.instanceId);
+    }
+  }
+  return fixedIds;
+}
+
+/**
+ * Computes shortest hop distance in the pairwise constraint graph from any valid
+ * `fix` anchor instance (0 for directly fixed instances, 1 for direct neighbors, etc.).
+ */
+export function computeFixedAnchorDistances(
+  constraints: readonly AssemblyConstraint[],
+  validInstanceIds: ReadonlySet<string>,
+): Map<string, number> {
+  const dist = new Map<string, number>();
+  const queue: string[] = [];
+
+  for (const c of constraints) {
+    if (c.kind !== 'fix') continue;
+    if (!validInstanceIds.has(c.instanceId)) continue;
+    if (!dist.has(c.instanceId)) {
+      dist.set(c.instanceId, 0);
+      queue.push(c.instanceId);
+    }
+  }
+
+  if (queue.length === 0) {
+    return dist;
+  }
+
+  const adj = new Map<string, string[]>();
+  const addEdge = (a: string, b: string) => {
+    let list = adj.get(a);
+    if (!list) {
+      list = [];
+      adj.set(a, list);
+    }
+    list.push(b);
+  };
+
+  for (const c of constraints) {
+    if (c.kind === 'fix') continue;
+    const s = c.source.instanceId;
+    const t = c.target.instanceId;
+    if (s === t) continue;
+    if (!validInstanceIds.has(s) || !validInstanceIds.has(t)) continue;
+    addEdge(s, t);
+    addEdge(t, s);
+  }
+
+  let head = 0;
+  while (head < queue.length) {
+    const u = queue[head++];
+    const nextDist = dist.get(u)! + 1;
+    const neighbors = adj.get(u);
+    if (!neighbors) continue;
+    for (const v of neighbors) {
+      if (!dist.has(v)) {
+        dist.set(v, nextDist);
+        queue.push(v);
+      }
+    }
+  }
+
+  return dist;
 }
 
 export function cloneAssemblyConstraints(
@@ -447,6 +556,9 @@ export function resolveEdgeSignature(
 export function swapAssemblyConstraint(
   c: AssemblyConstraint,
 ): AssemblyConstraint {
+  if (c.kind === 'fix') {
+    return cloneAssemblyConstraint(c);
+  }
   if (c.kind === 'mate-edge') {
     return {
       id: c.id,
@@ -545,6 +657,27 @@ export function replayAssemblyConstraints(
   }
 
   const results: Record<string, AssemblyConstraintStatus> = {};
+  const fixedIds = new Set<string>();
+  const validInstanceIds = new Set<string>(indexById.keys());
+
+  // Pre-scan all `fix` constraints so fixed anchors are known regardless of order.
+  for (const constraint of constraints) {
+    if (constraint.kind !== 'fix') continue;
+    if (indexById.has(constraint.instanceId)) {
+      fixedIds.add(constraint.instanceId);
+      results[constraint.id] = { status: 'ok' };
+    } else {
+      results[constraint.id] = {
+        status: 'broken',
+        message: `Fixed instance "${constraint.instanceId}" not found`,
+      };
+    }
+  }
+
+  // Propagate hop distances from fixed anchors so chains (e.g. C -> B -> A with fix(C))
+  // orient cleanly away from fixed roots without oscillating.
+  const distToFixed = computeFixedAnchorDistances(constraints, validInstanceIds);
+
   const lastPassDelta = new Map<
     string,
     { posDelta: number; quatDelta: number }
@@ -558,6 +691,8 @@ export function replayAssemblyConstraints(
     const lockedNormalsByInstance = new Map<string, Vec3[]>();
 
     for (const constraint of constraints) {
+      if (constraint.kind === 'fix') continue;
+
       const sourceId = constraint.source.instanceId;
       const targetId = constraint.target.instanceId;
 
@@ -597,7 +732,8 @@ export function replayAssemblyConstraints(
         continue;
       }
 
-      let nextInst: PartInstance;
+      const sourceFixed = fixedIds.has(sourceId);
+      const targetFixed = fixedIds.has(targetId);
 
       if (constraint.kind === 'mate-edge') {
         const sourceEdge = resolveEdgeSignature(sourcePart, constraint.source);
@@ -611,59 +747,160 @@ export function replayAssemblyConstraints(
           };
           continue;
         }
-        nextInst = mateEdges(sourceInst, sourceEdge, targetInst, targetEdge).instance;
-      } else {
-        const sourceFace = resolveFaceSignature(sourcePart, constraint.source);
-        const targetFace = resolveFaceSignature(targetPart, constraint.target);
-        if (!sourceFace || !targetFace) {
-          results[constraint.id] = {
-            status: 'broken',
-            message: !sourceFace
-              ? 'Source face could not be resolved on updated part'
-              : 'Target face could not be resolved on updated part',
-          };
+
+        if (sourceFixed && targetFixed) {
+          const hypothetical = mateEdges(
+            sourceInst,
+            sourceEdge,
+            targetInst,
+            targetEdge,
+          ).instance;
+          const delta = measureInstanceDelta(sourceInst, hypothetical);
+          if (
+            delta.posDelta < CONVERGENCE_POS_EPS &&
+            delta.quatDelta < CONVERGENCE_QUAT_EPS
+          ) {
+            results[constraint.id] = { status: 'ok' };
+          } else {
+            results[constraint.id] = {
+              status: 'conflict',
+              message:
+                'Both parts are fixed and cannot be moved to satisfy this constraint',
+            };
+          }
           continue;
         }
 
-        const lockedNormals = lockedNormalsByInstance.get(sourceId);
-        const rotOpts =
-          lockedNormals && lockedNormals.length > 0
-            ? { lockedNormals }
-            : undefined;
+        const dSource = distToFixed.get(sourceId) ?? Infinity;
+        const dTarget = distToFixed.get(targetId) ?? Infinity;
+        const moveTarget = dSource < dTarget;
 
+        const movingIdx = moveTarget ? targetIdx : sourceIdx;
+        const movingInst = moveTarget ? targetInst : sourceInst;
+        const anchorInst = moveTarget ? sourceInst : targetInst;
+        const movingEdge = moveTarget ? targetEdge : sourceEdge;
+        const anchorEdge = moveTarget ? sourceEdge : targetEdge;
+
+        const nextInst = mateEdges(
+          movingInst,
+          movingEdge,
+          anchorInst,
+          anchorEdge,
+        ).instance;
+
+        const delta = measureInstanceDelta(movingInst, nextInst);
+        working[movingIdx] = nextInst;
+        results[constraint.id] = { status: 'ok' };
+        lastPassDelta.set(constraint.id, delta);
+
+        if (delta.posDelta > maxPosDelta) maxPosDelta = delta.posDelta;
+        if (delta.quatDelta > maxQuatDelta) maxQuatDelta = delta.quatDelta;
+        continue;
+      }
+
+      const sourceFace = resolveFaceSignature(sourcePart, constraint.source);
+      const targetFace = resolveFaceSignature(targetPart, constraint.target);
+      if (!sourceFace || !targetFace) {
+        results[constraint.id] = {
+          status: 'broken',
+          message: !sourceFace
+            ? 'Source face could not be resolved on updated part'
+            : 'Target face could not be resolved on updated part',
+        };
+        continue;
+      }
+
+      if (sourceFixed && targetFixed) {
+        let hypothetical: PartInstance;
         if (constraint.kind === 'parallel') {
-          nextInst = alignFacesParallel(
+          hypothetical = alignFacesParallel(
             sourceInst,
             sourceFace,
             targetInst,
             targetFace,
             constraint.parallelMode ?? 'nearest',
-            rotOpts,
           );
         } else if (constraint.kind === 'mate') {
-          nextInst = mateFaces(
+          hypothetical = mateFaces(
             sourceInst,
             sourceFace,
             targetInst,
             targetFace,
-            rotOpts,
           );
         } else {
-          nextInst = flushFaces(
+          hypothetical = flushFaces(
             sourceInst,
             sourceFace,
             targetInst,
             targetFace,
-            rotOpts,
           );
         }
-
-        const satisfiedNormal = getWorldFaceFrame(sourceFace, nextInst).normal;
-        addUniqueLockedNormal(lockedNormalsByInstance, sourceId, satisfiedNormal);
+        const delta = measureInstanceDelta(sourceInst, hypothetical);
+        if (
+          delta.posDelta < CONVERGENCE_POS_EPS &&
+          delta.quatDelta < CONVERGENCE_QUAT_EPS
+        ) {
+          results[constraint.id] = { status: 'ok' };
+        } else {
+          results[constraint.id] = {
+            status: 'conflict',
+            message:
+              'Both parts are fixed and cannot be moved to satisfy this constraint',
+          };
+        }
+        continue;
       }
 
-      const delta = measureInstanceDelta(sourceInst, nextInst);
-      working[sourceIdx] = nextInst;
+      const dSource = distToFixed.get(sourceId) ?? Infinity;
+      const dTarget = distToFixed.get(targetId) ?? Infinity;
+      const moveTarget = dSource < dTarget;
+
+      const movingIdx = moveTarget ? targetIdx : sourceIdx;
+      const movingId = moveTarget ? targetId : sourceId;
+      const movingInst = moveTarget ? targetInst : sourceInst;
+      const anchorInst = moveTarget ? sourceInst : targetInst;
+      const movingFace = moveTarget ? targetFace : sourceFace;
+      const anchorFace = moveTarget ? sourceFace : targetFace;
+
+      const lockedNormals = lockedNormalsByInstance.get(movingId);
+      const rotOpts =
+        lockedNormals && lockedNormals.length > 0
+          ? { lockedNormals }
+          : undefined;
+
+      let nextInst: PartInstance;
+      if (constraint.kind === 'parallel') {
+        nextInst = alignFacesParallel(
+          movingInst,
+          movingFace,
+          anchorInst,
+          anchorFace,
+          constraint.parallelMode ?? 'nearest',
+          rotOpts,
+        );
+      } else if (constraint.kind === 'mate') {
+        nextInst = mateFaces(
+          movingInst,
+          movingFace,
+          anchorInst,
+          anchorFace,
+          rotOpts,
+        );
+      } else {
+        nextInst = flushFaces(
+          movingInst,
+          movingFace,
+          anchorInst,
+          anchorFace,
+          rotOpts,
+        );
+      }
+
+      const satisfiedNormal = getWorldFaceFrame(movingFace, nextInst).normal;
+      addUniqueLockedNormal(lockedNormalsByInstance, movingId, satisfiedNormal);
+
+      const delta = measureInstanceDelta(movingInst, nextInst);
+      working[movingIdx] = nextInst;
       results[constraint.id] = { status: 'ok' };
       lastPassDelta.set(constraint.id, delta);
 

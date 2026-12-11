@@ -852,9 +852,11 @@ describe('File System Access API integration and fallbacks', () => {
     expect(parsed.assembly.constraints).not.toBe(
       withConstraints.assembly.constraints,
     );
-    expect(parsed.assembly.constraints![0].source).not.toBe(
-      withConstraints.assembly.constraints![0].source,
-    );
+    const parsedFirst = parsed.assembly.constraints![0];
+    const origFirst = withConstraints.assembly.constraints![0];
+    if (parsedFirst.kind !== 'fix' && origFirst.kind !== 'fix') {
+      expect(parsedFirst.source).not.toBe(origFirst.source);
+    }
 
     // Reject non-array assembly.constraints
     const notArray = JSON.parse(json);
@@ -1043,6 +1045,45 @@ describe('File System Access API integration and fallbacks', () => {
     badMode.assembly.constraints[0].parallelMode = 'nearest';
     expect(() => validateProjectFile(badMode)).toThrowError(
       /assembly\.constraints\[0\]\.parallelMode/,
+    );
+  });
+
+  it('round-trips assembly fix constraints and rejects malformed fix entries', () => {
+    const project = makeValidProject();
+    project.assembly.constraints = [
+      {
+        id: 'ac-fix-1',
+        kind: 'fix',
+        instanceId: 'inst-1',
+      },
+    ];
+
+    const json = serializeProject(project);
+    const parsed = parseProjectFile(json);
+    expect(parsed).toEqual(project);
+    expect(parsed.assembly.constraints).toEqual([
+      {
+        id: 'ac-fix-1',
+        kind: 'fix',
+        instanceId: 'inst-1',
+      },
+    ]);
+    expect(parsed.assembly.constraints![0]).not.toBe(
+      project.assembly.constraints[0],
+    );
+
+    // Reject empty/whitespace instanceId on fix constraint
+    const emptyId = JSON.parse(json);
+    emptyId.assembly.constraints[0].instanceId = '   ';
+    expect(() => validateProjectFile(emptyId)).toThrowError(
+      /assembly\.constraints\[0\]\.instanceId/,
+    );
+
+    // Reject missing instanceId on fix constraint
+    const missingId = JSON.parse(json);
+    delete missingId.assembly.constraints[0].instanceId;
+    expect(() => validateProjectFile(missingId)).toThrowError(
+      /assembly\.constraints\[0\]\.instanceId/,
     );
   });
 });

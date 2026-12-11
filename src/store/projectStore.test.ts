@@ -2388,8 +2388,12 @@ crosscut L1 as collided_part
     // Swap constraint direction: now A moves onto B
     useProjectStore.getState().swapAssemblyConstraintDirection(cId);
     st = useProjectStore.getState();
-    expect(st.assemblyConstraints[0].source.instanceId).toBe(a.id);
-    expect(st.assemblyConstraints[0].target.instanceId).toBe(b.id);
+    const swappedFirst = st.assemblyConstraints[0];
+    expect(swappedFirst.kind).toBe('mate');
+    if (swappedFirst.kind !== 'fix') {
+      expect(swappedFirst.source.instanceId).toBe(a.id);
+      expect(swappedFirst.target.instanceId).toBe(b.id);
+    }
 
     // Move B to X=50 -> now A follows B to X=30!
     useProjectStore.getState().updateInstanceTransform(b.id, {
@@ -3037,5 +3041,197 @@ crosscut L1 as collided_part
         (r) => r.status === 'ok',
       ),
     ).toBe(true);
+  });
+
+  it('supports Fix constraints: toggleInstanceFixed, applyFixToolToInstance, manual reposition of fixed anchor, permanent pick orientation, both-fixed conflict, delete pruning, and undo/redo', () => {
+    useProjectStore.getState().newProject();
+    useProjectStore
+      .getState()
+      .setCutScript(`stock 2x4 8'\ncrosscut 20" as block\n`);
+    const part = useProjectStore.getState().evaluation.parts.get('block')!;
+    const plusX = part.faces.find((f) => f.normal.x > 0.99)!;
+    const minusX = part.faces.find((f) => f.normal.x < -0.99)!;
+    const topFace = part.faces.find((f) => f.normal.y > 0.99)!;
+
+    const a = useProjectStore.getState().spawnInstance('block', [0, 0.75, 0])!;
+    const b = useProjectStore.getState().spawnInstance('block', [50, 0.75, 0])!;
+    const c = useProjectStore.getState().spawnInstance('block', [100, 0.75, 0])!;
+
+    // 1. toggleInstanceFixed fixes A without duplicates and records ok status
+    expect(useProjectStore.getState().isInstanceFixed(a.id)).toBe(false);
+    useProjectStore.getState().toggleInstanceFixed(a.id);
+    expect(useProjectStore.getState().isInstanceFixed(a.id)).toBe(true);
+    expect(
+      useProjectStore
+        .getState()
+        .assemblyConstraints.filter((cn) => cn.kind === 'fix'),
+    ).toHaveLength(1);
+
+    // Direct addAssemblyConstraint with duplicate fix for A is ignored (at most 1 fix per instance)
+    useProjectStore.getState().addAssemblyConstraint({
+      id: generateAssemblyConstraintId(),
+      kind: 'fix',
+      instanceId: a.id,
+    });
+    expect(
+      useProjectStore
+        .getState()
+        .assemblyConstraints.filter((cn) => cn.kind === 'fix'),
+    ).toHaveLength(1);
+
+    // swapAssemblyConstraintDirection on a fix constraint is a safe no-op
+    const fixId = useProjectStore.getState().assemblyConstraints[0].id;
+    const pastLenBeforeSwap = useProjectStore.getState().past.length;
+    useProjectStore.getState().swapAssemblyConstraintDirection(fixId);
+    expect(useProjectStore.getState().past.length).toBe(pastLenBeforeSwap);
+
+    // 2. Permanent mate where Pick A is FIXED (a) and Pick B is UNFIXED (b):
+    //    a stays stationary at X=0, b moves to X=20, and constraint is oriented b -> a!
+    const aPosBefore = [
+      ...useProjectStore.getState().instances.find((i) => i.id === a.id)!
+        .position,
+    ];
+    useProjectStore.getState().setAssemblyConstraintSubmode(true);
+    useProjectStore.getState().setActiveTool('mate', { permanent: true });
+    useProjectStore.getState().pickFace(a.id, plusX.id);
+    useProjectStore.getState().pickFace(b.id, minusX.id);
+
+    let st = useProjectStore.getState();
+    expect(st.activeTool).toBeNull();
+    expect(st.assemblyConstraintSubmode).toBe(false);
+    expect(st.instances.find((i) => i.id === a.id)!.position).toEqual(
+      aPosBefore,
+    );
+    expect(st.instances.find((i) => i.id === b.id)!.position[0]).toBeCloseTo(
+      20,
+      4,
+    );
+    const mateC = st.assemblyConstraints.find((cn) => cn.kind === 'mate')!;
+    expect(mateC).toBeDefined();
+    if (mateC.kind === 'mate') {
+      expect(mateC.source.instanceId).toBe(b.id);
+      expect(mateC.target.instanceId).toBe(a.id);
+    }
+
+    // 3. Manual transform on fixed anchor A IS allowed and drags dependent part B along on replay!
+    useProjectStore.getState().updateInstanceTransform(a.id, {
+      position: [15, 0.75, 0],
+    });
+    st = useProjectStore.getState();
+    expect(st.instances.find((i) => i.id === a.id)!.position[0]).toBeCloseTo(
+      15,
+      4,
+    );
+    expect(st.instances.find((i) => i.id === b.id)!.position[0]).toBeCloseTo(
+      35,
+      4,
+    );
+
+    // 4. applyFixToolToInstance via K -> I fixes C and exits fix tool cleanly
+    useProjectStore.getState().setAssemblyConstraintSubmode(true);
+    useProjectStore.getState().setActiveTool('fix', { permanent: true });
+    expect(useProjectStore.getState().activeTool).toBe('fix');
+    expect(useProjectStore.getState().assemblyToolIsPermanent).toBe(true);
+    useProjectStore.getState().applyFixToolToInstance(c.id);
+    st = useProjectStore.getState();
+    expect(st.isInstanceFixed(c.id)).toBe(true);
+    expect(st.activeTool).toBeNull();
+    expect(st.assemblyToolIsPermanent).toBe(false);
+    expect(st.assemblyConstraintSubmode).toBe(false);
+
+    // 5. Permanent mate between TWO fixed parts (A at X=15, C at X=100):
+    //    Neither moves, constraint is appended, and replay records 'conflict'!
+    const aPosPreConflict = [
+      ...st.instances.find((i) => i.id === a.id)!.position,
+    ];
+    const cPosPreConflict = [
+      ...st.instances.find((i) => i.id === c.id)!.position,
+    ];
+    useProjectStore.getState().setAssemblyConstraintSubmode(true);
+    useProjectStore.getState().setActiveTool('mate', { permanent: true });
+    useProjectStore.getState().pickFace(a.id, plusX.id);
+    useProjectStore.getState().pickFace(c.id, minusX.id);
+
+    st = useProjectStore.getState();
+    expect(st.instances.find((i) => i.id === a.id)!.position).toEqual(
+      aPosPreConflict,
+    );
+    expect(st.instances.find((i) => i.id === c.id)!.position).toEqual(
+      cPosPreConflict,
+    );
+    const conflictMate = st.assemblyConstraints[st.assemblyConstraints.length - 1];
+    expect(st.assemblyConstraintResults[conflictMate.id]?.status).toBe(
+      'conflict',
+    );
+
+    // Satisfied constraint between two fixed parts (A and C both at Y=0.75 -> flush top) records 'ok' with zero move
+    useProjectStore.getState().setAssemblyConstraintSubmode(true);
+    useProjectStore.getState().setActiveTool('flush', { permanent: true });
+    useProjectStore.getState().pickFace(a.id, topFace.id);
+    useProjectStore.getState().pickFace(c.id, topFace.id);
+    st = useProjectStore.getState();
+    const okFlush = st.assemblyConstraints[st.assemblyConstraints.length - 1];
+    expect(st.assemblyConstraintResults[okFlush.id]?.status).toBe('ok');
+
+    // 6. Permanent mate-edge where Pick A is fixed (A) and Pick B is unfixed (B):
+    //    A stays stationary, B moves, constraint stored as source=B -> target=A
+    const edges = extractPartEdges(part);
+    const edgeFront = edges.find(
+      (e) =>
+        Math.abs(e.direction.x) > 0.99 &&
+        e.midpoint.y > 0.5 &&
+        e.midpoint.z > 1.0,
+    )!;
+    const edgeBack = edges.find(
+      (e) =>
+        Math.abs(e.direction.x) > 0.99 &&
+        e.midpoint.y > 0.5 &&
+        e.midpoint.z < -1.0,
+    )!;
+    useProjectStore.getState().updateInstanceTransform(b.id, {
+      position: [35, 0.75, 10],
+    });
+    const aPosBeforeEdge = [
+      ...useProjectStore.getState().instances.find((i) => i.id === a.id)!
+        .position,
+    ];
+    useProjectStore.getState().setAssemblyConstraintSubmode(true);
+    useProjectStore.getState().setActiveTool('mate', { permanent: true });
+    useProjectStore.getState().pickEdge(a.id, edgeFront.id);
+    useProjectStore.getState().pickEdge(b.id, edgeBack.id);
+    st = useProjectStore.getState();
+    expect(st.instances.find((i) => i.id === a.id)!.position).toEqual(
+      aPosBeforeEdge,
+    );
+    const edgeC = st.assemblyConstraints.find((cn) => cn.kind === 'mate-edge')!;
+    expect(edgeC).toBeDefined();
+    if (edgeC.kind === 'mate-edge') {
+      expect(edgeC.source.instanceId).toBe(b.id);
+      expect(edgeC.target.instanceId).toBe(a.id);
+    }
+
+    // 7. Deleting fixed instance C prunes its fix constraint (and all constraints referencing C),
+    //    and undo restores both C and its fix constraint!
+    useProjectStore.getState().deleteInstance(c.id);
+    st = useProjectStore.getState();
+    expect(st.isInstanceFixed(c.id)).toBe(false);
+    expect(
+      st.assemblyConstraints.some(
+        (cn) => cn.kind === 'fix' && cn.instanceId === c.id,
+      ),
+    ).toBe(false);
+
+    useProjectStore.getState().undoAssembly();
+    st = useProjectStore.getState();
+    expect(st.instances.some((i) => i.id === c.id)).toBe(true);
+    expect(st.isInstanceFixed(c.id)).toBe(true);
+
+    // 8. toggleInstanceFixed unfixes A, and undo/redo toggles it back and forth cleanly
+    useProjectStore.getState().toggleInstanceFixed(a.id);
+    expect(useProjectStore.getState().isInstanceFixed(a.id)).toBe(false);
+    useProjectStore.getState().undoAssembly();
+    expect(useProjectStore.getState().isInstanceFixed(a.id)).toBe(true);
+    useProjectStore.getState().redoAssembly();
+    expect(useProjectStore.getState().isInstanceFixed(a.id)).toBe(false);
   });
 });

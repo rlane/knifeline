@@ -2,9 +2,11 @@ import { create } from 'zustand';
 import {
   cloneAssemblyConstraint,
   cloneAssemblyConstraints,
+  computeFixedAnchorDistances,
   createEdgeSignature,
   createFaceSignature,
   generateAssemblyConstraintId,
+  pruneConstraintsForDeletedInstance,
   replayAssemblyConstraints,
   resolveFaceSignature,
   swapAssemblyConstraint,
@@ -215,6 +217,7 @@ export interface ProjectStoreState {
   // Derived lookup helpers
   isPartOrphaned: (partId: string) => boolean;
   getResolvedPart: (partId: string) => ConvexPart | undefined;
+  isInstanceFixed: (instanceId: string) => boolean;
 
   // Project & Cut Editor actions
   setCutScript: (script: string) => void;
@@ -261,6 +264,8 @@ export interface ProjectStoreState {
   deleteAssemblyConstraint: (id: string) => void;
   moveAssemblyConstraint: (id: string, direction: 'up' | 'down') => void;
   swapAssemblyConstraintDirection: (id: string) => void;
+  toggleInstanceFixed: (instanceId: string) => void;
+  applyFixToolToInstance: (instanceId: string) => void;
   setHoveredAssemblyConstraintId: (id: string | null) => void;
   setHoveredAssemblyHealthId: (id: string | null) => void;
 
@@ -446,18 +451,34 @@ function collectSatisfiedConstraintNormals(
     normals.push(u);
   };
 
-  for (const c of constraints) {
-    if (c.kind === 'mate-edge') continue;
-    if (c.source.instanceId !== instanceId) continue;
-    if (c.target.instanceId === instanceId) continue;
+  const validInstanceIds = new Set(instances.map((inst) => inst.id));
+  const distToFixed = computeFixedAnchorDistances(constraints, validInstanceIds);
 
-    const target = instances.find((inst) => inst.id === c.target.instanceId);
+  for (const c of constraints) {
+    if (c.kind === 'fix' || c.kind === 'mate-edge') continue;
+    if (c.source.instanceId === c.target.instanceId) continue;
+
+    const dSource = distToFixed.get(c.source.instanceId) ?? Infinity;
+    const dTarget = distToFixed.get(c.target.instanceId) ?? Infinity;
+    const moveTarget = dSource < dTarget;
+
+    let movingSig = c.source;
+    let anchorSig = c.target;
+    if (moveTarget) {
+      if (c.target.instanceId !== instanceId) continue;
+      movingSig = c.target;
+      anchorSig = c.source;
+    } else {
+      if (c.source.instanceId !== instanceId) continue;
+    }
+
+    const target = instances.find((inst) => inst.id === anchorSig.instanceId);
     if (!target) continue;
     const targetPart = evalParts.get(target.partId) ?? partCache.get(target.partId);
     if (!targetPart) continue;
 
-    const srcFace = resolveFaceSignature(movingPart, c.source);
-    const tgtFace = resolveFaceSignature(targetPart, c.target);
+    const srcFace = resolveFaceSignature(movingPart, movingSig);
+    const tgtFace = resolveFaceSignature(targetPart, anchorSig);
     if (!srcFace || !tgtFace) continue;
 
     const frameA = getWorldFaceFrame(srcFace, moving);
@@ -582,7 +603,77 @@ function applyAssemblyConstraintsIfAny(
 }
 
 function isPermanentCapableTool(tool: AssemblyTool | null): boolean {
-  return tool === 'parallel' || tool === 'mate' || tool === 'flush';
+  return (
+    tool === 'parallel' ||
+    tool === 'mate' ||
+    tool === 'flush' ||
+    tool === 'fix'
+  );
+}
+
+function hasFixConstraint(
+  constraints: readonly AssemblyConstraint[],
+  instanceId: string,
+): boolean {
+  return constraints.some(
+    (c) => c.kind === 'fix' && c.instanceId === instanceId,
+  );
+}
+
+function buildToggleFixPatch(
+  state: ProjectStoreState,
+  instanceId: string,
+): Partial<ProjectStoreState> | null {
+  const existingFixIds = new Set<string>();
+  for (const c of state.assemblyConstraints) {
+    if (c.kind === 'fix' && c.instanceId === instanceId) {
+      existingFixIds.add(c.id);
+    }
+  }
+
+  let nextConstraints: AssemblyConstraint[];
+  if (existingFixIds.size > 0) {
+    nextConstraints = state.assemblyConstraints.filter(
+      (c) => !existingFixIds.has(c.id),
+    );
+  } else {
+    if (!state.instances.some((inst) => inst.id === instanceId)) {
+      return null;
+    }
+    const newFix: AssemblyConstraint = {
+      id: generateAssemblyConstraintId(),
+      kind: 'fix',
+      instanceId,
+    };
+    nextConstraints = [...state.assemblyConstraints, newFix];
+  }
+
+  const replayed = applyAssemblyConstraintsIfAny(
+    state.instances,
+    state.evaluation.parts,
+    state.partCache,
+    nextConstraints,
+  );
+
+  return {
+    past: pushPast(state.past, state.instances, state.assemblyConstraints),
+    future: [],
+    assemblyConstraints: nextConstraints,
+    instances: replayed.instances,
+    assemblyConstraintResults: replayed.assemblyConstraintResults,
+    hoveredAssemblyConstraintId:
+      state.hoveredAssemblyConstraintId &&
+      existingFixIds.has(state.hoveredAssemblyConstraintId)
+        ? null
+        : state.hoveredAssemblyConstraintId,
+    ...computeAssemblyHealthPatch(
+      state.evaluation.parts,
+      state.partCache,
+      replayed.instances,
+      state.hoveredAssemblyHealthId,
+    ),
+    ...markDirty(state),
+  };
 }
 
 function generateInstanceId(): string {
@@ -992,6 +1083,10 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
   getResolvedPart: (partId: string) => {
     const state = get();
     return state.evaluation.parts.get(partId) ?? state.partCache.get(partId);
+  },
+
+  isInstanceFixed: (instanceId: string) => {
+    return hasFixConstraint(get().assemblyConstraints, instanceId);
   },
 
   setCutScript: (script: string) => {
@@ -1740,9 +1835,9 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       const nextInstances = state.instances.filter(
         (inst) => inst.id !== targetId,
       );
-      const nextConstraints = state.assemblyConstraints.filter(
-        (c) =>
-          c.source.instanceId !== targetId && c.target.instanceId !== targetId,
+      const nextConstraints = pruneConstraintsForDeletedInstance(
+        state.assemblyConstraints,
+        targetId,
       );
       const partCache = mergePartCache(
         state.partCache,
@@ -1926,6 +2021,12 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
 
   addAssemblyConstraint: (constraint: AssemblyConstraint) => {
     set((state) => {
+      if (
+        constraint.kind === 'fix' &&
+        hasFixConstraint(state.assemblyConstraints, constraint.instanceId)
+      ) {
+        return state;
+      }
       const nextConstraints = [
         ...state.assemblyConstraints,
         cloneAssemblyConstraint(constraint),
@@ -2029,6 +2130,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     set((state) => {
       const idx = state.assemblyConstraints.findIndex((c) => c.id === id);
       if (idx === -1) return state;
+      if (state.assemblyConstraints[idx].kind === 'fix') return state;
 
       const nextConstraints = cloneAssemblyConstraints(
         state.assemblyConstraints,
@@ -2058,6 +2160,37 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     });
   },
 
+  toggleInstanceFixed: (instanceId: string) => {
+    set((state) => {
+      const patch = buildToggleFixPatch(state, instanceId);
+      return patch ?? state;
+    });
+  },
+
+  applyFixToolToInstance: (instanceId: string) => {
+    set((state) => {
+      const patch = buildToggleFixPatch(state, instanceId);
+      const exitToolPatch = {
+        activeTool: null as AssemblyTool | null,
+        assemblyToolIsPermanent: false,
+        assemblyConstraintSubmode: false,
+        facePickA: null as FacePick | null,
+        facePickB: null as FacePick | null,
+        edgePickA: null as EdgePick | null,
+        lastParallelPair: null as ParallelFlipContext | null,
+        mateFeedback: null as MateFeedbackToast | null,
+      };
+      if (!patch) {
+        return exitToolPatch;
+      }
+      return {
+        ...patch,
+        ...exitToolPatch,
+        selectedInstanceId: instanceId,
+      };
+    });
+  },
+
   setHoveredAssemblyConstraintId: (id: string | null) => {
     set({ hoveredAssemblyConstraintId: id });
   },
@@ -2071,7 +2204,8 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     options?: { permanent?: boolean },
   ) => {
     const permanent =
-      Boolean(options?.permanent) && isPermanentCapableTool(tool);
+      (tool === 'fix' || Boolean(options?.permanent)) &&
+      isPermanentCapableTool(tool);
     set((state) => {
       if (
         tool === state.activeTool &&
@@ -2113,7 +2247,8 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
 
   toggleTool: (tool: AssemblyTool, options?: { permanent?: boolean }) => {
     const permanent =
-      Boolean(options?.permanent) && isPermanentCapableTool(tool);
+      (tool === 'fix' || Boolean(options?.permanent)) &&
+      isPermanentCapableTool(tool);
     set((state) => {
       if (
         state.activeTool === tool &&
@@ -2171,6 +2306,29 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
   pickFace: (instanceId: string, faceId: string) => {
     set((state) => {
       const tool = state.activeTool;
+
+      // Fix constraint tool (`K` -> `I`): toggle Fix on the clicked part and exit tool.
+      if (tool === 'fix') {
+        const patch = buildToggleFixPatch(state, instanceId);
+        const exitToolPatch = {
+          activeTool: null as AssemblyTool | null,
+          assemblyToolIsPermanent: false,
+          assemblyConstraintSubmode: false,
+          facePickA: null as FacePick | null,
+          facePickB: null as FacePick | null,
+          edgePickA: null as EdgePick | null,
+          lastParallelPair: null as ParallelFlipContext | null,
+          mateFeedback: null as MateFeedbackToast | null,
+        };
+        if (!patch) {
+          return exitToolPatch;
+        }
+        return {
+          ...patch,
+          ...exitToolPatch,
+          selectedInstanceId: instanceId,
+        };
+      }
 
       // Look Normal to Face (`N`): camera animation runs in AssemblyScene;
       // immediately exit the command and clear any picks while preserving selection.
@@ -2242,8 +2400,10 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         const movingIdx = state.instances.findIndex(
           (inst) => inst.id === state.facePickA!.instanceId,
         );
-        const target = state.instances.find((inst) => inst.id === instanceId);
-        if (movingIdx === -1 || !target) {
+        const targetIdx = state.instances.findIndex(
+          (inst) => inst.id === instanceId,
+        );
+        if (movingIdx === -1 || targetIdx === -1) {
           return {
             activeTool: null,
             assemblyToolIsPermanent: false,
@@ -2255,6 +2415,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         }
 
         const moving = state.instances[movingIdx];
+        const target = state.instances[targetIdx];
         const movingPart =
           state.evaluation.parts.get(moving.partId) ??
           state.partCache.get(moving.partId);
@@ -2275,49 +2436,102 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           };
         }
 
-        const lockedNormals = collectSatisfiedConstraintNormals(
-          moving.id,
-          state.instances,
-          state.evaluation.parts,
-          state.partCache,
-          state.assemblyConstraints,
-        );
-        const rotOpts =
-          lockedNormals.length > 0 ? { lockedNormals } : undefined;
-
-        let aligned: PartInstance;
-        let resolvedParallelMode: 'opposing' | 'codirectional' | undefined;
-        if (tool === 'parallel') {
-          const frameA = getWorldFaceFrame(faceA, moving);
-          const frameB = getWorldFaceFrame(faceB, target);
-          resolvedParallelMode = resolveParallelMode(
-            frameA.normal,
-            frameB.normal,
-            'nearest',
-          );
-          aligned = alignFacesParallel(
-            moving,
-            faceA,
-            target,
-            faceB,
-            resolvedParallelMode,
-            rotOpts,
-          );
-        } else if (tool === 'mate') {
-          aligned = mateFaces(moving, faceA, target, faceB, rotOpts);
-        } else {
-          aligned = flushFaces(moving, faceA, target, faceB, rotOpts);
-        }
-
-        const nextInstances = state.instances.slice();
-        nextInstances[movingIdx] = aligned;
-
         if (state.assemblyToolIsPermanent) {
+          const movingFixed = hasFixConstraint(
+            state.assemblyConstraints,
+            moving.id,
+          );
+          const targetFixed = hasFixConstraint(
+            state.assemblyConstraints,
+            target.id,
+          );
+          const nextInstances = state.instances.slice();
+          let resolvedParallelMode: 'opposing' | 'codirectional' | undefined;
+          let sourceInst = moving;
+          let sourcePart = movingPart;
+          let sourceFace = faceA;
+          let anchorInst = target;
+          let anchorPart = targetPart;
+          let anchorFace = faceB;
+          let nextSelectedId = moving.id;
+
+          if (movingFixed && targetFixed) {
+            // Both parts are fixed: do not move either; append constraint and let replay record ok/conflict.
+            if (tool === 'parallel') {
+              const frameA = getWorldFaceFrame(faceA, moving);
+              const frameB = getWorldFaceFrame(faceB, target);
+              resolvedParallelMode = resolveParallelMode(
+                frameA.normal,
+                frameB.normal,
+                'nearest',
+              );
+            }
+          } else {
+            // If Pick 1 is fixed and Pick 2 is unfixed, orient source=unfixed -> target=fixed
+            // so the fixed anchor never jumps and the sidebar shows unfixed -> fixed.
+            const effMovingIdx = movingFixed ? targetIdx : movingIdx;
+            if (movingFixed) {
+              sourceInst = target;
+              sourcePart = targetPart;
+              sourceFace = faceB;
+              anchorInst = moving;
+              anchorPart = movingPart;
+              anchorFace = faceA;
+            }
+
+            const lockedNormals = collectSatisfiedConstraintNormals(
+              sourceInst.id,
+              state.instances,
+              state.evaluation.parts,
+              state.partCache,
+              state.assemblyConstraints,
+            );
+            const rotOpts =
+              lockedNormals.length > 0 ? { lockedNormals } : undefined;
+
+            let aligned: PartInstance;
+            if (tool === 'parallel') {
+              const frameSrc = getWorldFaceFrame(sourceFace, sourceInst);
+              const frameTgt = getWorldFaceFrame(anchorFace, anchorInst);
+              resolvedParallelMode = resolveParallelMode(
+                frameSrc.normal,
+                frameTgt.normal,
+                'nearest',
+              );
+              aligned = alignFacesParallel(
+                sourceInst,
+                sourceFace,
+                anchorInst,
+                anchorFace,
+                resolvedParallelMode,
+                rotOpts,
+              );
+            } else if (tool === 'mate') {
+              aligned = mateFaces(
+                sourceInst,
+                sourceFace,
+                anchorInst,
+                anchorFace,
+                rotOpts,
+              );
+            } else {
+              aligned = flushFaces(
+                sourceInst,
+                sourceFace,
+                anchorInst,
+                anchorFace,
+                rotOpts,
+              );
+            }
+            nextInstances[effMovingIdx] = aligned;
+            nextSelectedId = aligned.id;
+          }
+
           const newConstraint: AssemblyConstraint = {
             id: generateAssemblyConstraintId(),
             kind: tool,
-            source: createFaceSignature(moving.id, movingPart, faceA),
-            target: createFaceSignature(target.id, targetPart, faceB),
+            source: createFaceSignature(sourceInst.id, sourcePart, sourceFace),
+            target: createFaceSignature(anchorInst.id, anchorPart, anchorFace),
             ...(tool === 'parallel' && resolvedParallelMode
               ? { parallelMode: resolvedParallelMode }
               : {}),
@@ -2345,7 +2559,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
               replayed.instances,
               state.hoveredAssemblyHealthId,
             ),
-            selectedInstanceId: aligned.id,
+            selectedInstanceId: nextSelectedId,
             activeTool: null,
             assemblyToolIsPermanent: false,
             assemblyConstraintSubmode: false,
@@ -2357,6 +2571,42 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
             ...markDirty(state),
           };
         }
+
+        const lockedNormals = collectSatisfiedConstraintNormals(
+          moving.id,
+          state.instances,
+          state.evaluation.parts,
+          state.partCache,
+          state.assemblyConstraints,
+        );
+        const rotOpts =
+          lockedNormals.length > 0 ? { lockedNormals } : undefined;
+
+        let aligned: PartInstance;
+        if (tool === 'parallel') {
+          const frameA = getWorldFaceFrame(faceA, moving);
+          const frameB = getWorldFaceFrame(faceB, target);
+          const resolvedParallelMode = resolveParallelMode(
+            frameA.normal,
+            frameB.normal,
+            'nearest',
+          );
+          aligned = alignFacesParallel(
+            moving,
+            faceA,
+            target,
+            faceB,
+            resolvedParallelMode,
+            rotOpts,
+          );
+        } else if (tool === 'mate') {
+          aligned = mateFaces(moving, faceA, target, faceB, rotOpts);
+        } else {
+          aligned = flushFaces(moving, faceA, target, faceB, rotOpts);
+        }
+
+        const nextInstances = state.instances.slice();
+        nextInstances[movingIdx] = aligned;
 
         const replayed =
           state.assemblyConstraints.length > 0
@@ -2414,6 +2664,28 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
 
   pickEdge: (instanceId: string, edgeId: string) => {
     set((state) => {
+      if (state.activeTool === 'fix') {
+        const patch = buildToggleFixPatch(state, instanceId);
+        const exitToolPatch = {
+          activeTool: null as AssemblyTool | null,
+          assemblyToolIsPermanent: false,
+          assemblyConstraintSubmode: false,
+          facePickA: null as FacePick | null,
+          facePickB: null as FacePick | null,
+          edgePickA: null as EdgePick | null,
+          lastParallelPair: null as ParallelFlipContext | null,
+          mateFeedback: null as MateFeedbackToast | null,
+        };
+        if (!patch) {
+          return exitToolPatch;
+        }
+        return {
+          ...patch,
+          ...exitToolPatch,
+          selectedInstanceId: instanceId,
+        };
+      }
+
       if (state.activeTool !== 'mate') {
         return {
           selectedInstanceId: instanceId,
@@ -2437,8 +2709,10 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       const movingIdx = state.instances.findIndex(
         (inst) => inst.id === state.edgePickA!.instanceId,
       );
-      const target = state.instances.find((inst) => inst.id === instanceId);
-      if (movingIdx === -1 || !target) {
+      const targetIdx = state.instances.findIndex(
+        (inst) => inst.id === instanceId,
+      );
+      if (movingIdx === -1 || targetIdx === -1) {
         return {
           activeTool: null,
           assemblyToolIsPermanent: false,
@@ -2450,6 +2724,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       }
 
       const moving = state.instances[movingIdx];
+      const target = state.instances[targetIdx];
       const movingPart =
         state.evaluation.parts.get(moving.partId) ??
         state.partCache.get(moving.partId);
@@ -2470,33 +2745,66 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         };
       }
 
-      const result = mateEdges(moving, edgeA, target, edgeB);
-      const nextInstances = state.instances.slice();
-      nextInstances[movingIdx] = result.instance;
-
-      const mateFeedback = result.parallel
-        ? null
-        : {
-            message:
-              "Edges aren't parallel — snapped closest points without rotating",
-            id: (state.mateFeedback?.id ?? 0) + 1,
-          };
-
       if (state.assemblyToolIsPermanent) {
+        const movingFixed = hasFixConstraint(
+          state.assemblyConstraints,
+          moving.id,
+        );
+        const targetFixed = hasFixConstraint(
+          state.assemblyConstraints,
+          target.id,
+        );
+        const nextInstances = state.instances.slice();
+        let sourceInst = moving;
+        let sourcePart = movingPart;
+        let sourceEdge = edgeA;
+        let anchorInst = target;
+        let anchorPart = targetPart;
+        let anchorEdge = edgeB;
+        let nextSelectedId = moving.id;
+        let mateFeedback: MateFeedbackToast | null = null;
+
+        if (!(movingFixed && targetFixed)) {
+          const effMovingIdx = movingFixed ? targetIdx : movingIdx;
+          if (movingFixed) {
+            sourceInst = target;
+            sourcePart = targetPart;
+            sourceEdge = edgeB;
+            anchorInst = moving;
+            anchorPart = movingPart;
+            anchorEdge = edgeA;
+          }
+          const result = mateEdges(
+            sourceInst,
+            sourceEdge,
+            anchorInst,
+            anchorEdge,
+          );
+          nextInstances[effMovingIdx] = result.instance;
+          nextSelectedId = result.instance.id;
+          mateFeedback = result.parallel
+            ? null
+            : {
+                message:
+                  "Edges aren't parallel — snapped closest points without rotating",
+                id: (state.mateFeedback?.id ?? 0) + 1,
+              };
+        }
+
         const newConstraint: AssemblyConstraint = {
           id: generateAssemblyConstraintId(),
           kind: 'mate-edge',
           source: createEdgeSignature(
-            moving.id,
-            movingPart,
-            edgeA.start,
-            edgeA.end,
+            sourceInst.id,
+            sourcePart,
+            sourceEdge.start,
+            sourceEdge.end,
           ),
           target: createEdgeSignature(
-            target.id,
-            targetPart,
-            edgeB.start,
-            edgeB.end,
+            anchorInst.id,
+            anchorPart,
+            anchorEdge.start,
+            anchorEdge.end,
           ),
         };
         const nextConstraints = [...state.assemblyConstraints, newConstraint];
@@ -2522,7 +2830,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
             replayed.instances,
             state.hoveredAssemblyHealthId,
           ),
-          selectedInstanceId: result.instance.id,
+          selectedInstanceId: nextSelectedId,
           activeTool: null,
           assemblyToolIsPermanent: false,
           assemblyConstraintSubmode: false,
@@ -2534,6 +2842,18 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           ...markDirty(state),
         };
       }
+
+      const result = mateEdges(moving, edgeA, target, edgeB);
+      const nextInstances = state.instances.slice();
+      nextInstances[movingIdx] = result.instance;
+
+      const mateFeedback = result.parallel
+        ? null
+        : {
+            message:
+              "Edges aren't parallel — snapped closest points without rotating",
+            id: (state.mateFeedback?.id ?? 0) + 1,
+          };
 
       const replayed =
         state.assemblyConstraints.length > 0

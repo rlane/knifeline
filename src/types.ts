@@ -298,7 +298,12 @@ export interface DrawingSolveResult {
   conflictedIds: string[];
 }
 
-export type AssemblyConstraintKind = 'parallel' | 'mate' | 'flush' | 'mate-edge';
+export type AssemblyConstraintKind =
+  | 'parallel'
+  | 'mate'
+  | 'flush'
+  | 'mate-edge'
+  | 'fix';
 
 export interface AssemblyFaceSignature {
   instanceId: string;
@@ -331,6 +336,11 @@ export type AssemblyConstraint =
       kind: 'mate-edge';
       source: AssemblyEdgeSignature;
       target: AssemblyEdgeSignature;
+    }
+  | {
+      id: string;
+      kind: 'fix';
+      instanceId: string;
     };
 
 export interface AssemblyConstraintStatus {
@@ -561,8 +571,32 @@ export type AssemblyTool =
   | 'parallel'
   | 'mate'
   | 'flush'
+  | 'fix'
   | 'measure'
   | 'look-normal';
+
+export type PickMenuCandidate =
+  | {
+      kind: 'face';
+      instanceId: string;
+      faceId: string;
+      partLabel: string;
+      faceLabel: string;
+      facing: 'front' | 'back';
+      occluded: boolean;
+      distance: number;
+      screenDistancePx: number;
+    }
+  | {
+      kind: 'edge';
+      instanceId: string;
+      edgeId: string;
+      partLabel: string;
+      edgeLabel: string;
+      occluded: boolean;
+      distance: number;
+      screenDistancePx: number;
+    };
 
 export type ProjectionMode = 'perspective' | 'orthographic';
 

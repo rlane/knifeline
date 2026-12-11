@@ -13,7 +13,7 @@ import {
   computeCutPlaneBasis,
   computeStockLayoutOffsets,
 } from '../dsl/evaluator';
-import { buildPartGeometry } from '../geometry/meshBuilder';
+import { buildPartEdgesGeometry, buildPartGeometry } from '../geometry/meshBuilder';
 import type {
   CameraViewPreset,
   ConvexPart,
@@ -800,7 +800,7 @@ export class CutPreviewScene {
       mesh.userData.part = part;
       mesh.userData.triangleToFaceId = triangleToFaceId;
 
-      const edgesGeo = new THREE.EdgesGeometry(geometry, 15);
+      const edgesGeo = buildPartEdgesGeometry(part, 15);
       const edgeMat = this.resolveEdgeMaterial(isDiscarded, isSelected);
       const edges = new THREE.LineSegments(edgesGeo, edgeMat);
       edges.raycast = () => {};

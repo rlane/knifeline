@@ -16,7 +16,11 @@ import {
 } from '../geometry/alignment';
 import { computeAssemblyInterferences } from '../geometry/interference';
 import { measureFaces } from '../geometry/measurement';
-import { buildFaceOverlayGeometry, buildPartGeometry } from '../geometry/meshBuilder';
+import {
+  buildFaceOverlayGeometry,
+  buildPartEdgesGeometry,
+  buildPartGeometry,
+} from '../geometry/meshBuilder';
 import type { EdgePick, FacePick } from '../store/projectStore';
 import type {
   AngleSnapSettings,
@@ -167,6 +171,9 @@ export interface AssemblyTestHelper {
   getOverallDimensionsHelperCount: () => number;
   getConstraintHighlightCount: () => number;
   getHealthHighlightCount: () => number;
+  getRenderedEdgeSegments: (
+    instanceId: string,
+  ) => Array<{ start: Vec3; end: Vec3 }>;
 }
 
 declare global {
@@ -764,6 +771,25 @@ export class AssemblyScene {
       getConstraintHighlightCount: () =>
         this.constraintHighlightGroup.children.length,
       getHealthHighlightCount: () => this.healthHighlightGroup.children.length,
+      getRenderedEdgeSegments: (instanceId: string) => {
+        const entry = this.entries.get(instanceId);
+        if (!entry) return [];
+        entry.mesh.updateMatrixWorld(true);
+        const pos = entry.edges.geometry.getAttribute('position');
+        if (!pos) return [];
+        const out: Array<{ start: Vec3; end: Vec3 }> = [];
+        const vA = new THREE.Vector3();
+        const vB = new THREE.Vector3();
+        for (let i = 0; i + 1 < pos.count; i += 2) {
+          vA.fromBufferAttribute(pos, i).applyMatrix4(entry.mesh.matrixWorld);
+          vB.fromBufferAttribute(pos, i + 1).applyMatrix4(entry.mesh.matrixWorld);
+          out.push({
+            start: { x: vA.x, y: vA.y, z: vA.z },
+            end: { x: vB.x, y: vB.y, z: vB.z },
+          });
+        }
+        return out;
+      },
     };
     window.__knifelineAssemblyTest = this.testHelper;
 
@@ -1526,7 +1552,7 @@ export class AssemblyScene {
     mesh.userData.partId = part.id;
     mesh.userData.triangleToFaceId = triangleToFaceId;
 
-    const edgeGeometry = new THREE.EdgesGeometry(geometry, 15);
+    const edgeGeometry = buildPartEdgesGeometry(part, 15);
     const edges = new THREE.LineSegments(edgeGeometry, this.normalEdgeMaterial);
     edges.raycast = NOOP_RAYCAST;
     edges.renderOrder = 1;
@@ -1538,6 +1564,7 @@ export class AssemblyScene {
     for (const edge of partEdges) {
       edgeToFaceIds.set(edge.id, []);
     }
+    const edgeMatchEpsSq = EDGE_MATCH_EPS * EDGE_MATCH_EPS;
     for (const face of part.faces) {
       const ids: string[] = [];
       const verts = face.vertices;
@@ -1546,17 +1573,35 @@ export class AssemblyScene {
         const v0 = verts[i];
         const v1 = verts[(i + 1) % n];
         for (const edge of partEdges) {
-          const matchFwd =
-            Math.hypot(v0.x - edge.start.x, v0.y - edge.start.y, v0.z - edge.start.z) <=
-              EDGE_MATCH_EPS &&
-            Math.hypot(v1.x - edge.end.x, v1.y - edge.end.y, v1.z - edge.end.z) <=
-              EDGE_MATCH_EPS;
-          const matchRev =
-            Math.hypot(v0.x - edge.end.x, v0.y - edge.end.y, v0.z - edge.end.z) <=
-              EDGE_MATCH_EPS &&
-            Math.hypot(v1.x - edge.start.x, v1.y - edge.start.y, v1.z - edge.start.z) <=
-              EDGE_MATCH_EPS;
-          if (matchFwd || matchRev) {
+          const rel0x = v0.x - edge.start.x;
+          const rel0y = v0.y - edge.start.y;
+          const rel0z = v0.z - edge.start.z;
+          const t0 =
+            rel0x * edge.direction.x +
+            rel0y * edge.direction.y +
+            rel0z * edge.direction.z;
+          const perp0Sq =
+            (rel0x - t0 * edge.direction.x) ** 2 +
+            (rel0y - t0 * edge.direction.y) ** 2 +
+            (rel0z - t0 * edge.direction.z) ** 2;
+          if (perp0Sq > edgeMatchEpsSq) continue;
+
+          const rel1x = v1.x - edge.start.x;
+          const rel1y = v1.y - edge.start.y;
+          const rel1z = v1.z - edge.start.z;
+          const t1 =
+            rel1x * edge.direction.x +
+            rel1y * edge.direction.y +
+            rel1z * edge.direction.z;
+          const perp1Sq =
+            (rel1x - t1 * edge.direction.x) ** 2 +
+            (rel1y - t1 * edge.direction.y) ** 2 +
+            (rel1z - t1 * edge.direction.z) ** 2;
+          if (perp1Sq > edgeMatchEpsSq) continue;
+
+          const overlapMin = Math.max(0, Math.min(t0, t1));
+          const overlapMax = Math.min(edge.length, Math.max(t0, t1));
+          if (overlapMax - overlapMin > EDGE_MATCH_EPS) {
             if (!ids.includes(edge.id)) {
               ids.push(edge.id);
             }
@@ -1564,7 +1609,6 @@ export class AssemblyScene {
             if (!adjFaces.includes(face.id)) {
               adjFaces.push(face.id);
             }
-            break;
           }
         }
       }
@@ -1805,7 +1849,7 @@ export class AssemblyScene {
       hatchMesh.raycast = NOOP_RAYCAST;
       this.interferenceGroup.add(hatchMesh);
 
-      const edgeGeom = new THREE.EdgesGeometry(geometry, 15);
+      const edgeGeom = buildPartEdgesGeometry(volume.overlapPart, 15);
       const edgeMat = new THREE.LineBasicMaterial({
         color: INTERFERENCE_RED_HEX,
         transparent: true,
@@ -2316,7 +2360,7 @@ export class AssemblyScene {
       shell.renderOrder = 7;
       this.healthHighlightGroup.add(shell);
 
-      const edgeGeom = new THREE.EdgesGeometry(entry.mesh.geometry, 15);
+      const edgeGeom = buildPartEdgesGeometry(entry.partRef, 15);
       const edgeMat = new THREE.LineBasicMaterial({
         color: colorHex,
         transparent: true,

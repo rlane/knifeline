@@ -1,6 +1,7 @@
 import { Quaternion, Vector3 } from 'three';
 import type { ConvexPart, Face, PartEdge, PartInstance, Vec3 } from '../types';
 import { closestPointsOnSegments, measureFaces } from './measurement';
+import { extractPartCreaseEdges } from './meshBuilder';
 
 export interface WorldFaceFrame {
   normal: Vec3;
@@ -59,7 +60,6 @@ const MAX_SINGLE_AXIS_ANGLE_RAD = (125 * Math.PI) / 180;
 const SINGLE_AXIS_ANGLE_TIE_EPS = 1e-5;
 const AUTO_MATE_PARALLEL_COS = Math.cos((0.5 * Math.PI) / 180);
 const EDGE_MATE_PARALLEL_COS = Math.cos((0.5 * Math.PI) / 180);
-const EDGE_DEDUPE_EPS = 1e-5;
 const AUTO_MATE_LOCKED_EPS = 1e-5;
 const AUTO_MATE_MOVE_EPS = 1e-6;
 const AUTO_MATE_DELTA_TIE_EPS = 1e-9;
@@ -605,63 +605,13 @@ export function mateFaces(
   return translateFaceToTargetPlane(aligned, faceA, target, faceB);
 }
 
-function compareVec3(a: Vec3, b: Vec3, eps = EDGE_DEDUPE_EPS): number {
-  if (Math.abs(a.x - b.x) > eps) return a.x - b.x;
-  if (Math.abs(a.y - b.y) > eps) return a.y - b.y;
-  if (Math.abs(a.z - b.z) > eps) return a.z - b.z;
-  return 0;
-}
-
-function pointsNear(a: Vec3, b: Vec3, eps = EDGE_DEDUPE_EPS): boolean {
-  return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) <= eps;
-}
-
 /**
- * Extracts deterministically ordered, deduplicated undirected polygon edges
- * from a `ConvexPart` (merging shared half-edges within `1e-5"`).
+ * Extracts deterministically ordered, deduplicated undirected crease edges
+ * from a `ConvexPart` (eliminating internal coplanar cell-split seams on
+ * flat faces of non-convex joinery parts).
  */
 export function extractPartEdges(part: ConvexPart): PartEdge[] {
-  const unique: Array<{ start: Vec3; end: Vec3 }> = [];
-
-  for (const face of part.faces) {
-    const verts = face.vertices;
-    const n = verts.length;
-    if (n < 2) continue;
-
-    for (let i = 0; i < n; i++) {
-      const a = verts[i];
-      const b = verts[(i + 1) % n];
-      const len = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
-      if (len <= EDGE_DEDUPE_EPS) continue;
-
-      const [start, end] = compareVec3(a, b) <= 0 ? [a, b] : [b, a];
-
-      let duplicate = false;
-      for (let j = 0; j < unique.length; j++) {
-        const existing = unique[j];
-        if (
-          (pointsNear(start, existing.start) && pointsNear(end, existing.end)) ||
-          (pointsNear(start, existing.end) && pointsNear(end, existing.start))
-        ) {
-          duplicate = true;
-          break;
-        }
-      }
-
-      if (!duplicate) {
-        unique.push({
-          start: { x: cleanZero(start.x), y: cleanZero(start.y), z: cleanZero(start.z) },
-          end: { x: cleanZero(end.x), y: cleanZero(end.y), z: cleanZero(end.z) },
-        });
-      }
-    }
-  }
-
-  unique.sort((a, b) => {
-    const cmpStart = compareVec3(a.start, b.start);
-    if (cmpStart !== 0) return cmpStart;
-    return compareVec3(a.end, b.end);
-  });
+  const unique = extractPartCreaseEdges(part, 15);
 
   return unique.map(({ start, end }, idx) => {
     const dx = end.x - start.x;
@@ -672,8 +622,8 @@ export function extractPartEdges(part: ConvexPart): PartEdge[] {
 
     return {
       id: `edge-${idx}`,
-      start,
-      end,
+      start: { x: cleanZero(start.x), y: cleanZero(start.y), z: cleanZero(start.z) },
+      end: { x: cleanZero(end.x), y: cleanZero(end.y), z: cleanZero(end.z) },
       midpoint: {
         x: cleanZero(0.5 * (start.x + end.x)),
         y: cleanZero(0.5 * (start.y + end.y)),

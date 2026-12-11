@@ -7134,6 +7134,70 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     );
     expect(afterBackspaceCount).toBe(countBeforeDelete - 2);
 
+    // ------------------------------------------------------------------
+    // 5. Clean Coplanar Edge Merging: Dado & Rabbet Bookshelf flat outside
+    //    side panels have ZERO phantom dado/groove cell-split lines
+    // ------------------------------------------------------------------
+    await page.getByTestId('topbar-gallery-button').click();
+    const galleryModal = page.getByTestId('gallery-modal');
+    await expect(galleryModal).toBeVisible();
+    const dadoCard = page.getByTestId('gallery-card-dado-bookshelf');
+    await dadoCard.scrollIntoViewIfNeeded();
+    await dadoCard.click();
+    await expect(galleryModal).toHaveCount(0);
+
+    // Ensure Assembly View is open and ready
+    if ((await page.getByTestId('assembly-viewport').count()) === 0) {
+      await page.getByTestId('mode-tab-assembly').click();
+    }
+    await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineAssemblyTest));
+    await waitForAssemblyCameraSettled(page);
+
+    // Inspect the actual rendered LineSegments vertex buffer on both bookshelf side panels:
+    // the flat outside faces sit at X = +12.0 (db-upright-right) and X = -12.0 (db-upright-left).
+    // Each flat outside face must contain ONLY the 4 outer perimeter edges (0 interior seams!).
+    const flatFaceEdgeAudit = await page.evaluate(() => {
+      const helper = window.__knifelineAssemblyTest!;
+      const rightSegs = helper.getRenderedEdgeSegments('db-upright-right');
+      const leftSegs = helper.getRenderedEdgeSegments('db-upright-left');
+      const onPlaneX = (
+        segs: Array<{ start: { x: number; y: number; z: number }; end: { x: number; y: number; z: number } }>,
+        targetX: number,
+      ) =>
+        segs.filter(
+          (s) =>
+            Math.abs(s.start.x - targetX) < 1e-2 &&
+            Math.abs(s.end.x - targetX) < 1e-2,
+        );
+      return {
+        rightTotal: rightSegs.length,
+        leftTotal: leftSegs.length,
+        rightFlatOutside: onPlaneX(rightSegs, 12.0),
+        leftFlatOutside: onPlaneX(leftSegs, -12.0),
+      };
+    });
+
+    expect(flatFaceEdgeAudit.rightTotal).toBeGreaterThan(20);
+    expect(flatFaceEdgeAudit.leftTotal).toBeGreaterThan(20);
+    expect(flatFaceEdgeAudit.rightFlatOutside).toHaveLength(4);
+    expect(flatFaceEdgeAudit.leftFlatOutside).toHaveLength(4);
+
+    // Orbit camera to a crisp 3/4 view looking directly at the flat outside face of the right side panel
+    await page.keyboard.press('3'); // Right view (+X)
+    await waitForAssemblyCameraSettled(page);
+    await page.evaluate(() => {
+      // Slight azimuth + elevation offset so the flat outside face of db-upright-right fills center frame
+      window.__knifelineAssemblyTest!.orbitBy(0.32, -0.22);
+    });
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    await maybeCaptureScreenshot(page, 'bookshelf-clean-side.png');
+
     await tracker.assertClean(page);
   });
 });

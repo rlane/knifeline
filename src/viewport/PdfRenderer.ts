@@ -18,7 +18,7 @@ import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import type { ConvexPart, PartInstance } from '../types.ts';
-import { buildPartGeometry } from '../geometry/meshBuilder.ts';
+import { buildPartEdgesGeometry, buildPartGeometry } from '../geometry/meshBuilder.ts';
 
 export type PdfViewName = 'isometric' | 'front' | 'side' | 'top';
 
@@ -411,12 +411,12 @@ export function captureAssemblyViews(
         const { geometry: meshGeo } = buildPartGeometry(part);
         disposableGeometries.push(meshGeo);
 
-        const edgesGeo = new THREE.EdgesGeometry(meshGeo, EDGE_THRESHOLD_DEG);
+        const edgesGeo = buildPartEdgesGeometry(part, EDGE_THRESHOLD_DEG);
         let lineGeo: LineSegmentsGeometry | null = null;
         const posAttr = edgesGeo.getAttribute('position');
         if (posAttr && posAttr.count >= 2) {
           lineGeo = new LineSegmentsGeometry();
-          lineGeo.fromEdgesGeometry(edgesGeo);
+          lineGeo.setPositions(posAttr.array as Float32Array);
           disposableGeometries.push(lineGeo);
         }
         edgesGeo.dispose();

@@ -442,6 +442,7 @@ When converting `ConvexPart` to a `THREE.BufferGeometry`:
 - Store a parallel array `triangleToFaceId: string[]` on `mesh.userData`.
 - When Three.js `Raycaster` hits triangle `hit.faceIndex`, `mesh.userData.triangleToFaceId[hit.faceIndex]` resolves the exact logical `Face` in $O(1)$ time.
 - Highlighting Face A or Face B renders a translucent overlay polygon (`THREE.Mesh` with `polygonOffset`) and perimeter loop directly from `face.vertices`, plus a `THREE.ArrowHelper` starting at `face.centroid` (area-weighted) along `face.normal`.
+- Rendered wireframe creases and pickable logical edges (`extractPartCreaseEdges` / `buildPartEdgesGeometry`) cancel coplanar cell-split seams on non-convex joinery parts via 2D plane-group edge merging and signed-winding sweep-line cancellation (handling arbitrary T-junctions and partial overlaps), so flat board faces opposite dados, grooves, and cutouts render cleanly without internal lines across Assembly View, Cut Editor, and PDF exports.
 
 ---
 
@@ -798,7 +799,8 @@ woodworking/
     ├── geometry/
     │   ├── halfSpace.ts          # Convex polyhedron planar split, right-handed cap, volume (~150 LOC)
     │   ├── halfSpace.test.ts
-    │   ├── meshBuilder.ts        # ConvexPart -> Three.js BufferGeometry + triangleToFaceId
+    │   ├── meshBuilder.ts        # ConvexPart -> Three.js BufferGeometry + clean plane-merged crease edges + triangleToFaceId
+    │   ├── meshBuilder.test.ts
     │   ├── alignment.ts          # Shortest-arc Parallel/Mate/Flush + zero-rotation Auto-Mate solver
     │   ├── alignment.test.ts
     │   ├── measurement.ts        # Exact 3D convex polygon closest distance, witness points & angles

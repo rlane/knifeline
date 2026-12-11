@@ -54,11 +54,12 @@ function quatMultiply(a: Quat, b: Quat): Quat {
 
 const Q_IDENTITY: Quat = [0, 0, 0, 1];
 const Q_RX_90 = quatFromAxisAngle(1, 0, 0, 90);
+const Q_RX_NEG90 = quatFromAxisAngle(1, 0, 0, -90);
 const Q_RY_90 = quatFromAxisAngle(0, 1, 0, 90);
+const Q_RY_NEG90 = quatFromAxisAngle(0, 1, 0, -90);
 const Q_RY_180 = quatFromAxisAngle(0, 1, 0, 180);
 const Q_RZ_90 = quatFromAxisAngle(0, 0, 1, 90);
 const Q_RZ_NEG90 = quatFromAxisAngle(0, 0, 1, -90);
-const Q_RZ_180 = quatFromAxisAngle(0, 0, 1, 180);
 
 // ---------------------------------------------------------------------------
 // 2. Parametric Shop Table (48" × 24" × 34", laminated jack-stud 2x4 legs)
@@ -964,56 +965,61 @@ function buildZBraceGateProject(): ProjectFile {
 }
 
 // ---------------------------------------------------------------------------
-// 4. Splayed Step Stool (2x4 & 2x6, Midpoint / Collinear / Coincident + Rip & Dog-Ear Trim)
+// 4. Splayed Step Stool (18" × 10" × 10 1/2", non-tipping 19.17" stance, inside-lapped stretchers & upper cleats)
 // ---------------------------------------------------------------------------
 
 function buildStepStoolProject(): ProjectFile {
-  const STOOL_H = 12;
+  const STOOL_H = 10.5; // 10 1/2"
   const TOP_W = 18;
   const TREAD_T = 1.5;
+  const TREAD_W = 5;
   const LEG_W = 3.5;
+  const BOARD_T = 1.5;
   const STRETCHER_H = 2.5;
   const SPLAY_DEG = 10;
   const SPLAY_RAD = (SPLAY_DEG * Math.PI) / 180;
-  const TOP_INSET = 2.5; // outer leg top corner inset from tread edge
+  const TOP_INSET = 1.0; // outer leg top corner inset from tread edge -> ±9.59" feet (19.17" stance > 18" top!)
 
-  const LEG_H = STOOL_H - TREAD_T; // 10.5"
+  const LEG_H = STOOL_H - TREAD_T; // 9.0"
   const MID_X = TOP_W / 2; // 9.0"
-  const MID_LEG_Y = LEG_H / 2; // 5.25"
+  const MID_LEG_Y = LEG_H / 2; // 4.5"
 
   const tanA = Math.tan(SPLAY_RAD);
   const cosA = Math.cos(SPLAY_RAD);
   const sinA = Math.sin(SPLAY_RAD);
 
   const wHoriz = LEG_W / cosA; // ~3.55399"
-  const dxSplay = LEG_H * tanA; // ~1.85143"
+  const dxSplay = LEG_H * tanA; // ~1.58694"
 
-  // Left leg 2D corners (Drawing X in [0, 18], Y in [0, 12])
-  const llTopOutX = TOP_INSET; // 2.5
-  const llTopInX = llTopOutX + wHoriz; // ~6.05399
-  const llBotOutX = llTopOutX - dxSplay; // ~0.64857
-  const llBotInX = llBotOutX + wHoriz; // ~4.20256
+  // Left leg 2D corners (Drawing X in [0, 18] for tread, feet reach -0.587" / 18.587")
+  const llTopOutX = TOP_INSET; // 1.0
+  const llTopInX = llTopOutX + wHoriz; // ~4.55399
+  const llBotOutX = llTopOutX - dxSplay; // ~ -0.58694
+  const llBotInX = llBotOutX + wHoriz; // ~2.96705
 
   // Right leg 2D corners (symmetric across X = 9)
-  const rlTopOutX = TOP_W - llTopOutX;
-  const rlTopInX = TOP_W - llTopInX;
-  const rlBotOutX = TOP_W - llBotOutX;
-  const rlBotInX = TOP_W - llBotInX;
+  const rlTopOutX = TOP_W - llTopOutX; // 17.0
+  const rlTopInX = TOP_W - llTopInX; // ~13.44601
+  const rlBotOutX = TOP_W - llBotOutX; // ~18.58694
+  const rlBotInX = TOP_W - llBotInX; // ~15.03295
 
-  // Driven leg long-point length along grain (pLL_BO -> pLL_Proj)
-  const legLen = LEG_H / cosA + LEG_W * tanA; // ~11.27912"
+  // Driven leg long-point length along grain (pLL_BO -> pLL_Proj): 9.1388" edge + 0.6171" miter = 9.7560"
+  const legLen = LEG_H / cosA + LEG_W * tanA;
   const projX = llBotOutX + legLen * sinA;
   const projY = legLen * cosA;
 
-  // Lower stretcher centered vertically at leg midpoint (Y in [4.0, 6.5])
-  const strTopY = MID_LEG_Y + STRETCHER_H / 2; // 6.5"
-  const strBotY = MID_LEG_Y - STRETCHER_H / 2; // 4.0"
-  const llMidInX = (llTopInX + llBotInX) * 0.5;
-  const stTopLX = llTopInX - (LEG_H - strTopY) * tanA;
+  // Inside-lapped stretcher centered vertically at leg outer-edge midpoint (Y in [3.25, 5.75]),
+  // spanning collinearly between outer leg edges lLL_out & lRL_out for massive 3.5" x 2.5" face-to-face joints!
+  const strTopY = MID_LEG_Y + STRETCHER_H / 2; // 5.75"
+  const strBotY = MID_LEG_Y - STRETCHER_H / 2; // 3.25"
+  const llMidOutX = (llTopOutX + llBotOutX) * 0.5;
+  const stTopLX = llTopOutX - (LEG_H - strTopY) * tanA;
   const stTopRX = TOP_W - stTopLX;
-  const stBotLX = llTopInX - (LEG_H - strBotY) * tanA;
+  const stBotLX = llTopOutX - (LEG_H - strBotY) * tanA;
   const stBotRX = TOP_W - stBotLX;
-  const stretcherLen = stBotRX - stBotLX; // ~8.18426"
+  const stretcherLen = stBotRX - stBotLX; // ~18.02776"
+
+  const FLOOR_EXT = 1.0; // floor reference line extends 1" past each tread edge under splayed feet
 
   const drawing: DrawingDocument = {
     points: [
@@ -1022,9 +1028,9 @@ function buildStepStoolProject(): ProjectFile {
       { id: 'pCenterTop', x: MID_X, y: STOOL_H },
       { id: 'pTopMid', x: MID_X, y: STOOL_H },
 
-      // Floor baseline
-      { id: 'pFloorL', x: 0, y: 0 },
-      { id: 'pFloorR', x: TOP_W, y: 0 },
+      // Floor baseline spanning cleanly beneath splayed feet (X in [-1, 19])
+      { id: 'pFloorL', x: -FLOOR_EXT, y: 0 },
+      { id: 'pFloorR', x: TOP_W + FLOOR_EXT, y: 0 },
 
       // Top tread (18" × 1.5")
       { id: 'pTL', x: 0, y: STOOL_H },
@@ -1047,8 +1053,8 @@ function buildStepStoolProject(): ProjectFile {
       { id: 'pRL_BI', x: rlBotInX, y: 0 },
       { id: 'pVertR', x: rlTopOutX, y: 0 },
 
-      // Midpoint anchor on left leg inner edge & lower cross-stretcher
-      { id: 'pLegMidL', x: llMidInX, y: MID_LEG_Y },
+      // Midpoint anchor on left leg outer edge & inside-lapped stretcher
+      { id: 'pLegMidL', x: llMidOutX, y: MID_LEG_Y },
       { id: 'pST_TL', x: stTopLX, y: strTopY },
       { id: 'pST_TR', x: stTopRX, y: strTopY },
       { id: 'pST_BL', x: stBotLX, y: strBotY },
@@ -1080,7 +1086,7 @@ function buildStepStoolProject(): ProjectFile {
       { id: 'lRL_out', p1Id: 'pRL_TO', p2Id: 'pRL_BO' },
       { id: 'lRL_in', p1Id: 'pRL_TI', p2Id: 'pRL_BI' },
 
-      // Lower stretcher
+      // Inside-lapped stretcher spanning collinearly between outer leg edges
       { id: 'lStrTop', p1Id: 'pST_TL', p2Id: 'pST_TR' },
       { id: 'lStrBot', p1Id: 'pST_BL', p2Id: 'pST_BR' },
       { id: 'lStrL', p1Id: 'pST_TL', p2Id: 'pST_BL' },
@@ -1090,9 +1096,9 @@ function buildStepStoolProject(): ProjectFile {
     texts: [
       {
         id: 't_stool',
-        x: 0.5,
-        y: 15,
-        text: 'SPLAYED STEP STOOL (18" × 12", 10° SPLAY)',
+        x: 0.2,
+        y: 13.5,
+        text: 'SPLAYED STEP STOOL (18" × 10 1/2" · 19.2" FOOT STANCE)',
       },
     ],
     constraints: [
@@ -1105,11 +1111,11 @@ function buildStepStoolProject(): ProjectFile {
         entityIds: ['lCenter'],
         value: STOOL_H,
         name: 'stool_h',
-        labelOffset: { dx: 2.2, dy: 2.6 },
+        labelOffset: { dx: 2.2, dy: 2.2 },
       },
       { id: 'c_coinc_top', kind: 'coincident', entityIds: ['pCenterTop', 'pTopMid'] },
       { id: 'c_h_floor', kind: 'horizontal', entityIds: ['lFloor'] },
-      { id: 'c_len_floor', kind: 'length', entityIds: ['lFloor'], value: TOP_W },
+      { id: 'c_len_floor', kind: 'length', entityIds: ['lFloor'], value: TOP_W + 2 * FLOOR_EXT },
       { id: 'c_mid_floor', kind: 'midpoint', entityIds: ['pFloorMid', 'lFloor'] },
 
       // Top tread centered via midpoint
@@ -1131,7 +1137,14 @@ function buildStepStoolProject(): ProjectFile {
       // Left leg (collinear ends on tread underside & floor, 10° splay from plumb, 3.5" width)
       { id: 'c_col_llTop', kind: 'collinear', entityIds: ['lUnder', 'lLL_top'] },
       { id: 'c_col_llBot', kind: 'collinear', entityIds: ['lFloor', 'lLL_bot'] },
-      { id: 'c_ll_inset', kind: 'distance', entityIds: ['pUL', 'pLL_TO'], value: TOP_INSET },
+      {
+        id: 'c_ll_inset',
+        kind: 'distance',
+        entityIds: ['pUL', 'pLL_TO'],
+        value: TOP_INSET,
+        name: 'top_inset',
+        labelOffset: { dx: -0.6, dy: -1.3 },
+      },
       { id: 'c_v_vertL', kind: 'vertical', entityIds: ['lVertL'] },
       { id: 'c_pol_vertL', kind: 'point-on-line', entityIds: ['pVertL', 'lFloor'] },
       {
@@ -1140,7 +1153,7 @@ function buildStepStoolProject(): ProjectFile {
         entityIds: ['lLL_out', 'lVertL'],
         value: SPLAY_DEG,
         name: 'splay_a',
-        labelOffset: { dx: -2.4, dy: -4.4 },
+        labelOffset: { dx: -2.4, dy: -3.6 },
       },
       { id: 'c_ll_w', kind: 'distance', entityIds: ['lLL_out', 'lLL_in'], value: LEG_W },
 
@@ -1155,7 +1168,7 @@ function buildStepStoolProject(): ProjectFile {
         kind: 'angle',
         entityIds: ['lRL_out', 'lVertR'],
         value: SPLAY_DEG,
-        labelOffset: { dx: 2.2, dy: -3.2 },
+        labelOffset: { dx: 2.2, dy: -2.8 },
       },
       { id: 'c_rl_w', kind: 'distance', entityIds: ['lRL_out', 'lRL_in'], value: LEG_W },
 
@@ -1169,13 +1182,13 @@ function buildStepStoolProject(): ProjectFile {
         value: legLen,
         driven: true,
         name: 'leg_len',
-        labelOffset: { dx: -4.2, dy: 2.2 },
+        labelOffset: { dx: -4.2, dy: 2.0 },
       },
 
-      // Lower cross-stretcher centered at leg inner midpoint via midpoint + collinear
-      { id: 'c_mid_legIn', kind: 'midpoint', entityIds: ['pLegMidL', 'lLL_in'] },
-      { id: 'c_col_strL', kind: 'collinear', entityIds: ['lLL_in', 'lStrL'] },
-      { id: 'c_col_strR', kind: 'collinear', entityIds: ['lRL_in', 'lStrR'] },
+      // Inside-lapped stretcher centered at leg outer-edge midpoint via midpoint + collinear
+      { id: 'c_mid_legOut', kind: 'midpoint', entityIds: ['pLegMidL', 'lLL_out'] },
+      { id: 'c_col_strL', kind: 'collinear', entityIds: ['lLL_out', 'lStrL'] },
+      { id: 'c_col_strR', kind: 'collinear', entityIds: ['lRL_out', 'lStrR'] },
       { id: 'c_mid_strL', kind: 'midpoint', entityIds: ['pLegMidL', 'lStrL'] },
       { id: 'c_h_strTop', kind: 'horizontal', entityIds: ['lStrTop'] },
       { id: 'c_h_strBot', kind: 'horizontal', entityIds: ['lStrBot'] },
@@ -1185,7 +1198,7 @@ function buildStepStoolProject(): ProjectFile {
         entityIds: ['lStrTop', 'lStrBot'],
         value: STRETCHER_H,
         name: 'stretcher_h',
-        labelOffset: { dx: 1.5, dy: 0 },
+        labelOffset: { dx: 1.8, dy: 0 },
       },
       {
         id: 'c_str_len',
@@ -1201,10 +1214,15 @@ function buildStepStoolProject(): ProjectFile {
   };
 
   const cutScript = [
-    '# Splayed Step Stool — Drawing variables (stool_h, top_w, splay_a, leg_len, stretcher_h, stretcher_len)',
-    '# 2x6 top tread planks (ripped to 5" wide with 3/4" 45° dog-ear outer corner chamfers)',
+    '# Splayed Step Stool (18" x 10" x 10 1/2") — non-tipping 19.17" x 10" stance',
+    '# Drawing exports: stool_h (10 1/2"), top_w (18"), splay_a (10°), top_inset (1"),',
+    '#                  leg_len (~9.76"), stretcher_h (2 1/2"), stretcher_len (~18.03")',
     'tread_w = 5"',
     'chamfer = 3/4"',
+    'cleat_len = 2 * tread_w - 3"',
+    '',
+    '# 2x6 top tread planks (2x, ripped to 5" — freshly ripped square edges meet at Z = 0,',
+    '# 3/4" 45° dog-ear chamfers ONLY on outer Z = ±5" corners)',
     "stock 2x6 8'",
     'rip tread_w as tread_stock, _',
     'select tread_stock',
@@ -1213,56 +1231,57 @@ function buildStepStoolProject(): ProjectFile {
     'trim left -(tread_w - chamfer) miter 45',
     'trim right -(tread_w - chamfer) miter -45',
     '',
-    '# 2x4 splayed legs (parallel 10° mitered top & foot cuts)',
+    '# 2x4 splayed legs (4x, parallel 10° mitered top & foot cuts bearing flat on Y = 0 and Y = 9")',
     "stock 2x4 8'",
     'trim left 0" miter splay_a',
     'crosscut leg_len miter splay_a as leg',
     '',
-    '# 2x4 ripped to 2 1/2" for mitered cross-stretchers (front & back)',
+    '# Consolidated 2x4 ripped to 2 1/2" for upper side cleats (2x) & inside-lapped stretchers (2x)',
     "stock 2x4 8'",
-    'rip stretcher_h as stretcher_stock, _',
-    'select stretcher_stock',
+    'rip stretcher_h as rail_stock, _',
+    'select rail_stock',
+    'crosscut cleat_len as cleat, rail_rem',
+    'select rail_rem',
     'trim left 0" miter -splay_a',
     'crosscut stretcher_len miter splay_a as stretcher',
-    '',
-    '# Center H-tie bar connecting front & back stretchers (5" span)',
-    "stock 2x4 8'",
-    'rip stretcher_h as tie_stock, _',
-    'select tie_stock',
-    'crosscut 5" as tie_bar',
   ].join('\n');
 
   // 3D Assembly coordinates (centered at X = 0, Z = 0, floor at Y = 0):
-  // - Front tread plank: Z in [0, +5], Y in [10.5, 12.0], chamfered at (-9, +5) and (+9, +5)
-  // - Back tread plank:  Z in [-5, 0], Y in [10.5, 12.0], rotated 180° around Y
-  const treadCenterY = STOOL_H - TREAD_T / 2; // 11.25"
-  const legCenterY = LEG_H / 2; // 5.25"
-  // World center X of left leg: average of extreme X vertices (-8.35143 and -2.94601)
-  const leftLegCenterX = (llBotOutX + llTopInX) * 0.5 - MID_X; // ~ -5.64872"
-  const frameZ = 3.25; // Front leg/stretcher plane Z in [+2.5, +4.0], back in [-4.0, -2.5]
+  // - Front tread plank: Z in [0, +5], Y in [9.0, 10.5], freshly ripped edge at Z = 0, dog-ears at (±9, +5)
+  // - Back tread plank:  Z in [-5, 0], Y in [9.0, 10.5], freshly ripped edge at Z = 0, dog-ears at (±9, -5)
+  // - Legs pushed flush to outer tread edges: Z in [+3.5, +5.0] and [-5.0, -3.5] (10.0" base depth = 10.0" top!)
+  // - Front/back stretchers lap onto inside faces of legs: Z in [+2.0, +3.5] and [-3.5, -2.0] (center Z = ±2.75")
+  // - Upper side cleats tucked between front/back legs at Z in [-3.5, +3.5], Y in [6.5, 9.0], X = ±6.25"
+  const treadCenterY = STOOL_H - TREAD_T / 2; // 9.75"
+  const legCenterY = LEG_H / 2; // 4.5"
+  const leftLegCenterX = (llBotOutX + llTopInX) * 0.5 - MID_X;
+  const frameZ = TREAD_W - BOARD_T / 2; // 4.25" (outer face at Z = ±5.0", inner face at Z = ±3.5")
+  const stretcherZ = frameZ - BOARD_T; // 2.75" (lapped flush onto inside leg face at Z = ±3.5")
+  const cleatCenterY = LEG_H - STRETCHER_H / 2; // 7.75" (Y in [6.5, 9.0], clears stretchers Y in [3.25, 5.75])
+  const cleatCenterX = 6.25; // X in [±5.5, ±7.0], 100% bearing against front & back legs at Z = ±3.5"
 
   const qLegLeft = quatMultiply(quatFromAxisAngle(0, 0, 1, 90 - SPLAY_DEG), Q_RX_90);
   const qLegRight = quatMultiply(Q_RY_180, qLegLeft);
   const qStretcher = Q_RX_90;
-  const qTieBar = quatMultiply(Q_RY_90, Q_RX_90);
+  const qCleat = quatMultiply(Q_RY_90, Q_RX_90);
 
   const instances: PartInstance[] = [
-    // 2 dog-ear chamfered top tread planks (18" × 10" total top)
+    // 2 dog-ear chamfered top tread planks (18" × 10" total top, freshly ripped edges meeting at Z = 0)
     {
       id: 'ss-tread-front',
       label: 'tread_plank (front)',
       partId: 'tread_plank',
-      position: [0, treadCenterY, 2.5],
+      position: [0, treadCenterY, TREAD_W / 2],
       quaternion: Q_IDENTITY,
     },
     {
       id: 'ss-tread-back',
       label: 'tread_plank (back)',
       partId: 'tread_plank',
-      position: [0, treadCenterY, -2.5],
+      position: [0, treadCenterY, -TREAD_W / 2],
       quaternion: Q_RY_180,
     },
-    // 4 splayed 2x4 legs
+    // 4 splayed 2x4 legs flush with front/back tread edges (19.17" × 10.0" non-tipping footprint)
     {
       id: 'ss-leg-fl',
       label: 'leg (front-left)',
@@ -1291,28 +1310,198 @@ function buildStepStoolProject(): ProjectFile {
       position: [-leftLegCenterX, legCenterY, -frameZ],
       quaternion: qLegRight,
     },
-    // 2 mitered lower stretchers (front & back)
+    // 2 inside-lapped stretchers (front & back, 3.5" x 2.5" long-grain face-to-face joints)
     {
       id: 'ss-stretcher-front',
-      label: 'stretcher (front)',
+      label: 'stretcher (front — inside-lapped)',
       partId: 'stretcher',
-      position: [0, MID_LEG_Y, frameZ],
+      position: [0, MID_LEG_Y, stretcherZ],
       quaternion: qStretcher,
     },
     {
       id: 'ss-stretcher-back',
-      label: 'stretcher (back)',
+      label: 'stretcher (back — inside-lapped)',
       partId: 'stretcher',
-      position: [0, MID_LEG_Y, -frameZ],
+      position: [0, MID_LEG_Y, -stretcherZ],
       quaternion: qStretcher,
     },
-    // Center H-tie bar
+    // 2 full-depth upper cleats tying both tread planks together from underneath & locking Z-racking
     {
-      id: 'ss-tie-bar',
-      label: 'tie_bar (center)',
-      partId: 'tie_bar',
-      position: [0, MID_LEG_Y, 0],
-      quaternion: qTieBar,
+      id: 'ss-cleat-left',
+      label: 'cleat (left — under tread)',
+      partId: 'cleat',
+      position: [-cleatCenterX, cleatCenterY, 0],
+      quaternion: qCleat,
+    },
+    {
+      id: 'ss-cleat-right',
+      label: 'cleat (right — under tread)',
+      partId: 'cleat',
+      position: [cleatCenterX, cleatCenterY, 0],
+      quaternion: qCleat,
+    },
+  ];
+
+  // Permanent Assembly Constraints mating stretchers onto inside leg faces, cleats between legs & under treads,
+  // and tread planks onto legs/cleats with freshly ripped center seam at Z = 0!
+  const legTopMiterFace = (instanceId: string) => ({
+    instanceId,
+    origin: 'cut' as const,
+    localNormal: [cosA, 0, -sinA] as [number, number, number],
+    localCentroid: [legLen / 2 - (LEG_W * tanA) / 2, 0, 0] as [number, number, number],
+    localNormalizedCentroid: [1, 0, 0] as [number, number, number],
+  });
+
+  const constraints: AssemblyConstraint[] = [
+    // Front stretcher front face (+Z) mated flush onto front-left leg inside face (-Z at Z = +3.5")
+    {
+      id: 'ss-c-strF-legFL',
+      kind: 'mate',
+      source: {
+        instanceId: 'ss-stretcher-front',
+        origin: 'stock',
+        localNormal: [0, 1, 0],
+        localCentroid: [0, BOARD_T / 2, 0],
+        localNormalizedCentroid: [0, 1, 0],
+      },
+      target: {
+        instanceId: 'ss-leg-fl',
+        origin: 'stock',
+        localNormal: [0, -1, 0],
+        localCentroid: [0, -BOARD_T / 2, 0],
+        localNormalizedCentroid: [0, -1, 0],
+      },
+    },
+    // Back stretcher back face (-Z) mated flush onto back-left leg inside face (+Z at Z = -3.5")
+    {
+      id: 'ss-c-strB-legBL',
+      kind: 'mate',
+      source: {
+        instanceId: 'ss-stretcher-back',
+        origin: 'stock',
+        localNormal: [0, -1, 0],
+        localCentroid: [0, -BOARD_T / 2, 0],
+        localNormalizedCentroid: [0, -1, 0],
+      },
+      target: {
+        instanceId: 'ss-leg-bl',
+        origin: 'stock',
+        localNormal: [0, 1, 0],
+        localCentroid: [0, BOARD_T / 2, 0],
+        localNormalizedCentroid: [0, 1, 0],
+      },
+    },
+    // Left cleat front end (+Z) mated to front-left leg inside face & top edge (+Y) flush with leg top
+    {
+      id: 'ss-c-cleatL-legFL-z',
+      kind: 'mate',
+      source: {
+        instanceId: 'ss-cleat-left',
+        origin: 'stock',
+        localNormal: [-1, 0, 0],
+        localCentroid: [-3.5, 0, 0],
+        localNormalizedCentroid: [-1, 0, 0],
+      },
+      target: {
+        instanceId: 'ss-leg-fl',
+        origin: 'stock',
+        localNormal: [0, -1, 0],
+        localCentroid: [0, -BOARD_T / 2, 0],
+        localNormalizedCentroid: [0, -1, 0],
+      },
+    },
+    {
+      id: 'ss-c-cleatL-legFL-y',
+      kind: 'flush',
+      source: {
+        instanceId: 'ss-cleat-left',
+        origin: 'cut',
+        localNormal: [0, 0, -1],
+        localCentroid: [0, 0, -STRETCHER_H / 2],
+        localNormalizedCentroid: [0, 0, -1],
+      },
+      target: legTopMiterFace('ss-leg-fl'),
+    },
+    // Right cleat front end (+Z) mated to front-right leg inside face & top edge (+Y) flush with leg top
+    {
+      id: 'ss-c-cleatR-legFR-z',
+      kind: 'mate',
+      source: {
+        instanceId: 'ss-cleat-right',
+        origin: 'stock',
+        localNormal: [-1, 0, 0],
+        localCentroid: [-3.5, 0, 0],
+        localNormalizedCentroid: [-1, 0, 0],
+      },
+      target: {
+        instanceId: 'ss-leg-fr',
+        origin: 'stock',
+        localNormal: [0, 1, 0],
+        localCentroid: [0, BOARD_T / 2, 0],
+        localNormalizedCentroid: [0, 1, 0],
+      },
+    },
+    {
+      id: 'ss-c-cleatR-legFR-y',
+      kind: 'flush',
+      source: {
+        instanceId: 'ss-cleat-right',
+        origin: 'cut',
+        localNormal: [0, 0, -1],
+        localCentroid: [0, 0, -STRETCHER_H / 2],
+        localNormalizedCentroid: [0, 0, -1],
+      },
+      target: legTopMiterFace('ss-leg-fr'),
+    },
+    // Front tread seated dead-flat onto front-left leg top mitered end
+    {
+      id: 'ss-c-treadF-legFL',
+      kind: 'mate',
+      source: {
+        instanceId: 'ss-tread-front',
+        origin: 'stock',
+        localNormal: [0, -1, 0],
+        localCentroid: [0, -TREAD_T / 2, 0],
+        localNormalizedCentroid: [0, -1, 0],
+      },
+      target: legTopMiterFace('ss-leg-fl'),
+    },
+    // Back tread seated dead-flat onto left cleat top edge & freshly ripped edges mated at Z = 0
+    {
+      id: 'ss-c-treadB-cleatL',
+      kind: 'mate',
+      source: {
+        instanceId: 'ss-tread-back',
+        origin: 'stock',
+        localNormal: [0, -1, 0],
+        localCentroid: [0, -TREAD_T / 2, 0],
+        localNormalizedCentroid: [0, -1, 0],
+      },
+      target: {
+        instanceId: 'ss-cleat-left',
+        origin: 'cut',
+        localNormal: [0, 0, -1],
+        localCentroid: [0, 0, -STRETCHER_H / 2],
+        localNormalizedCentroid: [0, 0, -1],
+      },
+    },
+    {
+      id: 'ss-c-treadB-treadF-seam',
+      kind: 'mate',
+      source: {
+        instanceId: 'ss-tread-back',
+        origin: 'cut',
+        localNormal: [0, 0, -1],
+        localCentroid: [0, 0, -TREAD_W / 2],
+        localNormalizedCentroid: [0, 0, -1],
+      },
+      target: {
+        instanceId: 'ss-tread-front',
+        origin: 'cut',
+        localNormal: [0, 0, -1],
+        localCentroid: [0, 0, -TREAD_W / 2],
+        localNormalizedCentroid: [0, 0, -1],
+      },
     },
   ];
 
@@ -1321,34 +1510,39 @@ function buildStepStoolProject(): ProjectFile {
     name: 'Splayed Step Stool',
     settings: createStandardSettings(),
     cutScript,
-    assembly: { instances },
+    assembly: { instances, constraints },
     drawing,
   };
 }
 
 // ---------------------------------------------------------------------------
-// 5. Dado & Rabbet Bookshelf (1x10 casework, end rabbets, shelf dados & rear groove)
+// 5. Dado & Rabbet Bookshelf (24" W × 9 1/4" D × 36" H, 1/4" dados/rabbet/groove, 1/4" plywood back & 1x3 toe kick)
 // ---------------------------------------------------------------------------
 
 function buildDadoBookshelfProject(): ProjectFile {
+  const CASE_W = 24;
   const CASE_H = 36;
-  const SHELF_W = 30;
   const BOARD_W = 9.25; // 1x10 actual width
   const BOARD_T = 0.75; // 1x10 actual thickness
-  const DADO_D = 0.375; // 3/8" dado/rabbet/groove depth
-  const GROOVE_OFFSET = 0.375; // 3/8" from back edge
-  const GROOVE_W = 0.25; // 1/4" wide back-panel groove
+  const DADO_D = 0.25; // textbook 1/4" (1/3-rule) dado/rabbet/groove depth in 3/4" stock
+  const BASE_KICK = 2.5; // 2 1/2" raised bottom shelf (exact 1x3 toe-kick height!)
+  const GROOVE_OFFSET = 0.375; // 3/8" from rear edge
+  const GROOVE_W = 0.25; // 1/4" wide groove for 1/4" plywood back panel
+  const SHELF_D = 8.625; // 8 5/8" ripped shelf depth: flush at front, stops cleanly at groove front edge!
+  const BACK_T = 0.25;
 
   const GROOVE_Y_TOP = BOARD_W - GROOVE_OFFSET; // 8.875"
   const GROOVE_Y_BOT = GROOVE_Y_TOP - GROOVE_W; // 8.625"
 
-  // Symmetrical 11" shelf bays:
-  // [0, 0.75] bottom rabbet, [11.75, 12.5] shelf 1 dado, [23.5, 24.25] shelf 2 dado, [35.25, 36] top rabbet
-  const RAB_L_X = BOARD_T; // 0.75"
-  const D1_L_X = 11.75;
-  const D1_R_X = D1_L_X + BOARD_T; // 12.5"
-  const D2_L_X = 23.5;
-  const D2_R_X = D2_L_X + BOARD_T; // 24.25"
+  // Parametric equal-bay shelf spacing derived from case_h, base_kick & board_t:
+  // Bottom dado: [2.5, 3.25], 3 equal bays of (36 - 2.5 - 3.0) / 3 = 10.1667", top rabbet: [35.25, 36.0]
+  const BAY_H = (CASE_H - BASE_KICK - 4 * BOARD_T) / 3;
+  const BOT_L_X = BASE_KICK; // 2.5"
+  const BOT_R_X = BOT_L_X + BOARD_T; // 3.25"
+  const D1_L_X = BOT_R_X + BAY_H;
+  const D1_R_X = D1_L_X + BOARD_T;
+  const D2_L_X = D1_R_X + BAY_H;
+  const D2_R_X = D2_L_X + BOARD_T;
   const RAB_R_X = CASE_H - BOARD_T; // 35.25"
 
   const drawing: DrawingDocument = {
@@ -1365,9 +1559,11 @@ function buildDadoBookshelfProject(): ProjectFile {
       { id: 'pGTL', x: 0, y: GROOVE_Y_TOP },
       { id: 'pGTR', x: CASE_H, y: GROOVE_Y_TOP },
 
-      // End rabbet & shelf dado walls (Y in [0, 8.625] meeting rear groove front edge)
-      { id: 'pRabLB', x: RAB_L_X, y: 0 },
-      { id: 'pRabLT', x: RAB_L_X, y: GROOVE_Y_BOT },
+      // Raised bottom shelf dado, 2 interior shelf dados & top end rabbet walls (Y in [0, 8.625])
+      { id: 'pBotLB', x: BOT_L_X, y: 0 },
+      { id: 'pBotLT', x: BOT_L_X, y: GROOVE_Y_BOT },
+      { id: 'pBotRB', x: BOT_R_X, y: 0 },
+      { id: 'pBotRT', x: BOT_R_X, y: GROOVE_Y_BOT },
       { id: 'pD1LB', x: D1_L_X, y: 0 },
       { id: 'pD1LT', x: D1_L_X, y: GROOVE_Y_BOT },
       { id: 'pD1RB', x: D1_R_X, y: 0 },
@@ -1379,9 +1575,9 @@ function buildDadoBookshelfProject(): ProjectFile {
       { id: 'pRabRB', x: RAB_R_X, y: 0 },
       { id: 'pRabRT', x: RAB_R_X, y: GROOVE_Y_BOT },
 
-      // Construction reference segments for named Drawing variables shelf_w & dado_d
-      { id: 'pSW_L', x: 3, y: -3.5 },
-      { id: 'pSW_R', x: 3 + SHELF_W, y: -3.5 },
+      // Construction reference segments for named Drawing variables case_w (24") & dado_d (1/4")
+      { id: 'pCW_L', x: 3, y: -3.5 },
+      { id: 'pCW_R', x: 3 + CASE_W, y: -3.5 },
       { id: 'pDD_B', x: 0, y: -3.5 },
       { id: 'pDD_T', x: 0, y: -3.5 + DADO_D },
     ],
@@ -1396,16 +1592,22 @@ function buildDadoBookshelfProject(): ProjectFile {
       { id: 'g_bot', p1Id: 'pGBL', p2Id: 'pGBR' },
       { id: 'g_top', p1Id: 'pGTL', p2Id: 'pGTR' },
 
-      // Rabbet & dado walls
-      { id: 'rab_l', p1Id: 'pRabLB', p2Id: 'pRabLT' },
+      // Raised bottom dado, 2 interior shelf dados & top end rabbet walls
+      { id: 'bot_l', p1Id: 'pBotLB', p2Id: 'pBotLT' },
+      { id: 'bot_r', p1Id: 'pBotRB', p2Id: 'pBotRT' },
       { id: 'd1_l', p1Id: 'pD1LB', p2Id: 'pD1LT' },
       { id: 'd1_r', p1Id: 'pD1RB', p2Id: 'pD1RT' },
       { id: 'd2_l', p1Id: 'pD2LB', p2Id: 'pD2LT' },
       { id: 'd2_r', p1Id: 'pD2RB', p2Id: 'pD2RT' },
       { id: 'rab_r', p1Id: 'pRabRB', p2Id: 'pRabRT' },
 
+      // Equal-bay construction segments along front edge
+      { id: 'l_bay1', p1Id: 'pBotRB', p2Id: 'pD1LB', construction: true },
+      { id: 'l_bay2', p1Id: 'pD1RB', p2Id: 'pD2LB', construction: true },
+      { id: 'l_bay3', p1Id: 'pD2RB', p2Id: 'pRabRB', construction: true },
+
       // Construction variable references
-      { id: 'l_shelf_w', p1Id: 'pSW_L', p2Id: 'pSW_R', construction: true },
+      { id: 'l_case_w', p1Id: 'pCW_L', p2Id: 'pCW_R', construction: true },
       { id: 'l_dado_d', p1Id: 'pDD_B', p2Id: 'pDD_T', construction: true },
     ],
     circles: [],
@@ -1414,7 +1616,7 @@ function buildDadoBookshelfProject(): ProjectFile {
         id: 't_bookshelf',
         x: 0.5,
         y: 12.2,
-        text: '1x10 UPRIGHT PLAN VIEW (36" × 9 1/4") — RABBETS, DADOS & REAR GROOVE',
+        text: '1x10 UPRIGHT ELEVATION (36" × 9 1/4") — 1/4" DADOS, TOP RABBET & BACK GROOVE',
       },
     ],
     constraints: [
@@ -1440,7 +1642,7 @@ function buildDadoBookshelfProject(): ProjectFile {
         labelOffset: { dx: -3.2, dy: 0 },
       },
 
-      // Rear groove (1/4" wide, 3/8" from back edge)
+      // Rear groove (1/4" wide, 3/8" from rear edge)
       { id: 'c_pol_gbl', kind: 'point-on-line', entityIds: ['pGBL', 'b_left'] },
       { id: 'c_pol_gbr', kind: 'point-on-line', entityIds: ['pGBR', 'b_right'] },
       { id: 'c_pol_gtl', kind: 'point-on-line', entityIds: ['pGTL', 'b_left'] },
@@ -1462,16 +1664,19 @@ function buildDadoBookshelfProject(): ProjectFile {
         labelOffset: { dx: 8, dy: 1.5 },
       },
 
-      // End rabbets & interior shelf dados
-      { id: 'c_v_rabl', kind: 'vertical', entityIds: ['rab_l'] },
+      // Vertical walls for raised bottom dado, 2 shelf dados & top end rabbet
+      { id: 'c_v_botl', kind: 'vertical', entityIds: ['bot_l'] },
+      { id: 'c_v_botr', kind: 'vertical', entityIds: ['bot_r'] },
       { id: 'c_v_d1l', kind: 'vertical', entityIds: ['d1_l'] },
       { id: 'c_v_d1r', kind: 'vertical', entityIds: ['d1_r'] },
       { id: 'c_v_d2l', kind: 'vertical', entityIds: ['d2_l'] },
       { id: 'c_v_d2r', kind: 'vertical', entityIds: ['d2_r'] },
       { id: 'c_v_rabr', kind: 'vertical', entityIds: ['rab_r'] },
 
-      { id: 'c_pol_rablb', kind: 'point-on-line', entityIds: ['pRabLB', 'b_bot'] },
-      { id: 'c_pol_rablt', kind: 'point-on-line', entityIds: ['pRabLT', 'g_bot'] },
+      { id: 'c_pol_botlb', kind: 'point-on-line', entityIds: ['pBotLB', 'b_bot'] },
+      { id: 'c_pol_botlt', kind: 'point-on-line', entityIds: ['pBotLT', 'g_bot'] },
+      { id: 'c_pol_botrb', kind: 'point-on-line', entityIds: ['pBotRB', 'b_bot'] },
+      { id: 'c_pol_botrt', kind: 'point-on-line', entityIds: ['pBotRT', 'g_bot'] },
       { id: 'c_pol_d1lb', kind: 'point-on-line', entityIds: ['pD1LB', 'b_bot'] },
       { id: 'c_pol_d1lt', kind: 'point-on-line', entityIds: ['pD1LT', 'g_bot'] },
       { id: 'c_pol_d1rb', kind: 'point-on-line', entityIds: ['pD1RB', 'b_bot'] },
@@ -1484,18 +1689,20 @@ function buildDadoBookshelfProject(): ProjectFile {
       { id: 'c_pol_rabrt', kind: 'point-on-line', entityIds: ['pRabRT', 'g_bot'] },
 
       {
-        id: 'c_dist_rabl',
+        id: 'c_base_kick',
         kind: 'distance',
-        entityIds: ['b_left', 'rab_l'],
-        value: BOARD_T,
-        labelOffset: { dx: 0, dy: 2.2 },
+        entityIds: ['b_left', 'bot_l'],
+        value: BASE_KICK,
+        name: 'base_kick',
+        labelOffset: { dx: 0, dy: -2.2 },
       },
       {
-        id: 'c_dist_d1pos',
+        id: 'c_board_t',
         kind: 'distance',
-        entityIds: ['b_left', 'd1_l'],
-        value: D1_L_X,
-        labelOffset: { dx: 0, dy: -2.2 },
+        entityIds: ['bot_l', 'bot_r'],
+        value: BOARD_T,
+        name: 'board_t',
+        labelOffset: { dx: 0, dy: 2.2 },
       },
       {
         id: 'c_dist_d1w',
@@ -1503,13 +1710,6 @@ function buildDadoBookshelfProject(): ProjectFile {
         entityIds: ['d1_l', 'd1_r'],
         value: BOARD_T,
         labelOffset: { dx: 0, dy: 2.2 },
-      },
-      {
-        id: 'c_dist_d2pos',
-        kind: 'distance',
-        entityIds: ['b_left', 'd2_l'],
-        value: D2_L_X,
-        labelOffset: { dx: 0, dy: -3.2 },
       },
       {
         id: 'c_dist_d2w',
@@ -1526,15 +1726,19 @@ function buildDadoBookshelfProject(): ProjectFile {
         labelOffset: { dx: 0, dy: 2.2 },
       },
 
-      // Named reference variables: shelf_w (30") and dado_d (3/8")
-      { id: 'c_fix_swl', kind: 'fix', entityIds: ['pSW_L'], x: 3, y: -3.5 },
-      { id: 'c_h_sw', kind: 'horizontal', entityIds: ['l_shelf_w'] },
+      // Parametric 3 equal bays (auto-rebalances if case_h changes!)
+      { id: 'c_eq_bay12', kind: 'equal', entityIds: ['l_bay1', 'l_bay2'] },
+      { id: 'c_eq_bay23', kind: 'equal', entityIds: ['l_bay2', 'l_bay3'] },
+
+      // Named reference variables: case_w (24") and dado_d (1/4")
+      { id: 'c_fix_cwl', kind: 'fix', entityIds: ['pCW_L'], x: 3, y: -3.5 },
+      { id: 'c_h_cw', kind: 'horizontal', entityIds: ['l_case_w'] },
       {
-        id: 'c_shelf_w',
+        id: 'c_case_w',
         kind: 'length',
-        entityIds: ['l_shelf_w'],
-        value: SHELF_W,
-        name: 'shelf_w',
+        entityIds: ['l_case_w'],
+        value: CASE_W,
+        name: 'case_w',
         labelOffset: { dx: 0, dy: -1.4 },
       },
       { id: 'c_fix_ddb', kind: 'fix', entityIds: ['pDD_B'], x: 0, y: -3.5 },
@@ -1550,8 +1754,8 @@ function buildDadoBookshelfProject(): ProjectFile {
     ],
     regionDepths: [
       {
-        id: 'rd-rab-left',
-        edgeIds: ['b_bot', 'b_left', 'g_bot', 'rab_l'],
+        id: 'rd-dado-bot',
+        edgeIds: ['b_bot', 'bot_l', 'bot_r', 'g_bot'],
         depth: DADO_D,
         varName: 'dado_d',
       },
@@ -1568,7 +1772,7 @@ function buildDadoBookshelfProject(): ProjectFile {
         varName: 'dado_d',
       },
       {
-        id: 'rd-rab-right',
+        id: 'rd-rab-top',
         edgeIds: ['b_bot', 'b_right', 'g_bot', 'rab_r'],
         depth: DADO_D,
         varName: 'dado_d',
@@ -1584,75 +1788,251 @@ function buildDadoBookshelfProject(): ProjectFile {
   };
 
   const cutScript = [
-    '# Dado & Rabbet Bookshelf — live-linked from Drawing variables',
-    '# Drawing exports: case_h (36"), shelf_w (30"), dado_d (3/8")',
-    'board_t = 3/4"',
-    'shelf_len = shelf_w - 2 * (board_t - dado_d)',
+    '# Dado & Rabbet Bookshelf (24" W x 9 1/4" D x 36" H) — textbook 1/4" (1/3-depth) casework',
+    '# Drawing exports: case_w (24"), case_h (36"), board_t (3/4"), dado_d (1/4"), base_kick (2 1/2")',
+    'bay_h = (case_h - base_kick - 4 * board_t) / 3',
+    'd1_pos = base_kick + board_t + bay_h',
+    'd2_pos = base_kick + 2 * board_t + 2 * bay_h',
+    'shelf_len = case_w - 2 * (board_t - dado_d)',
+    'back_h = case_h - base_kick',
+    'toe_kick_len = case_w - 2 * board_t',
     '',
-    '# Left & right 1x10 uprights (36" tall) with end rabbets, 2 shelf dados & rear groove',
+    '# Mirrored left & right 1x10 uprights (36" tall, both cut from one 8\' 1x10 board)',
     "stock 1x10 8'",
-    'crosscut case_h as upright',
-    'select upright',
-    'dado 0" width board_t depth dado_d',
-    'dado 11 3/4" width board_t depth dado_d',
-    'dado 23 1/2" width board_t depth dado_d',
+    'crosscut case_h as upright_l, upright_rem',
+    'select upright_rem',
+    'crosscut case_h as upright_r',
+    '',
+    'select upright_l',
+    'dado base_kick width board_t depth dado_d',
+    'dado d1_pos width board_t depth dado_d',
+    'dado d2_pos width board_t depth dado_d',
+    'dado 0" width board_t depth dado_d from right',
+    'groove 3/8" width 1/4" depth dado_d from front',
+    '',
+    'select upright_r',
+    'dado base_kick width board_t depth dado_d',
+    'dado d1_pos width board_t depth dado_d',
+    'dado d2_pos width board_t depth dado_d',
     'dado 0" width board_t depth dado_d from right',
     'groove 3/8" width 1/4" depth dado_d from back',
     '',
-    '# 1x10 top, bottom, and 2 interior shelves (seated 3/8" deep into uprights)',
+    '# 4x 1x10 shelves ripped to 8 5/8" (flush at front, stopping cleanly ahead of rear 1/4" groove)',
     "stock 1x10 8'",
+    'rip 8 5/8" from front as shelf_stock, _',
+    'select shelf_stock',
     'crosscut shelf_len as shelf',
+    '',
+    '# Real 1/4" plywood back panel (33 1/2" H x 23" W) seated cleanly inside rear 1/4" side grooves',
+    'stock 1/4"x24" 4\'',
+    'rip shelf_len as back_stock, _',
+    'select back_stock',
+    'crosscut back_h as back_panel',
+    '',
+    '# 1x3 front toe kick tucked flush under the raised bottom shelf (Y in [0, 2 1/2"])',
+    "stock 1x3 8'",
+    'crosscut toe_kick_len as toe_kick',
   ].join('\n');
 
-  // Assembly (30" wide X in [-15, +15], 36" tall Y in [0, 36], 9 1/4" deep Z in [-4.625, +4.625]):
-  // - Left upright:  R_z(-90°) maps local +Y (dados/groove) -> world +X (inward), local -Z (rear groove) -> world -Z (back)
-  // - Right upright: R_z(+90°) maps local +Y (dados/groove) -> world -X (inward), local -Z (rear groove) -> world -Z (back)
-  // - Shelves (29 1/4" long, X in [-14.625, +14.625]) seat flush 3/8" deep inside both uprights' rabbets & dados
-  const uprightCenterX = SHELF_W / 2 - BOARD_T / 2; // 14.625"
+  // Assembly (24" wide X in [-12, +12], 36" tall Y in [0, 36], 9 1/4" deep Z in [-4.625, +4.625]):
+  // - Left upright:  Ry(180°)*Rz(90°) maps local +X -> +Y, local +Y (dados/groove) -> +X (inward), local +Z (from front) -> -Z (rear)
+  // - Right upright: Rz(90°)          maps local +X -> +Y, local +Y (dados/groove) -> -X (inward), local -Z (from back) -> -Z (rear)
+  // - 4x ripped 8 5/8" shelves (23" long): X in [-11.5, +11.5], Z in [-4.00, +4.625] (center Z = +0.3125")
+  // - 1/4" plywood back panel (33 1/2" x 23"): X in [-11.5, +11.5], Y in [2.5, 36.0], Z in [-4.25, -4.00]
+  // - 1x3 front toe kick (22 1/2" x 2 1/2"): X in [-11.25, +11.25], Y in [0, 2.5], Z in [+3.875, +4.625]
+  const qUprightLeft = quatMultiply(Q_RY_180, Q_RZ_90);
+  const qUprightRight = Q_RZ_90;
+  const qBackPanel = quatMultiply(Q_RZ_90, Q_RX_90);
+  const qToeKick = Q_RX_90;
+
+  const uprightCenterX = CASE_W / 2 - BOARD_T / 2; // 11.625"
   const uprightCenterY = CASE_H / 2; // 18.0"
+  const shelfCenterZ = BOARD_W / 2 - SHELF_D / 2; // +0.3125" (Z in [-4.00, +4.625])
+  const backCenterY = BASE_KICK + (CASE_H - BASE_KICK) / 2; // 19.25"
+  const backCenterZ = -BOARD_W / 2 + GROOVE_OFFSET + BACK_T / 2; // -4.125" (Z in [-4.25, -4.00])
+  const toeKickCenterZ = BOARD_W / 2 - BOARD_T / 2; // +4.25" (Z in [+3.875, +4.625])
 
   const instances: PartInstance[] = [
     {
       id: 'db-upright-left',
-      label: 'upright (left)',
-      partId: 'upright',
+      label: 'upright_l (left)',
+      partId: 'upright_l',
       position: [-uprightCenterX, uprightCenterY, 0],
-      quaternion: Q_RZ_NEG90,
+      quaternion: qUprightLeft,
     },
     {
       id: 'db-upright-right',
-      label: 'upright (right)',
-      partId: 'upright',
+      label: 'upright_r (right)',
+      partId: 'upright_r',
       position: [uprightCenterX, uprightCenterY, 0],
-      quaternion: Q_RZ_90,
+      quaternion: qUprightRight,
     },
     {
       id: 'db-shelf-bottom',
-      label: 'shelf (bottom)',
+      label: 'shelf (raised bottom)',
       partId: 'shelf',
-      position: [0, BOARD_T / 2, 0],
+      position: [0, BOT_L_X + BOARD_T / 2, shelfCenterZ],
       quaternion: Q_IDENTITY,
     },
     {
       id: 'db-shelf-1',
       label: 'shelf (lower)',
       partId: 'shelf',
-      position: [0, D1_L_X + BOARD_T / 2, 0],
+      position: [0, D1_L_X + BOARD_T / 2, shelfCenterZ],
       quaternion: Q_IDENTITY,
     },
     {
       id: 'db-shelf-2',
       label: 'shelf (upper)',
       partId: 'shelf',
-      position: [0, D2_L_X + BOARD_T / 2, 0],
+      position: [0, D2_L_X + BOARD_T / 2, shelfCenterZ],
       quaternion: Q_IDENTITY,
     },
     {
       id: 'db-shelf-top',
       label: 'shelf (top)',
       partId: 'shelf',
-      position: [0, CASE_H - BOARD_T / 2, 0],
+      position: [0, CASE_H - BOARD_T / 2, shelfCenterZ],
       quaternion: Q_IDENTITY,
+    },
+    {
+      id: 'db-back-panel',
+      label: 'back_panel (1/4" plywood)',
+      partId: 'back_panel',
+      position: [0, backCenterY, backCenterZ],
+      quaternion: qBackPanel,
+    },
+    {
+      id: 'db-toe-kick',
+      label: 'toe_kick (1x3 front)',
+      partId: 'toe_kick',
+      position: [0, BASE_KICK / 2, toeKickCenterZ],
+      quaternion: qToeKick,
+    },
+  ];
+
+  // Permanent Assembly Constraints locking all 4 shelves in their 1/4" dados/rabbet,
+  // back panel inside the rear 1/4" grooves, and toe kick tucked flush under bottom shelf
+  const uprightLeftFrontEdge = {
+    instanceId: 'db-upright-left',
+    origin: 'stock' as const,
+    localNormal: [0, 0, -1] as [number, number, number],
+    localCentroid: [0, 0, -BOARD_W / 2] as [number, number, number],
+    localNormalizedCentroid: [0, 0, -1] as [number, number, number],
+  };
+  const uprightLeftTopEnd = {
+    instanceId: 'db-upright-left',
+    origin: 'cut' as const,
+    localNormal: [1, 0, 0] as [number, number, number],
+    localCentroid: [CASE_H / 2, -DADO_D / 2, 0] as [number, number, number],
+    localNormalizedCentroid: [1, -DADO_D / BOARD_T, 0] as [number, number, number],
+  };
+  const shelfFrontEdge = (instanceId: string) => ({
+    instanceId,
+    origin: 'stock' as const,
+    localNormal: [0, 0, 1] as [number, number, number],
+    localCentroid: [0, 0, SHELF_D / 2] as [number, number, number],
+    localNormalizedCentroid: [0, 0, 1] as [number, number, number],
+  });
+  const shelfBottomFace = (instanceId: string) => ({
+    instanceId,
+    origin: 'stock' as const,
+    localNormal: [0, -1, 0] as [number, number, number],
+    localCentroid: [0, -BOARD_T / 2, 0] as [number, number, number],
+    localNormalizedCentroid: [0, -1, 0] as [number, number, number],
+  });
+  const dadoLowerShoulder = (xPos: number) => ({
+    instanceId: 'db-upright-left',
+    origin: 'cut' as const,
+    localNormal: [1, 0, 0] as [number, number, number],
+    localCentroid: [xPos - CASE_H / 2, BOARD_T / 2 - DADO_D / 2, 0] as [number, number, number],
+    localNormalizedCentroid: [
+      (xPos - CASE_H / 2) / (CASE_H / 2),
+      (BOARD_T / 2 - DADO_D / 2) / (BOARD_T / 2),
+      0,
+    ] as [number, number, number],
+  });
+
+  const constraints: AssemblyConstraint[] = [
+    // All 4 shelves flush at front (+Z = +4.625") with left upright front edge
+    { id: 'db-c-sBot-z', kind: 'flush', source: shelfFrontEdge('db-shelf-bottom'), target: uprightLeftFrontEdge },
+    { id: 'db-c-s1-z', kind: 'flush', source: shelfFrontEdge('db-shelf-1'), target: uprightLeftFrontEdge },
+    { id: 'db-c-s2-z', kind: 'flush', source: shelfFrontEdge('db-shelf-2'), target: uprightLeftFrontEdge },
+    { id: 'db-c-sTop-z', kind: 'flush', source: shelfFrontEdge('db-shelf-top'), target: uprightLeftFrontEdge },
+
+    // All 4 shelves seated onto their exact 1/4" dado/rabbet shoulders in left upright
+    { id: 'db-c-sBot-y', kind: 'mate', source: shelfBottomFace('db-shelf-bottom'), target: dadoLowerShoulder(BOT_L_X) },
+    { id: 'db-c-s1-y', kind: 'mate', source: shelfBottomFace('db-shelf-1'), target: dadoLowerShoulder(D1_L_X) },
+    { id: 'db-c-s2-y', kind: 'mate', source: shelfBottomFace('db-shelf-2'), target: dadoLowerShoulder(D2_L_X) },
+    {
+      id: 'db-c-sTop-y',
+      kind: 'flush',
+      source: {
+        instanceId: 'db-shelf-top',
+        origin: 'stock',
+        localNormal: [0, 1, 0],
+        localCentroid: [0, BOARD_T / 2, 0],
+        localNormalizedCentroid: [0, 1, 0],
+      },
+      target: uprightLeftTopEnd,
+    },
+
+    // 1/4" back panel seated flush behind ripped shelves (Z = -4.00") & top flush with bookcase top
+    {
+      id: 'db-c-back-z',
+      kind: 'mate',
+      source: {
+        instanceId: 'db-back-panel',
+        origin: 'stock',
+        localNormal: [0, 1, 0],
+        localCentroid: [0, BACK_T / 2, 0],
+        localNormalizedCentroid: [0, 1, 0],
+      },
+      target: {
+        instanceId: 'db-shelf-top',
+        origin: 'cut',
+        localNormal: [0, 0, -1],
+        localCentroid: [0, 0, -SHELF_D / 2],
+        localNormalizedCentroid: [0, 0, -1],
+      },
+    },
+    {
+      id: 'db-c-back-y',
+      kind: 'flush',
+      source: {
+        instanceId: 'db-back-panel',
+        origin: 'cut',
+        localNormal: [1, 0, 0],
+        localCentroid: [(CASE_H - BASE_KICK) / 2, 0, 0],
+        localNormalizedCentroid: [1, 0, 0],
+      },
+      target: uprightLeftTopEnd,
+    },
+
+    // 1x3 front toe kick tucked flush under raised bottom shelf & flush with front edge
+    {
+      id: 'db-c-kick-y',
+      kind: 'mate',
+      source: {
+        instanceId: 'db-toe-kick',
+        origin: 'stock',
+        localNormal: [0, 0, -1],
+        localCentroid: [0, 0, -BASE_KICK / 2],
+        localNormalizedCentroid: [0, 0, -1],
+      },
+      target: shelfBottomFace('db-shelf-bottom'),
+    },
+    {
+      id: 'db-c-kick-z',
+      kind: 'flush',
+      source: {
+        instanceId: 'db-toe-kick',
+        origin: 'stock',
+        localNormal: [0, 1, 0],
+        localCentroid: [0, BOARD_T / 2, 0],
+        localNormalizedCentroid: [0, 1, 0],
+      },
+      target: shelfFrontEdge('db-shelf-bottom'),
     },
   ];
 
@@ -1661,29 +2041,29 @@ function buildDadoBookshelfProject(): ProjectFile {
     name: 'Dado & Rabbet Bookshelf',
     settings: createStandardSettings(),
     cutScript,
-    assembly: { instances },
+    assembly: { instances, constraints },
     drawing,
   };
 }
 
 // ---------------------------------------------------------------------------
-// 6. Half-Lap Workbench Frame (2x4 interlocking half-laps on corner-notched 4x4 legs)
+// 6. Half-Lap Workbench Frame (47 1/2" × 23 1/2" × 31 3/4", stiff on-edge 2x4 upper & lower frames + 2-sided corner-notched 4x4 legs)
 // ---------------------------------------------------------------------------
 
 function buildHalfLapFrameProject(): ProjectFile {
-  const RAIL_LEN = 48;
-  const FRAME_D = 24;
-  const LEG_H = 30;
+  const RAIL_LEN = 47.5; // 47 1/2" (1 rail + 2 stiles fit on ONE 8' 2x4!)
+  const FRAME_D = 23.5; // 23 1/2"
+  const LEG_H = 31.75; // 31 3/4" (3 legs fit on ONE 8' 4x4!)
   const BOARD_W = 3.5; // 2x4 & 4x4 actual width
-  const BOARD_T = 1.5; // 2x4 actual thickness
-  const LAP_D = 0.75; // 3/4" half-lap depth
-  const LEG_NOTCH_D = 2.0; // 2" deep L-notch in 4x4 leg leaving 1 1/2" outer cheek
+  const BOARD_T = 1.5; // 2x4 actual thickness (vertical lap width!)
+  const LAP_D = 0.75; // 3/4" vertical half-lap / housing depth
+  const LOWER_Y = 6.0; // lower stretcher frame 6" off floor
 
-  const CENTER_LAP_X0 = (RAIL_LEN - BOARD_W) / 2; // 22.25"
-  const CENTER_LAP_X1 = CENTER_LAP_X0 + BOARD_W; // 25.75"
-  const RIGHT_LAP_X0 = RAIL_LEN - BOARD_W; // 44.5"
+  const CENTER_LAP_X0 = (RAIL_LEN - BOARD_T) / 2; // 23.0"
+  const CENTER_LAP_X1 = CENTER_LAP_X0 + BOARD_T; // 24.5"
+  const RIGHT_LAP_X0 = RAIL_LEN - BOARD_T; // 46.0"
 
-  // Side-elevation profile of the 1 1/2"-thick 2x4 front rail (zero depth tags, ready for On-Edge export!)
+  // Top-down plan view of the 1 1/2"-thick on-edge 2x4 front rail (0 depth tags -> 100% On-Edge exportable as 2x4!)
   const drawing: DrawingDocument = {
     points: [
       { id: 'p0', x: 0, y: 0 },
@@ -1695,8 +2075,8 @@ function buildHalfLapFrameProject(): ProjectFile {
       { id: 'p6', x: CENTER_LAP_X1, y: LAP_D },
       { id: 'p7', x: CENTER_LAP_X0, y: LAP_D },
       { id: 'p8', x: CENTER_LAP_X0, y: BOARD_T },
-      { id: 'p9', x: BOARD_W, y: BOARD_T },
-      { id: 'p10', x: BOARD_W, y: LAP_D },
+      { id: 'p9', x: BOARD_T, y: BOARD_T },
+      { id: 'p10', x: BOARD_T, y: LAP_D },
       { id: 'p11', x: 0, y: LAP_D },
     ],
     lines: [
@@ -1719,7 +2099,7 @@ function buildHalfLapFrameProject(): ProjectFile {
         id: 't_halflap',
         x: 1,
         y: 4.5,
-        text: '2x4 FRONT RAIL SIDE ELEVATION (48" × 1 1/2") — EXPORT ON EDGE AS 2x4',
+        text: 'ON-EDGE 2x4 FRONT RAIL PLAN VIEW (47 1/2" × 1 1/2") — EXPORT ON EDGE AS 2x4',
       },
     ],
     constraints: [
@@ -1753,7 +2133,7 @@ function buildHalfLapFrameProject(): ProjectFile {
         id: 'c_lap_w',
         kind: 'length',
         entityIds: ['l_l_lap'],
-        value: BOARD_W,
+        value: BOARD_T,
         name: 'lap_w',
         labelOffset: { dx: 0, dy: 2.2 },
       },
@@ -1766,7 +2146,7 @@ function buildHalfLapFrameProject(): ProjectFile {
         labelOffset: { dx: -3.5, dy: 0 },
       },
 
-      // Equal half-lap widths, equal depths (3/4" + 3/4" = 1 1/2"), and centered T-lap
+      // Equal 1 1/2" lap widths, equal 3/4" depths (3/4" + 3/4" = 1 1/2"), and centered T-joint
       { id: 'c_eq_clap', kind: 'equal', entityIds: ['l_c_lap', 'l_l_lap'] },
       { id: 'c_eq_rlap', kind: 'equal', entityIds: ['l_r_lap', 'l_l_lap'] },
       { id: 'c_eq_spans', kind: 'equal', entityIds: ['l_top_l', 'l_top_r'] },
@@ -1779,13 +2159,15 @@ function buildHalfLapFrameProject(): ProjectFile {
   };
 
   const cutScript = [
-    '# Half-Lap Workbench Frame — live-linked from Drawing variables',
-    '# Drawing exports: rail_len (48"), lap_w (3 1/2"), lap_d (3/4")',
-    'frame_d = 24"',
-    'leg_h = 30"',
+    '# Half-Lap Workbench Frame (47 1/2" x 23 1/2" x 31 3/4") — stiff ON-EDGE 2x4 frames',
+    '# Drawing exports: rail_len (47 1/2"), lap_w (1 1/2"), lap_d (3/4")',
+    'frame_d = 23 1/2"',
+    'leg_h = 31 3/4"',
+    'lower_y = 6"',
     'center_lap_x = (rail_len - lap_w) / 2',
+    'stile_len = frame_d - 2 * lap_d',
     '',
-    '# 2x4 front & back rails (48" long) with end half-laps & center T half-lap',
+    '# On-edge 2x4 front & back rails (4x: upper & lower) with 1 1/2" x 3/4" vertical end & center laps',
     "stock 2x4 8'",
     'crosscut rail_len as rail',
     'select rail',
@@ -1793,100 +2175,228 @@ function buildHalfLapFrameProject(): ProjectFile {
     'dado center_lap_x width lap_w depth lap_d',
     'dado 0" width lap_w depth lap_d from right',
     '',
-    '# 2x4 left, center & right cross-stiles (24" long) with end half-laps',
+    '# On-edge 2x4 left, center & right cross-stiles (6x: upper & lower) housed 3/4" deep into rails',
     "stock 2x4 8'",
-    'crosscut frame_d as stile',
-    'select stile',
-    'dado 0" width lap_w depth lap_d',
-    'dado 0" width lap_w depth lap_d from right',
+    'crosscut stile_len as stile',
     '',
-    '# 4x4 corner legs (30" tall) with top corner L-notches cradling the half-lap apron',
+    '# True 2-sided corner-notched 4x4 legs (4x, 31 3/4" tall — 3 legs per 8\' 4x4!)',
+    '# Adjacent 3 1/2" x 1 1/2" top & lower notches leave a stout 2"x2" inner corner post (0 horns!)',
     "stock 4x4 8'",
     'crosscut leg_h as leg',
     'select leg',
-    'cutout x 0" z 0" size 1 1/2" 2"',
+    'cutout x 0" z 0" size 3 1/2" 1 1/2"',
+    'cutout x lower_y from right z 0" size 3 1/2" 1 1/2"',
+    'roll 90',
+    'cutout x 0" z 0" size 3 1/2" 1 1/2"',
+    'cutout x lower_y from right z 0" size 3 1/2" 1 1/2"',
   ].join('\n');
 
-  // Assembly (48" wide X in [-24, +24], 27" deep outer legs Z in [-13.5, +13.5], 30" tall Y in [0, 30]):
-  // - Front/back rails lie flat (Y in [28.5, 30.0]) with top half-laps removed (lower half Y in [28.5, 29.25])
-  // - Left/center/right stiles lie flat inverted (Y in [28.5, 30.0]) with bottom half-laps removed (upper half Y in [29.25, 30.0])
-  // - 4x4 legs stand on Y = 0 with 1 1/2" tall x 2" deep top corner L-notches cradling the rails & stiles flush at Y = 30.0"
-  const frameCenterY = LEG_H - BOARD_T / 2; // 29.25"
-  const railCenterZ = FRAME_D / 2 - BOARD_W / 2; // 10.25" (rails span Z in [8.5, 12.0] and [-12.0, -8.5])
-  const stileCenterX = RAIL_LEN / 2 - BOARD_W / 2; // 22.25"
-  const legCenterZ = FRAME_D / 2 + (BOARD_W - LEG_NOTCH_D) - BOARD_W / 2; // 11.75" (Z in [10.0, 13.5], notch [10.0, 12.0])
+  // Assembly (47 1/2" W X in [-23.75, +23.75], 23 1/2" D Z in [-11.75, +11.75], 31 3/4" H Y in [0, 31.75]):
+  // - Single symmetrical 2-sided corner-notched 4x4 leg rotated 0°/90°/180°/270° around Y fits ALL 4 corners flush!
+  //   - Upper notches: Y in [28.25, 31.75], Lower notches: Y in [6.0, 9.5]
+  // - Upper & lower on-edge 2x4 rails (Z = ±11.0"): 1 1/2" x 3/4" pockets face INWARD, outer faces flush at Z = ±11.75"
+  // - Upper & lower on-edge 2x4 stiles (22" long, Z in [-11.0, +11.0]): seat 3/4" deep inside rail pockets & leg notches!
+  const upperY = LEG_H - BOARD_W / 2; // 30.0" (Y in [28.25, 31.75])
+  const lowerY = LOWER_Y + BOARD_W / 2; // 7.75" (Y in [6.0, 9.5])
+  const railCenterZ = FRAME_D / 2 - BOARD_T / 2; // 11.0" (Z in [±10.25, ±11.75])
+  const stileCenterX = RAIL_LEN / 2 - BOARD_T / 2; // 23.0" (X in [±22.25, ±23.75])
+  const legCenterX = RAIL_LEN / 2 - BOARD_W / 2; // 22.0" (X in [±20.25, ±23.75])
+  const legCenterZ = FRAME_D / 2 - BOARD_W / 2; // 10.0" (Z in [±8.25, ±11.75])
 
-  const qStile = quatMultiply(Q_RZ_180, Q_RY_90);
-  const qLegFront = Q_RZ_NEG90;
-  const qLegBack = quatMultiply(Q_RY_180, Q_RZ_NEG90);
+  const qRailFront = Q_RX_NEG90; // local +X -> +X, local +Y (pockets) -> -Z (inward), local +Z -> +Y
+  const qRailBack = Q_RX_90; // local +X -> +X, local +Y (pockets) -> +Z (inward), local -Z -> +Y
+  const qStile = quatMultiply(Q_RY_90, Q_RX_90); // local +X -> -Z, local +Y -> +X, local -Z -> +Y
+
+  // 2-sided corner-notched leg: under Q_RZ_NEG90, inner 2"x2" post is in (+X, +Z), notches on (-X, -Z) = Back-Left!
+  const qLegBL = Q_RZ_NEG90;
+  const qLegFL = quatMultiply(Q_RY_90, Q_RZ_NEG90);
+  const qLegFR = quatMultiply(Q_RY_180, Q_RZ_NEG90);
+  const qLegBR = quatMultiply(Q_RY_NEG90, Q_RZ_NEG90);
 
   const instances: PartInstance[] = [
-    // 2 interlocking front/back rails
-    {
-      id: 'hl-rail-front',
-      label: 'rail (front)',
-      partId: 'rail',
-      position: [0, frameCenterY, railCenterZ],
-      quaternion: Q_IDENTITY,
-    },
-    {
-      id: 'hl-rail-back',
-      label: 'rail (back)',
-      partId: 'rail',
-      position: [0, frameCenterY, -railCenterZ],
-      quaternion: Q_IDENTITY,
-    },
-    // 3 interlocking cross-stiles (left, center, right)
-    {
-      id: 'hl-stile-left',
-      label: 'stile (left)',
-      partId: 'stile',
-      position: [-stileCenterX, frameCenterY, 0],
-      quaternion: qStile,
-    },
-    {
-      id: 'hl-stile-center',
-      label: 'stile (center)',
-      partId: 'stile',
-      position: [0, frameCenterY, 0],
-      quaternion: qStile,
-    },
-    {
-      id: 'hl-stile-right',
-      label: 'stile (right)',
-      partId: 'stile',
-      position: [stileCenterX, frameCenterY, 0],
-      quaternion: qStile,
-    },
-    // 4 corner-notched 4x4 legs
-    {
-      id: 'hl-leg-fl',
-      label: 'leg (front-left)',
-      partId: 'leg',
-      position: [-stileCenterX, LEG_H / 2, legCenterZ],
-      quaternion: qLegFront,
-    },
-    {
-      id: 'hl-leg-fr',
-      label: 'leg (front-right)',
-      partId: 'leg',
-      position: [stileCenterX, LEG_H / 2, legCenterZ],
-      quaternion: qLegFront,
-    },
-    {
-      id: 'hl-leg-bl',
-      label: 'leg (back-left)',
-      partId: 'leg',
-      position: [-stileCenterX, LEG_H / 2, -legCenterZ],
-      quaternion: qLegBack,
-    },
-    {
-      id: 'hl-leg-br',
-      label: 'leg (back-right)',
-      partId: 'leg',
-      position: [stileCenterX, LEG_H / 2, -legCenterZ],
-      quaternion: qLegBack,
-    },
+    // 4 true 2-sided flush corner-notched 4x4 legs
+    { id: 'hl-leg-fl', label: 'leg (front-left)', partId: 'leg', position: [-legCenterX, LEG_H / 2, legCenterZ], quaternion: qLegFL },
+    { id: 'hl-leg-fr', label: 'leg (front-right)', partId: 'leg', position: [legCenterX, LEG_H / 2, legCenterZ], quaternion: qLegFR },
+    { id: 'hl-leg-bl', label: 'leg (back-left)', partId: 'leg', position: [-legCenterX, LEG_H / 2, -legCenterZ], quaternion: qLegBL },
+    { id: 'hl-leg-br', label: 'leg (back-right)', partId: 'leg', position: [legCenterX, LEG_H / 2, -legCenterZ], quaternion: qLegBR },
+
+    // Upper on-edge 2x4 frame (Y in [28.25, 31.75])
+    { id: 'hl-rail-uf', label: 'rail (upper front)', partId: 'rail', position: [0, upperY, railCenterZ], quaternion: qRailFront },
+    { id: 'hl-rail-ub', label: 'rail (upper back)', partId: 'rail', position: [0, upperY, -railCenterZ], quaternion: qRailBack },
+    { id: 'hl-stile-ul', label: 'stile (upper left)', partId: 'stile', position: [-stileCenterX, upperY, 0], quaternion: qStile },
+    { id: 'hl-stile-uc', label: 'stile (upper center)', partId: 'stile', position: [0, upperY, 0], quaternion: qStile },
+    { id: 'hl-stile-ur', label: 'stile (upper right)', partId: 'stile', position: [stileCenterX, upperY, 0], quaternion: qStile },
+
+    // Lower on-edge 2x4 stretcher frame (Y in [6.0, 9.5])
+    { id: 'hl-rail-lf', label: 'rail (lower front)', partId: 'rail', position: [0, lowerY, railCenterZ], quaternion: qRailFront },
+    { id: 'hl-rail-lb', label: 'rail (lower back)', partId: 'rail', position: [0, lowerY, -railCenterZ], quaternion: qRailBack },
+    { id: 'hl-stile-ll', label: 'stile (lower left)', partId: 'stile', position: [-stileCenterX, lowerY, 0], quaternion: qStile },
+    { id: 'hl-stile-lc', label: 'stile (lower center)', partId: 'stile', position: [0, lowerY, 0], quaternion: qStile },
+    { id: 'hl-stile-lr', label: 'stile (lower right)', partId: 'stile', position: [stileCenterX, lowerY, 0], quaternion: qStile },
+  ];
+
+  // Permanent Assembly Constraints locking upper & lower rails flush into corner-notched 4x4 legs
+  // and stiles flush with rails & seated inside rail pockets!
+  const legTopEnd = (instanceId: string) => ({
+    instanceId,
+    origin: 'stock' as const,
+    localNormal: [-1, 0, 0] as [number, number, number],
+    localCentroid: [-LEG_H / 2, 0.75, 0.75] as [number, number, number],
+    localNormalizedCentroid: [-1, 0.43, 0.43] as [number, number, number],
+  });
+  // Under qLegFL: local -Y -> world +Z (front outer face at Z = +11.75), local -Z -> world -X (left outer face at X = -23.75)
+  const legFLFrontFace = {
+    instanceId: 'hl-leg-fl',
+    origin: 'stock' as const,
+    localNormal: [0, -1, 0] as [number, number, number],
+    localCentroid: [0, -BOARD_W / 2, 0] as [number, number, number],
+    localNormalizedCentroid: [0, -1, 0] as [number, number, number],
+  };
+  const legFLLeftFace = {
+    instanceId: 'hl-leg-fl',
+    origin: 'stock' as const,
+    localNormal: [0, 0, -1] as [number, number, number],
+    localCentroid: [0, 0, -BOARD_W / 2] as [number, number, number],
+    localNormalizedCentroid: [0, 0, -1] as [number, number, number],
+  };
+  // Under qLegBL: local -Z -> world -Z (back outer face at Z = -11.75)
+  const legBLBackFace = {
+    instanceId: 'hl-leg-bl',
+    origin: 'stock' as const,
+    localNormal: [0, 0, -1] as [number, number, number],
+    localCentroid: [0, 0, -BOARD_W / 2] as [number, number, number],
+    localNormalizedCentroid: [0, 0, -1] as [number, number, number],
+  };
+  // Lower notch bearing shelf on leg (world +Y = local -X at Y = 6.0" -> local x = LEG_H/2 - 6.0 = +9.875")
+  const legLowerNotchShelf = (instanceId: string) => ({
+    instanceId,
+    origin: 'cut' as const,
+    localNormal: [-1, 0, 0] as [number, number, number],
+    localCentroid: [LEG_H / 2 - LOWER_Y, -0.5, -0.5] as [number, number, number],
+    localNormalizedCentroid: [(LEG_H / 2 - LOWER_Y) / (LEG_H / 2), -0.3, -0.3] as [number, number, number],
+  });
+
+  const railFrontTopEdge = (instanceId: string) => ({
+    instanceId,
+    origin: 'stock' as const,
+    localNormal: [0, 0, 1] as [number, number, number],
+    localCentroid: [0, 0, BOARD_W / 2] as [number, number, number],
+    localNormalizedCentroid: [0, 0, 1] as [number, number, number],
+  });
+  const railFrontBotEdge = (instanceId: string) => ({
+    instanceId,
+    origin: 'stock' as const,
+    localNormal: [0, 0, -1] as [number, number, number],
+    localCentroid: [0, 0, -BOARD_W / 2] as [number, number, number],
+    localNormalizedCentroid: [0, 0, -1] as [number, number, number],
+  });
+  const railFrontOuterFace = (instanceId: string) => ({
+    instanceId,
+    origin: 'stock' as const,
+    localNormal: [0, -1, 0] as [number, number, number],
+    localCentroid: [0, -BOARD_T / 2, 0] as [number, number, number],
+    localNormalizedCentroid: [0, -1, 0] as [number, number, number],
+  });
+  const railBackTopEdge = (instanceId: string) => ({
+    instanceId,
+    origin: 'stock' as const,
+    localNormal: [0, 0, -1] as [number, number, number],
+    localCentroid: [0, 0, -BOARD_W / 2] as [number, number, number],
+    localNormalizedCentroid: [0, 0, -1] as [number, number, number],
+  });
+  const railBackBotEdge = (instanceId: string) => ({
+    instanceId,
+    origin: 'stock' as const,
+    localNormal: [0, 0, 1] as [number, number, number],
+    localCentroid: [0, 0, BOARD_W / 2] as [number, number, number],
+    localNormalizedCentroid: [0, 0, 1] as [number, number, number],
+  });
+  const railBackOuterFace = (instanceId: string) => ({
+    instanceId,
+    origin: 'stock' as const,
+    localNormal: [0, -1, 0] as [number, number, number],
+    localCentroid: [0, -BOARD_T / 2, 0] as [number, number, number],
+    localNormalizedCentroid: [0, -1, 0] as [number, number, number],
+  });
+  const railLeftEnd = (instanceId: string) => ({
+    instanceId,
+    origin: 'stock' as const,
+    localNormal: [-1, 0, 0] as [number, number, number],
+    localCentroid: [-RAIL_LEN / 2, -LAP_D / 2, 0] as [number, number, number],
+    localNormalizedCentroid: [-1, -0.5, 0] as [number, number, number],
+  });
+  const railRightEnd = (instanceId: string) => ({
+    instanceId,
+    origin: 'cut' as const,
+    localNormal: [1, 0, 0] as [number, number, number],
+    localCentroid: [RAIL_LEN / 2, -LAP_D / 2, 0] as [number, number, number],
+    localNormalizedCentroid: [1, -0.5, 0] as [number, number, number],
+  });
+  const railCenterDadoFloor = (instanceId: string) => ({
+    instanceId,
+    origin: 'cut' as const,
+    localNormal: [0, 1, 0] as [number, number, number],
+    localCentroid: [0, 0, 0] as [number, number, number],
+    localNormalizedCentroid: [0, 0, 0] as [number, number, number],
+  });
+  const stileTopEdge = (instanceId: string) => ({
+    instanceId,
+    origin: 'stock' as const,
+    localNormal: [0, 0, -1] as [number, number, number],
+    localCentroid: [0, 0, -BOARD_W / 2] as [number, number, number],
+    localNormalizedCentroid: [0, 0, -1] as [number, number, number],
+  });
+  const stileFrontEnd = (instanceId: string) => ({
+    instanceId,
+    origin: 'stock' as const,
+    localNormal: [-1, 0, 0] as [number, number, number],
+    localCentroid: [-(FRAME_D - 2 * LAP_D) / 2, 0, 0] as [number, number, number],
+    localNormalizedCentroid: [-1, 0, 0] as [number, number, number],
+  });
+  const stileLeftFace = (instanceId: string) => ({
+    instanceId,
+    origin: 'stock' as const,
+    localNormal: [0, -1, 0] as [number, number, number],
+    localCentroid: [0, -BOARD_T / 2, 0] as [number, number, number],
+    localNormalizedCentroid: [0, -1, 0] as [number, number, number],
+  });
+  const stileRightFace = (instanceId: string) => ({
+    instanceId,
+    origin: 'stock' as const,
+    localNormal: [0, 1, 0] as [number, number, number],
+    localCentroid: [0, BOARD_T / 2, 0] as [number, number, number],
+    localNormalizedCentroid: [0, 1, 0] as [number, number, number],
+  });
+
+  const constraints: AssemblyConstraint[] = [
+    // Upper front & back rails flush with corner-notched legs
+    { id: 'hl-c-ruf-y', kind: 'flush', source: railFrontTopEdge('hl-rail-uf'), target: legTopEnd('hl-leg-fl') },
+    { id: 'hl-c-ruf-z', kind: 'flush', source: railFrontOuterFace('hl-rail-uf'), target: legFLFrontFace },
+    { id: 'hl-c-ruf-x', kind: 'flush', source: railLeftEnd('hl-rail-uf'), target: legFLLeftFace },
+    { id: 'hl-c-rub-y', kind: 'flush', source: railBackTopEdge('hl-rail-ub'), target: legTopEnd('hl-leg-bl') },
+    { id: 'hl-c-rub-z', kind: 'flush', source: railBackOuterFace('hl-rail-ub'), target: legBLBackFace },
+
+    // Lower front & back rails seated on lower leg notch bearing shelves & flush with outer faces
+    { id: 'hl-c-rlf-y', kind: 'mate', source: railFrontBotEdge('hl-rail-lf'), target: legLowerNotchShelf('hl-leg-fl') },
+    { id: 'hl-c-rlf-z', kind: 'flush', source: railFrontOuterFace('hl-rail-lf'), target: legFLFrontFace },
+    { id: 'hl-c-rlb-y', kind: 'mate', source: railBackBotEdge('hl-rail-lb'), target: legLowerNotchShelf('hl-leg-bl') },
+    { id: 'hl-c-rlb-z', kind: 'flush', source: railBackOuterFace('hl-rail-lb'), target: legBLBackFace },
+
+    // Upper stiles seated flush with upper front rail & mated inside its 3/4" vertical dado/rabbets
+    { id: 'hl-c-sul-y', kind: 'flush', source: stileTopEdge('hl-stile-ul'), target: railFrontTopEdge('hl-rail-uf') },
+    { id: 'hl-c-sul-x', kind: 'flush', source: stileLeftFace('hl-stile-ul'), target: railLeftEnd('hl-rail-uf') },
+    { id: 'hl-c-suc-y', kind: 'flush', source: stileTopEdge('hl-stile-uc'), target: railFrontTopEdge('hl-rail-uf') },
+    { id: 'hl-c-suc-z', kind: 'mate', source: stileFrontEnd('hl-stile-uc'), target: railCenterDadoFloor('hl-rail-uf') },
+    { id: 'hl-c-sur-y', kind: 'flush', source: stileTopEdge('hl-stile-ur'), target: railFrontTopEdge('hl-rail-uf') },
+    { id: 'hl-c-sur-x', kind: 'flush', source: stileRightFace('hl-stile-ur'), target: railRightEnd('hl-rail-uf') },
+
+    // Lower stiles seated flush with lower front rail & mated inside its 3/4" vertical dado/rabbets
+    { id: 'hl-c-sll-y', kind: 'flush', source: stileTopEdge('hl-stile-ll'), target: railFrontTopEdge('hl-rail-lf') },
+    { id: 'hl-c-sll-x', kind: 'flush', source: stileLeftFace('hl-stile-ll'), target: railLeftEnd('hl-rail-lf') },
+    { id: 'hl-c-slc-y', kind: 'flush', source: stileTopEdge('hl-stile-lc'), target: railFrontTopEdge('hl-rail-lf') },
+    { id: 'hl-c-slc-z', kind: 'mate', source: stileFrontEnd('hl-stile-lc'), target: railCenterDadoFloor('hl-rail-lf') },
+    { id: 'hl-c-slr-y', kind: 'flush', source: stileTopEdge('hl-stile-lr'), target: railFrontTopEdge('hl-rail-lf') },
+    { id: 'hl-c-slr-x', kind: 'flush', source: stileRightFace('hl-stile-lr'), target: railRightEnd('hl-rail-lf') },
   ];
 
   return {
@@ -1894,62 +2404,92 @@ function buildHalfLapFrameProject(): ProjectFile {
     name: 'Half-Lap Workbench Frame',
     settings: createStandardSettings(),
     cutScript,
-    assembly: { instances },
+    assembly: { instances, constraints },
     drawing,
   };
 }
 
 // ---------------------------------------------------------------------------
-// 7. Bridle-Joint Frame & Stretcher (2x4 corner tenon/fork bridle joints + slotted stretcher)
+// 7. Bridle-Joint Wall Frame (24" W × 30" H S4S 2x2 corner bridles + functional through mortise-and-tenon stretcher)
 // ---------------------------------------------------------------------------
 
 function buildBridleJointFrameProject(): ProjectFile {
-  const RAIL_LEN = 30;
-  const STILE_H = 24;
-  const BOARD_W = 3.5; // 2x4 actual width (fork/tenon depth)
-  const BOARD_T = 1.5; // 2x4 actual thickness
-  const SLOT_W = 0.5; // 1/2" cheek / 1/2" slot / 1/2" cheek
+  const RAIL_LEN = 24;
+  const STILE_H = 30;
+  const BOARD_W = 1.5; // S4S 2x2 actual width (exact 1 1/2" fork/tenon depth)
+  const BOARD_T = 1.5; // S4S 2x2 actual thickness
+  const SLOT_W = 0.5; // exact 1/2" thirds rule (1/2" cheek · 1/2" slot · 1/2" cheek)
 
-  const SLOT_X = STILE_H - BOARD_W; // 20.5"
+  const LEFT_SLOT_X = BOARD_W; // 1.5"
+  const RIGHT_SLOT_X = STILE_H - BOARD_W; // 28.5"
+  const MORTISE_X0 = (STILE_H - BOARD_W) / 2; // 14.25"
+  const MORTISE_X1 = MORTISE_X0 + BOARD_W; // 15.75"
   const SLOT_Y_BOT = (BOARD_T - SLOT_W) / 2; // 0.5"
   const SLOT_Y_TOP = SLOT_Y_BOT + SLOT_W; // 1.0"
+  const MID_X = STILE_H / 2; // 15.0"
   const MID_Y = BOARD_T / 2; // 0.75"
 
-  // Clean 2x4 edge profile showing the 1/2" bridle fork slot centered via Midpoint constraint
+  // Clean 2x2 stile edge elevation showing BOTH top & bottom 1/2" x 1 1/2" bridle fork slots
+  // AND the centered mid-height 1/2" x 1 1/2" through-mortise (all centered via Midpoint constraints!)
   const drawing: DrawingDocument = {
     points: [
+      // Outer stile profile with open bridle fork slots on BOTH ends (X in [0, 30], Y in [0, 1.5])
       { id: 'pBL', x: 0, y: 0 },
       { id: 'pBR', x: STILE_H, y: 0 },
-      { id: 'pSlotB_Out', x: STILE_H, y: SLOT_Y_BOT },
-      { id: 'pSlotB_In', x: SLOT_X, y: SLOT_Y_BOT },
-      { id: 'pSlotT_In', x: SLOT_X, y: SLOT_Y_TOP },
-      { id: 'pSlotT_Out', x: STILE_H, y: SLOT_Y_TOP },
+      { id: 'pRSlotB_Out', x: STILE_H, y: SLOT_Y_BOT },
+      { id: 'pRSlotB_In', x: RIGHT_SLOT_X, y: SLOT_Y_BOT },
+      { id: 'pRSlotT_In', x: RIGHT_SLOT_X, y: SLOT_Y_TOP },
+      { id: 'pRSlotT_Out', x: STILE_H, y: SLOT_Y_TOP },
       { id: 'pTR', x: STILE_H, y: BOARD_T },
       { id: 'pTL', x: 0, y: BOARD_T },
+      { id: 'pLSlotT_Out', x: 0, y: SLOT_Y_TOP },
+      { id: 'pLSlotT_In', x: LEFT_SLOT_X, y: SLOT_Y_TOP },
+      { id: 'pLSlotB_In', x: LEFT_SLOT_X, y: SLOT_Y_BOT },
+      { id: 'pLSlotB_Out', x: 0, y: SLOT_Y_BOT },
 
-      // Centerline & midpoint anchors centering the 1/2" fork slot
+      // Centered mid-height through-mortise (X in [14.25, 15.75], Y in [0.5, 1.0])
+      { id: 'pM_BL', x: MORTISE_X0, y: SLOT_Y_BOT },
+      { id: 'pM_BR', x: MORTISE_X1, y: SLOT_Y_BOT },
+      { id: 'pM_TR', x: MORTISE_X1, y: SLOT_Y_TOP },
+      { id: 'pM_TL', x: MORTISE_X0, y: SLOT_Y_TOP },
+
+      // Centerline & midpoint anchors centering both fork slots & the through-mortise
       { id: 'pMidL', x: 0, y: MID_Y },
       { id: 'pMidR', x: STILE_H, y: MID_Y },
-      { id: 'pSlotMid', x: SLOT_X, y: MID_Y },
+      { id: 'pCenter', x: MID_X, y: MID_Y },
+      { id: 'pLSlotMid', x: LEFT_SLOT_X, y: MID_Y },
+      { id: 'pRSlotMid', x: RIGHT_SLOT_X, y: MID_Y },
 
-      // Named reference line for rail_len (30")
+      // Named reference line for rail_len (24")
       { id: 'pRL_L', x: 0, y: -3.0 },
       { id: 'pRL_R', x: RAIL_LEN, y: -3.0 },
     ],
     lines: [
-      // Stile edge outline with open right-end bridle fork slot
+      // Stile edge outline with open bridle fork slots at BOTH ends
       { id: 'l_bot', p1Id: 'pBL', p2Id: 'pBR' },
-      { id: 'l_cheek_b', p1Id: 'pBR', p2Id: 'pSlotB_Out' },
-      { id: 'l_slot_b', p1Id: 'pSlotB_Out', p2Id: 'pSlotB_In' },
-      { id: 'l_slot_back', p1Id: 'pSlotB_In', p2Id: 'pSlotT_In' },
-      { id: 'l_slot_t', p1Id: 'pSlotT_In', p2Id: 'pSlotT_Out' },
-      { id: 'l_cheek_t', p1Id: 'pSlotT_Out', p2Id: 'pTR' },
+      { id: 'l_r_cheek_b', p1Id: 'pBR', p2Id: 'pRSlotB_Out' },
+      { id: 'l_r_slot_b', p1Id: 'pRSlotB_Out', p2Id: 'pRSlotB_In' },
+      { id: 'l_r_slot_back', p1Id: 'pRSlotB_In', p2Id: 'pRSlotT_In' },
+      { id: 'l_r_slot_t', p1Id: 'pRSlotT_In', p2Id: 'pRSlotT_Out' },
+      { id: 'l_r_cheek_t', p1Id: 'pRSlotT_Out', p2Id: 'pTR' },
       { id: 'l_top', p1Id: 'pTR', p2Id: 'pTL' },
-      { id: 'l_left', p1Id: 'pTL', p2Id: 'pBL' },
+      { id: 'l_l_cheek_t', p1Id: 'pTL', p2Id: 'pLSlotT_Out' },
+      { id: 'l_l_slot_t', p1Id: 'pLSlotT_Out', p2Id: 'pLSlotT_In' },
+      { id: 'l_l_slot_back', p1Id: 'pLSlotT_In', p2Id: 'pLSlotB_In' },
+      { id: 'l_l_slot_b', p1Id: 'pLSlotB_In', p2Id: 'pLSlotB_Out' },
+      { id: 'l_l_cheek_b', p1Id: 'pLSlotB_Out', p2Id: 'pBL' },
+
+      // Centered mid-height through-mortise for the center stretcher tenon
+      { id: 'l_m_bot', p1Id: 'pM_BL', p2Id: 'pM_BR' },
+      { id: 'l_m_right', p1Id: 'pM_BR', p2Id: 'pM_TR' },
+      { id: 'l_m_top', p1Id: 'pM_TR', p2Id: 'pM_TL' },
+      { id: 'l_m_left', p1Id: 'pM_TL', p2Id: 'pM_BL' },
 
       // Construction references for Midpoint centering & rail_len variable
-      { id: 'l_end_ref', p1Id: 'pBR', p2Id: 'pTR', construction: true },
+      { id: 'l_left_ref', p1Id: 'pBL', p2Id: 'pTL', construction: true },
+      { id: 'l_right_ref', p1Id: 'pBR', p2Id: 'pTR', construction: true },
       { id: 'l_center', p1Id: 'pMidL', p2Id: 'pMidR', construction: true },
+      { id: 'l_m_diag', p1Id: 'pM_BL', p2Id: 'pM_TR', construction: true },
       { id: 'l_rail_len', p1Id: 'pRL_L', p2Id: 'pRL_R', construction: true },
     ],
     circles: [],
@@ -1958,7 +2498,7 @@ function buildBridleJointFrameProject(): ProjectFile {
         id: 't_bridle',
         x: 0.5,
         y: 4.5,
-        text: '2x4 BRIDLE FORK EDGE PROFILE (1/2" CHEEK · 1/2" SLOT · 1/2" CHEEK)',
+        text: '2x2 STILE ELEVATION (30" × 1 1/2") — BOTH 1/2" BRIDLE FORKS & CENTER THROUGH-MORTISE',
       },
     ],
     constraints: [
@@ -1967,13 +2507,24 @@ function buildBridleJointFrameProject(): ProjectFile {
       // Orthogonal profile
       { id: 'c_h_bot', kind: 'horizontal', entityIds: ['l_bot'] },
       { id: 'c_h_top', kind: 'horizontal', entityIds: ['l_top'] },
-      { id: 'c_h_sb', kind: 'horizontal', entityIds: ['l_slot_b'] },
-      { id: 'c_h_st', kind: 'horizontal', entityIds: ['l_slot_t'] },
-      { id: 'c_v_left', kind: 'vertical', entityIds: ['l_left'] },
-      { id: 'c_v_cb', kind: 'vertical', entityIds: ['l_cheek_b'] },
-      { id: 'c_v_ct', kind: 'vertical', entityIds: ['l_cheek_t'] },
-      { id: 'c_v_sback', kind: 'vertical', entityIds: ['l_slot_back'] },
-      { id: 'c_v_endref', kind: 'vertical', entityIds: ['l_end_ref'] },
+      { id: 'c_h_rsb', kind: 'horizontal', entityIds: ['l_r_slot_b'] },
+      { id: 'c_h_rst', kind: 'horizontal', entityIds: ['l_r_slot_t'] },
+      { id: 'c_h_lsb', kind: 'horizontal', entityIds: ['l_l_slot_b'] },
+      { id: 'c_h_lst', kind: 'horizontal', entityIds: ['l_l_slot_t'] },
+      { id: 'c_v_lcb', kind: 'vertical', entityIds: ['l_l_cheek_b'] },
+      { id: 'c_v_lct', kind: 'vertical', entityIds: ['l_l_cheek_t'] },
+      { id: 'c_v_lsback', kind: 'vertical', entityIds: ['l_l_slot_back'] },
+      { id: 'c_v_rcb', kind: 'vertical', entityIds: ['l_r_cheek_b'] },
+      { id: 'c_v_rct', kind: 'vertical', entityIds: ['l_r_cheek_t'] },
+      { id: 'c_v_rsback', kind: 'vertical', entityIds: ['l_r_slot_back'] },
+      { id: 'c_v_leftref', kind: 'vertical', entityIds: ['l_left_ref'] },
+      { id: 'c_v_rightref', kind: 'vertical', entityIds: ['l_right_ref'] },
+
+      // Through-mortise rectangle
+      { id: 'c_h_mbot', kind: 'horizontal', entityIds: ['l_m_bot'] },
+      { id: 'c_h_mtop', kind: 'horizontal', entityIds: ['l_m_top'] },
+      { id: 'c_v_mleft', kind: 'vertical', entityIds: ['l_m_left'] },
+      { id: 'c_v_mright', kind: 'vertical', entityIds: ['l_m_right'] },
 
       // Driving dimensions
       {
@@ -1987,14 +2538,14 @@ function buildBridleJointFrameProject(): ProjectFile {
       {
         id: 'c_board_t',
         kind: 'length',
-        entityIds: ['l_left'],
+        entityIds: ['l_left_ref'],
         value: BOARD_T,
         labelOffset: { dx: -3.2, dy: 0 },
       },
       {
         id: 'c_slot_d',
         kind: 'length',
-        entityIds: ['l_slot_t'],
+        entityIds: ['l_r_slot_t'],
         value: BOARD_W,
         name: 'slot_d',
         labelOffset: { dx: 0, dy: 1.8 },
@@ -2002,19 +2553,29 @@ function buildBridleJointFrameProject(): ProjectFile {
       {
         id: 'c_slot_w',
         kind: 'length',
-        entityIds: ['l_slot_back'],
+        entityIds: ['l_r_slot_back'],
         value: SLOT_W,
         name: 'slot_w',
         labelOffset: { dx: -3.2, dy: 0 },
       },
 
-      // Midpoint constraints keeping the 1/2" bridle fork slot perfectly centered
-      { id: 'c_mid_l', kind: 'midpoint', entityIds: ['pMidL', 'l_left'] },
-      { id: 'c_mid_r', kind: 'midpoint', entityIds: ['pMidR', 'l_end_ref'] },
-      { id: 'c_mid_slot', kind: 'midpoint', entityIds: ['pSlotMid', 'l_slot_back'] },
-      { id: 'c_pol_smid', kind: 'point-on-line', entityIds: ['pSlotMid', 'l_center'] },
+      // Equal dimensions across left fork slot, center through-mortise & right fork slot
+      { id: 'c_eq_lslot_d', kind: 'equal', entityIds: ['l_l_slot_t', 'l_r_slot_t'] },
+      { id: 'c_eq_lslot_w', kind: 'equal', entityIds: ['l_l_slot_back', 'l_r_slot_back'] },
+      { id: 'c_eq_m_d', kind: 'equal', entityIds: ['l_m_top', 'l_r_slot_t'] },
+      { id: 'c_eq_m_w', kind: 'equal', entityIds: ['l_m_left', 'l_r_slot_back'] },
 
-      // Named reference variable rail_len (30")
+      // Midpoint constraints keeping both fork slots & the through-mortise dead-centered
+      { id: 'c_mid_l', kind: 'midpoint', entityIds: ['pMidL', 'l_left_ref'] },
+      { id: 'c_mid_r', kind: 'midpoint', entityIds: ['pMidR', 'l_right_ref'] },
+      { id: 'c_mid_center', kind: 'midpoint', entityIds: ['pCenter', 'l_center'] },
+      { id: 'c_mid_mortise', kind: 'midpoint', entityIds: ['pCenter', 'l_m_diag'] },
+      { id: 'c_mid_lslot', kind: 'midpoint', entityIds: ['pLSlotMid', 'l_l_slot_back'] },
+      { id: 'c_pol_lsmid', kind: 'point-on-line', entityIds: ['pLSlotMid', 'l_center'] },
+      { id: 'c_mid_rslot', kind: 'midpoint', entityIds: ['pRSlotMid', 'l_r_slot_back'] },
+      { id: 'c_pol_rsmid', kind: 'point-on-line', entityIds: ['pRSlotMid', 'l_center'] },
+
+      // Named reference variable rail_len (24")
       { id: 'c_fix_rl', kind: 'fix', entityIds: ['pRL_L'], x: 0, y: -3.0 },
       { id: 'c_h_rl', kind: 'horizontal', entityIds: ['l_rail_len'] },
       {
@@ -2030,13 +2591,13 @@ function buildBridleJointFrameProject(): ProjectFile {
   };
 
   const cutScript = [
-    '# Bridle-Joint Frame & Stretcher — live-linked from Drawing variables',
-    '# Drawing exports: rail_len (30"), stile_h (24"), slot_w (1/2"), slot_d (3 1/2")',
+    '# Bridle-Joint Wall Frame (24" W x 30" H) — beginner-buildable S4S 2x2 thirds-rule joinery',
+    '# Drawing exports: rail_len (24"), stile_h (30"), slot_w (1/2"), slot_d (1 1/2")',
     'cheek_d = (1 1/2" - slot_w) / 2',
-    'stretcher_len = rail_len - 2 * slot_d',
+    'mortise_x = (stile_h - slot_d) / 2',
     '',
-    '# Top & bottom 2x4 rails (30" long) with two opposite 1/2" end cheeks forming 1/2" tenons',
-    "stock 2x4 8'",
+    '# Top rail, bottom rail & center stretcher (3x identical 24" 2x2s with 1/2" x 1 1/2" end tenons)',
+    "stock 2x2 8'",
     'crosscut rail_len as rail',
     'select rail',
     'dado 0" width slot_d depth cheek_d',
@@ -2045,29 +2606,25 @@ function buildBridleJointFrameProject(): ProjectFile {
     'dado 0" width slot_d depth cheek_d',
     'dado 0" width slot_d depth cheek_d from right',
     '',
-    '# Left & right 2x4 stiles (24" tall) with rolled centered 1/2" bridle fork slots',
-    "stock 2x4 8'",
+    '# Left & right 2x2 stiles (2x, 30" tall) with rolled 1/2" fork slots on BOTH ends',
+    '# PLUS a functional centered 1/2" x 1 1/2" through-mortise for the center stretcher!',
+    "stock 2x2 8'",
     'crosscut stile_h as stile',
     'select stile',
     'roll 90',
     'cutout x 0" z cheek_d size slot_d slot_w',
+    'cutout x mortise_x z cheek_d size slot_d slot_w',
     'cutout x 0" from right z cheek_d size slot_d slot_w',
     'roll -90',
-    '',
-    '# Center 2x4 cross-stretcher (23" span) with centered interior through-slot',
-    "stock 2x4 8'",
-    'crosscut stretcher_len as stretcher',
-    'select stretcher',
-    'cutout x 7 1/2" z 1 1/4" size 8" 1"',
   ].join('\n');
 
-  // Assembly standing upright on Y = 0 in XY plane (X in [-15, +15], Y in [0, 24], Z in [-0.75, +0.75]):
-  // - Top & bottom rails (Q_RX_90): end tenons occupy Z in [-0.25, +0.25]
-  // - Left & right stiles (Q_RZ_90 * Q_RX_90): end fork cheeks occupy Z in [-0.75, -0.25] & [+0.25, +0.75]
-  // - Center stretcher spans X in [-11.5, +11.5] at mid-height Y = 12" with centered 8" x 1" through-slot
+  // Assembly standing upright on Y = 0 in XY plane (24" W X in [-12, +12], 30" H Y in [0, 30], 1 1/2" D Z in [-0.75, +0.75]):
+  // - Top rail, bottom rail & center stretcher (Q_RX_90): end tenons occupy Z in [-0.25, +0.25] across full 1 1/2" stile width
+  // - Left & right stiles (Q_RZ_90 * Q_RX_90): fork cheeks & through-mortise walls occupy Z in [-0.75, -0.25] & [+0.25, +0.75]
+  // - All 6 interlocking tenon joints (4 corner bridles + 2 center through mortise-and-tenons) seat dead-flush with 0 interferences!
   const qRail = Q_RX_90;
   const qStile = quatMultiply(Q_RZ_90, Q_RX_90);
-  const stileCenterX = RAIL_LEN / 2 - BOARD_W / 2; // 13.25"
+  const stileCenterX = RAIL_LEN / 2 - BOARD_W / 2; // 11.25"
 
   const instances: PartInstance[] = [
     {
@@ -2075,6 +2632,13 @@ function buildBridleJointFrameProject(): ProjectFile {
       label: 'rail (bottom)',
       partId: 'rail',
       position: [0, BOARD_W / 2, 0],
+      quaternion: qRail,
+    },
+    {
+      id: 'bj-stretcher',
+      label: 'rail (center stretcher — through M&T)',
+      partId: 'rail',
+      position: [0, STILE_H / 2, 0],
       quaternion: qRail,
     },
     {
@@ -2098,21 +2662,162 @@ function buildBridleJointFrameProject(): ProjectFile {
       position: [stileCenterX, STILE_H / 2, 0],
       quaternion: qStile,
     },
+  ];
+
+  // Permanent Assembly Constraints locking all 4 corner bridles + 2 center through mortise-and-tenons
+  const stileLeftOuterX = {
+    instanceId: 'bj-stile-left',
+    origin: 'stock' as const,
+    localNormal: [0, 0, -1] as [number, number, number],
+    localCentroid: [0, 0, -BOARD_W / 2] as [number, number, number],
+    localNormalizedCentroid: [0, 0, -1] as [number, number, number],
+  };
+  const stileLeftFrontZ = {
+    instanceId: 'bj-stile-left',
+    origin: 'stock' as const,
+    localNormal: [0, 1, 0] as [number, number, number],
+    localCentroid: [0, BOARD_T / 2, 0] as [number, number, number],
+    localNormalizedCentroid: [0, 1, 0] as [number, number, number],
+  };
+  const railLeftEnd = (instanceId: string) => ({
+    instanceId,
+    origin: 'stock' as const,
+    localNormal: [-1, 0, 0] as [number, number, number],
+    localCentroid: [-RAIL_LEN / 2, 0, 0] as [number, number, number],
+    localNormalizedCentroid: [-1, 0, 0] as [number, number, number],
+  });
+  const railFrontFace = (instanceId: string) => ({
+    instanceId,
+    origin: 'stock' as const,
+    localNormal: [0, 1, 0] as [number, number, number],
+    localCentroid: [0, BOARD_T / 2, 0] as [number, number, number],
+    localNormalizedCentroid: [0, 1, 0] as [number, number, number],
+  });
+
+  const constraints: AssemblyConstraint[] = [
+    // Bottom rail flush with left stile outer-left, bottom & front faces
+    { id: 'bj-c-rBot-x', kind: 'flush', source: railLeftEnd('bj-rail-bottom'), target: stileLeftOuterX },
     {
-      id: 'bj-stretcher',
-      label: 'stretcher (center)',
-      partId: 'stretcher',
-      position: [0, STILE_H / 2, 0],
-      quaternion: qRail,
+      id: 'bj-c-rBot-y',
+      kind: 'flush',
+      source: {
+        instanceId: 'bj-rail-bottom',
+        origin: 'stock',
+        localNormal: [0, 0, 1],
+        localCentroid: [0, 0, BOARD_W / 2],
+        localNormalizedCentroid: [0, 0, 1],
+      },
+      target: {
+        instanceId: 'bj-stile-left',
+        origin: 'stock',
+        localNormal: [-1, 0, 0],
+        localCentroid: [-STILE_H / 2, 0.5, 0],
+        localNormalizedCentroid: [-1, 0.67, 0],
+      },
+    },
+    { id: 'bj-c-rBot-z', kind: 'flush', source: railFrontFace('bj-rail-bottom'), target: stileLeftFrontZ },
+
+    // Center stretcher seated inside left stile's centered through-mortise
+    { id: 'bj-c-str-x', kind: 'flush', source: railLeftEnd('bj-stretcher'), target: stileLeftOuterX },
+    {
+      id: 'bj-c-str-y',
+      kind: 'mate',
+      source: {
+        instanceId: 'bj-stretcher',
+        origin: 'stock',
+        localNormal: [0, 0, 1],
+        localCentroid: [0, 0, BOARD_W / 2],
+        localNormalizedCentroid: [0, 0, 1],
+      },
+      target: {
+        instanceId: 'bj-stile-left',
+        origin: 'cut',
+        localNormal: [1, 0, 0],
+        localCentroid: [-BOARD_W / 2, 0, 0],
+        localNormalizedCentroid: [-BOARD_W / STILE_H, 0, 0],
+      },
+    },
+    { id: 'bj-c-str-z', kind: 'flush', source: railFrontFace('bj-stretcher'), target: stileLeftFrontZ },
+
+    // Top rail flush with left stile outer-left, top & front faces
+    { id: 'bj-c-rTop-x', kind: 'flush', source: railLeftEnd('bj-rail-top'), target: stileLeftOuterX },
+    {
+      id: 'bj-c-rTop-y',
+      kind: 'flush',
+      source: {
+        instanceId: 'bj-rail-top',
+        origin: 'stock',
+        localNormal: [0, 0, -1],
+        localCentroid: [0, 0, -BOARD_W / 2],
+        localNormalizedCentroid: [0, 0, -1],
+      },
+      target: {
+        instanceId: 'bj-stile-left',
+        origin: 'cut',
+        localNormal: [1, 0, 0],
+        localCentroid: [STILE_H / 2, 0.5, 0],
+        localNormalizedCentroid: [1, 0.67, 0],
+      },
+    },
+    { id: 'bj-c-rTop-z', kind: 'flush', source: railFrontFace('bj-rail-top'), target: stileLeftFrontZ },
+
+    // Right stile flush with bottom rail right end, bottom edge & front face
+    {
+      id: 'bj-c-stileR-x',
+      kind: 'flush',
+      source: {
+        instanceId: 'bj-stile-right',
+        origin: 'stock',
+        localNormal: [0, 0, 1],
+        localCentroid: [0, 0, BOARD_W / 2],
+        localNormalizedCentroid: [0, 0, 1],
+      },
+      target: {
+        instanceId: 'bj-rail-bottom',
+        origin: 'cut',
+        localNormal: [1, 0, 0],
+        localCentroid: [RAIL_LEN / 2, 0, 0],
+        localNormalizedCentroid: [1, 0, 0],
+      },
+    },
+    {
+      id: 'bj-c-stileR-y',
+      kind: 'flush',
+      source: {
+        instanceId: 'bj-stile-right',
+        origin: 'stock',
+        localNormal: [-1, 0, 0],
+        localCentroid: [-STILE_H / 2, 0.5, 0],
+        localNormalizedCentroid: [-1, 0.67, 0],
+      },
+      target: {
+        instanceId: 'bj-rail-bottom',
+        origin: 'stock',
+        localNormal: [0, 0, 1],
+        localCentroid: [0, 0, BOARD_W / 2],
+        localNormalizedCentroid: [0, 0, 1],
+      },
+    },
+    {
+      id: 'bj-c-stileR-z',
+      kind: 'flush',
+      source: {
+        instanceId: 'bj-stile-right',
+        origin: 'stock',
+        localNormal: [0, 1, 0],
+        localCentroid: [0, BOARD_T / 2, 0],
+        localNormalizedCentroid: [0, 1, 0],
+      },
+      target: railFrontFace('bj-rail-bottom'),
     },
   ];
 
   return {
     schemaVersion: 1,
-    name: 'Bridle-Joint Frame & Stretcher',
+    name: 'Bridle-Joint Wall Frame',
     settings: createStandardSettings(),
     cutScript,
-    assembly: { instances },
+    assembly: { instances, constraints },
     drawing,
   };
 }
@@ -2155,9 +2860,9 @@ export const GALLERY_PROJECTS: readonly GalleryProjectEntry[] = [
   {
     id: 'step-stool',
     title: 'Splayed Step Stool',
-    subtitle: '2x4 & 2x6 splayed-leg workshop step stool',
+    subtitle: '18" × 10" × 10 1/2" non-tipping 2x4 & 2x6 stool',
     description:
-      'Showcases midpoint, collinear, and coincident Drawing constraints paired with ripped boards and 45° dog-ear corner chamfers.',
+      'Wide-stance 10° splayed step stool (19.2" × 10" footprint) with inside-lapped 2x4 stretchers, full-depth upper cleats, ripped 2x6 treads, and midpoint/collinear Drawing.',
     tags: ['Drawing', 'Midpoint', 'Collinear', 'Rip & Trim'],
     initialMode: 'drawing',
     project: buildStepStoolProject(),
@@ -2165,9 +2870,9 @@ export const GALLERY_PROJECTS: readonly GalleryProjectEntry[] = [
   {
     id: 'dado-bookshelf',
     title: 'Dado & Rabbet Bookshelf',
-    subtitle: '1x10 bookshelf with end rabbets, shelf dados & rear groove',
+    subtitle: '24" × 9 1/4" × 36" 1x10 casework with 1/4" dados & plywood back',
     description:
-      '1x10 casework bookshelf with top/bottom end rabbets, two shelf dados, a rear back-panel groove, and hatched Drawing pocket depths.',
+      '1x10 casework bookshelf with textbook 1/4" (1/3-depth) top rabbet, raised bottom & shelf dados, ripped 8 5/8" shelves, recessed 1/4" plywood back panel, and 1x3 toe kick.',
     tags: ['Dado', 'Groove', 'Rabbet', 'Pocket Depth', 'Assembly'],
     initialMode: 'assembly',
     project: buildDadoBookshelfProject(),
@@ -2175,19 +2880,19 @@ export const GALLERY_PROJECTS: readonly GalleryProjectEntry[] = [
   {
     id: 'half-lap-frame',
     title: 'Half-Lap Workbench Frame',
-    subtitle: '2x4 half-lap apron frame on corner-notched 4x4 legs',
+    subtitle: '47 1/2" × 23 1/2" × 31 3/4" on-edge 2x4 frames & corner-notched 4x4 legs',
     description:
-      'Interlocking 2x4 end & center T half-lap frame seated in corner-notched 4x4 legs, with an On-Edge exportable side-elevation Drawing.',
+      'Stiff on-edge upper and lower 2x4 apron frames housed in 1 1/2" × 3/4" vertical joints on 2-sided corner-notched 4x4 legs, with an On-Edge exportable 2x4 Drawing.',
     tags: ['Half-Lap', 'Cutout', 'On-Edge Export', 'Assembly'],
     initialMode: 'drawing',
     project: buildHalfLapFrameProject(),
   },
   {
     id: 'bridle-joint-frame',
-    title: 'Bridle-Joint Frame & Stretcher',
-    subtitle: '2x4 corner bridle joints (tenon + fork) & slotted stretcher',
+    title: 'Bridle-Joint Wall Frame',
+    subtitle: '24" × 30" S4S 2x2 corner bridles & through mortise-and-tenon stretcher',
     description:
-      'Rectangular 2x4 frame joined by four corner bridle joints (tenons seated inside rolled fork slots) with a centered slotted stretcher.',
+      'Beginner-buildable 2x2 wall frame joined by 1/2" thirds-rule corner bridle joints and a centered through mortise-and-tenon stretcher (0 bare butt joints).',
     tags: ['Bridle Joint', 'Roll', 'Slot Cutout', 'Assembly'],
     initialMode: 'assembly',
     project: buildBridleJointFrameProject(),

@@ -7483,7 +7483,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
         window.__knifelineAssemblyTest!.getPickMenuPreviewCount(),
       ),
     ).toBe(0);
-    await expect(page.locator('text=Face A')).toBeVisible();
+    await expect(page.locator('text=Face A selected on')).toBeVisible();
 
     // Reset Mate tool for Shift+Right-Click edge mode test
     await page.keyboard.press('Escape');

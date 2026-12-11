@@ -85,6 +85,11 @@ const SHORTCUT_SECTIONS: ReadonlyArray<ShortcutSection> = [
         detail: 'Show or hide live 3D L × W × H bounding-box annotations',
       },
       {
+        keys: ['H'],
+        label: 'Toggle Assembly Health diagnostics',
+        detail: 'Inspect live interference, stability, geometry & joinery health checks',
+      },
+      {
         keys: ['Mouse'],
         label: 'Orbit · Pan · Zoom',
         detail: 'Right-Drag / Alt+Left-Drag / Empty Left-Drag Orbit · Middle-Drag Pan · Scroll Zoom',

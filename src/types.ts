@@ -540,6 +540,8 @@ export interface AssemblyHealthHighlight {
   segment?: [Vec3, Vec3];
   /** Optional world-space OBB corners or cavity center + extents for blocked/unused channel */
   cavityFaces?: Vec3[][];
+  /** Optional world-space point marker (e.g., CoM dot or floating part centroid) */
+  point?: Vec3;
 }
 
 export interface AssemblyHealthIssue {

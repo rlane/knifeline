@@ -21,6 +21,7 @@ import type { EdgePick, FacePick } from '../store/projectStore';
 import type {
   AngleSnapSettings,
   AssemblyConstraint,
+  AssemblyHealthIssue,
   AssemblyTool,
   CameraViewPreset,
   ConvexPart,
@@ -161,6 +162,7 @@ export interface AssemblyTestHelper {
   isOverallDimensionsVisible: () => boolean;
   getOverallDimensionsHelperCount: () => number;
   getConstraintHighlightCount: () => number;
+  getHealthHighlightCount: () => number;
 }
 
 declare global {
@@ -233,6 +235,9 @@ const EDGE_ORPHAN_COLOR = 0xf59e0b;
 const AMBER_HEX = 0xe08e45;
 const CYAN_HEX = 0x38bdf8;
 const INTERFERENCE_RED_HEX = 0xef4444;
+const HEALTH_ERROR_HEX = 0xef4444;
+const HEALTH_WARNING_HEX = 0xf59e0b;
+const HEALTH_INFO_HEX = 0x38bdf8;
 
 const GRAZING_RAY_Y_EPSILON = 0.05;
 const TOP_DOWN_CAM_H_EPSILON = 1e-3;
@@ -410,6 +415,7 @@ export class AssemblyScene {
   private partsGroup: THREE.Group;
   private overlaysGroup: THREE.Group;
   private constraintHighlightGroup: THREE.Group;
+  private healthHighlightGroup: THREE.Group;
   private interferenceGroup: THREE.Group;
   private measurementGroup: THREE.Group;
   private overallDimensionsGroup: THREE.Group;
@@ -438,6 +444,7 @@ export class AssemblyScene {
   private hoverFace: HoverFaceState | null = null;
   private hoverEdge: HoverEdgeState | null = null;
   private hoveredConstraint: AssemblyConstraint | null = null;
+  private hoveredHealthIssue: AssemblyHealthIssue | null = null;
   private shiftHeld = false;
   private lastPointerPos: { x: number; y: number } | null = null;
   private emptyPointerDown: { x: number; y: number } | null = null;
@@ -583,6 +590,11 @@ export class AssemblyScene {
     this.constraintHighlightGroup.renderOrder = 6;
     this.scene.add(this.constraintHighlightGroup);
 
+    this.healthHighlightGroup = new THREE.Group();
+    this.healthHighlightGroup.name = 'HealthHighlights';
+    this.healthHighlightGroup.renderOrder = 7;
+    this.scene.add(this.healthHighlightGroup);
+
     this.interferenceGroup = new THREE.Group();
     this.interferenceGroup.name = 'InterferenceOverlays';
     this.scene.add(this.interferenceGroup);
@@ -722,6 +734,7 @@ export class AssemblyScene {
           : 0,
       getConstraintHighlightCount: () =>
         this.constraintHighlightGroup.children.length,
+      getHealthHighlightCount: () => this.healthHighlightGroup.children.length,
     };
     window.__knifelineAssemblyTest = this.testHelper;
 
@@ -829,9 +842,10 @@ export class AssemblyScene {
       this.hoverFace = null;
     }
 
-    // Sync Face A / Face B / hover overlays, constraint hover highlight, always-on interference overlay, 3D measurement line, and overall dimensions
+    // Sync Face A / Face B / hover overlays, constraint hover highlight, health hover highlight, always-on interference overlay, 3D measurement line, and overall dimensions
     this.rebuildFaceOverlays();
     this.rebuildConstraintHighlight();
+    this.rebuildHealthHighlight();
     this.rebuildInterferenceOverlays();
     this.rebuildMeasurementVisuals();
     this.rebuildOverallDimensions();
@@ -863,6 +877,12 @@ export class AssemblyScene {
     if (this.disposed) return;
     this.hoveredConstraint = constraint;
     this.rebuildConstraintHighlight();
+  }
+
+  public setHealthHighlight(issue: AssemblyHealthIssue | null): void {
+    if (this.disposed) return;
+    this.hoveredHealthIssue = issue;
+    this.rebuildHealthHighlight();
   }
 
   public getProjectionMode(): ProjectionMode {
@@ -1242,6 +1262,11 @@ export class AssemblyScene {
         node.material.resolution.set(width, height);
       }
     });
+    this.healthHighlightGroup.traverse((node) => {
+      if (node instanceof LineSegments2 && node.material instanceof LineMaterial) {
+        node.material.resolution.set(width, height);
+      }
+    });
     this.emitFaceBadges(true);
     this.emitOverallDimensions(true);
   }
@@ -1298,6 +1323,7 @@ export class AssemblyScene {
 
     this.clearOverlayGroup();
     this.clearConstraintHighlightGroup();
+    this.clearHealthHighlightGroup();
     this.clearInterferenceGroup();
     this.clearMeasurementGroup();
     this.clearOverallDimensionsGroup();
@@ -1499,6 +1525,14 @@ export class AssemblyScene {
     }
   }
 
+  private clearHealthHighlightGroup(): void {
+    while (this.healthHighlightGroup.children.length > 0) {
+      const child = this.healthHighlightGroup.children[0];
+      this.healthHighlightGroup.remove(child);
+      this.disposeObject3D(child);
+    }
+  }
+
   private clearMeasurementGroup(): void {
     while (this.measurementGroup.children.length > 0) {
       const child = this.measurementGroup.children[0];
@@ -1578,6 +1612,7 @@ export class AssemblyScene {
     }
     this.rebuildFaceOverlays();
     this.rebuildConstraintHighlight();
+    this.rebuildHealthHighlight();
     this.rebuildMeasurementVisuals();
     this.rebuildOverallDimensions();
     this.isSyncingFromStore = false;
@@ -2096,6 +2131,200 @@ export class AssemblyScene {
       dot.renderOrder = 6;
       this.constraintHighlightGroup.add(dot);
     }
+  }
+
+  private rebuildHealthHighlight(): void {
+    this.clearHealthHighlightGroup();
+    if (!this.hoveredHealthIssue || !this.state) return;
+
+    const issue = this.hoveredHealthIssue;
+    const colorHex =
+      issue.severity === 'error'
+        ? HEALTH_ERROR_HEX
+        : issue.severity === 'warning'
+          ? HEALTH_WARNING_HEX
+          : HEALTH_INFO_HEX;
+
+    // 1. Highlight offending instances following their current rendered world transform
+    //    (including active Explode offsets) with translucent shell + crisp edge overlay
+    const seenIds = new Set<string>();
+    for (const instId of issue.instanceIds) {
+      if (seenIds.has(instId)) continue;
+      seenIds.add(instId);
+
+      const entry = this.entries.get(instId);
+      if (!entry) continue;
+
+      const shellGeom = entry.mesh.geometry.clone();
+      const shellMat = new THREE.MeshBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0.14,
+        side: THREE.FrontSide,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+      const shell = new THREE.Mesh(shellGeom, shellMat);
+      shell.position.copy(entry.mesh.position);
+      shell.quaternion.copy(entry.mesh.quaternion);
+      shell.raycast = NOOP_RAYCAST;
+      shell.renderOrder = 7;
+      this.healthHighlightGroup.add(shell);
+
+      const edgeGeom = new THREE.EdgesGeometry(entry.mesh.geometry, 15);
+      const edgeMat = new THREE.LineBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0.95,
+        depthTest: false,
+        depthWrite: false,
+      });
+      const outline = new THREE.LineSegments(edgeGeom, edgeMat);
+      outline.position.copy(entry.mesh.position);
+      outline.quaternion.copy(entry.mesh.quaternion);
+      outline.raycast = NOOP_RAYCAST;
+      outline.renderOrder = 7;
+      this.healthHighlightGroup.add(outline);
+    }
+
+    const highlight = issue.highlight;
+    if (!highlight) return;
+
+    // 2. Translucent filled fan/polygon + bright perimeter LineLoop (contact patch / floor hull)
+    if (highlight.polygon && highlight.polygon.length >= 3) {
+      this.addHealthPolygonOverlay(highlight.polygon, colorHex, 0.28);
+    }
+
+    // 3. Thick line segment + glowing endpoint spheres (gap bracket / CoM plumb-bob)
+    if (highlight.segment) {
+      this.addHealthSegmentOverlay(
+        highlight.segment[0],
+        highlight.segment[1],
+        colorHex,
+      );
+    }
+
+    // 4. Joinery cavity faces (blocked or unused dado/groove/cutout prism)
+    if (highlight.cavityFaces && highlight.cavityFaces.length > 0) {
+      for (const facePts of highlight.cavityFaces) {
+        if (facePts.length >= 3) {
+          this.addHealthPolygonOverlay(facePts, colorHex, 0.22);
+        }
+      }
+    }
+
+    // 5. Crisp glowing point marker (CoM dot / centroid)
+    if (highlight.point) {
+      this.addHealthPointOverlay(highlight.point, colorHex, 0.45);
+    }
+  }
+
+  private addHealthPolygonOverlay(
+    pts: readonly Vec3[],
+    colorHex: number,
+    fillOpacity: number,
+  ): void {
+    if (pts.length < 3) return;
+
+    const triPositions: number[] = [];
+    const p0 = pts[0];
+    for (let i = 1; i < pts.length - 1; i++) {
+      const p1 = pts[i];
+      const p2 = pts[i + 1];
+      triPositions.push(p0.x, p0.y, p0.z, p1.x, p1.y, p1.z, p2.x, p2.y, p2.z);
+    }
+
+    if (triPositions.length > 0) {
+      const fillGeom = new THREE.BufferGeometry();
+      fillGeom.setAttribute(
+        'position',
+        new THREE.Float32BufferAttribute(triPositions, 3),
+      );
+      const fillMat = new THREE.MeshBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: fillOpacity,
+        side: THREE.DoubleSide,
+        depthTest: false,
+        depthWrite: false,
+      });
+      const fillMesh = new THREE.Mesh(fillGeom, fillMat);
+      fillMesh.raycast = NOOP_RAYCAST;
+      fillMesh.renderOrder = 7;
+      this.healthHighlightGroup.add(fillMesh);
+    }
+
+    const loopVecs = pts.map((p) => new THREE.Vector3(p.x, p.y, p.z));
+    const loopGeom = new THREE.BufferGeometry().setFromPoints(loopVecs);
+    const loopMat = new THREE.LineBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: 0.98,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const loop = new THREE.LineLoop(loopGeom, loopMat);
+    loop.raycast = NOOP_RAYCAST;
+    loop.renderOrder = 7;
+    this.healthHighlightGroup.add(loop);
+  }
+
+  private addHealthSegmentOverlay(
+    p1: Vec3,
+    p2: Vec3,
+    colorHex: number,
+  ): void {
+    const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y, p2.z - p1.z);
+    if (dist < 1e-4) {
+      this.addHealthPointOverlay(p1, colorHex, 0.35);
+      return;
+    }
+
+    const width = Math.max(this.container.clientWidth, 1);
+    const height = Math.max(this.container.clientHeight, 1);
+
+    const lineGeom = new LineSegmentsGeometry();
+    lineGeom.setPositions([p1.x, p1.y, p1.z, p2.x, p2.y, p2.z]);
+    const lineMat = new LineMaterial({
+      color: colorHex,
+      linewidth: EDGE_OVERLAY_LINEWIDTH_PX,
+      worldUnits: false,
+      resolution: new THREE.Vector2(width, height),
+      transparent: true,
+      opacity: 0.98,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const line = new LineSegments2(lineGeom, lineMat);
+    line.raycast = NOOP_RAYCAST;
+    line.renderOrder = 7;
+    this.healthHighlightGroup.add(line);
+
+    const dotRadius = clamp(dist * 0.04, 0.22, 0.42);
+    this.addHealthPointOverlay(p1, colorHex, dotRadius);
+    this.addHealthPointOverlay(p2, colorHex, dotRadius);
+  }
+
+  private addHealthPointOverlay(
+    pt: Vec3,
+    colorHex: number,
+    radius: number,
+  ): void {
+    const dotGeom = new THREE.SphereGeometry(radius, 14, 14);
+    const dotMat = new THREE.MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: 0.98,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const dot = new THREE.Mesh(dotGeom, dotMat);
+    dot.position.set(pt.x, pt.y, pt.z);
+    dot.raycast = NOOP_RAYCAST;
+    dot.renderOrder = 7;
+    this.healthHighlightGroup.add(dot);
   }
 
   private rebuildMeasurementVisuals(): void {

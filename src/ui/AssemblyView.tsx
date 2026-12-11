@@ -11,6 +11,7 @@ import { measureFaces, type FaceMeasurement } from '../geometry/measurement';
 import { useProjectStore } from '../store/projectStore';
 import type {
   AssemblyConstraintKind,
+  AssemblyHealthIssue,
   AssemblyTool,
   ConvexPart,
   PartInstance,
@@ -412,6 +413,10 @@ export function AssemblyView() {
   const hoveredAssemblyConstraintId = useProjectStore(
     (s) => s.hoveredAssemblyConstraintId,
   );
+  const assemblyHealth = useProjectStore((s) => s.assemblyHealth);
+  const hoveredAssemblyHealthId = useProjectStore(
+    (s) => s.hoveredAssemblyHealthId,
+  );
   const selectedInstanceId = useProjectStore((s) => s.selectedInstanceId);
   const activeTool = useProjectStore((s) => s.activeTool);
   const assemblyExploded = useProjectStore((s) => s.assemblyExploded);
@@ -459,6 +464,10 @@ export function AssemblyView() {
   const setHoveredAssemblyConstraintId = useProjectStore(
     (s) => s.setHoveredAssemblyConstraintId,
   );
+  const setHoveredAssemblyHealthId = useProjectStore(
+    (s) => s.setHoveredAssemblyHealthId,
+  );
+  const selectInstance = useProjectStore((s) => s.selectInstance);
   const setActiveTool = useProjectStore((s) => s.setActiveTool);
   const toggleTool = useProjectStore((s) => s.toggleTool);
   const toggleAssemblyExploded = useProjectStore(
@@ -484,6 +493,22 @@ export function AssemblyView() {
     useState<ProjectionMode>('perspective');
   const [helpOpen, setHelpOpen] = useState(false);
   const closeHelp = useCallback(() => setHelpOpen(false), []);
+  const [healthOpen, setHealthOpen] = useState(false);
+  const [healthInterferenceOpen, setHealthInterferenceOpen] = useState(true);
+  const [healthWarningsOpen, setHealthWarningsOpen] = useState(true);
+  const [healthTipsOpen, setHealthTipsOpen] = useState(false);
+  const closeHealthPopover = useCallback(() => {
+    setHealthOpen(false);
+    setHoveredAssemblyHealthId(null);
+  }, [setHoveredAssemblyHealthId]);
+  const toggleHealthPopover = useCallback(() => {
+    setHealthOpen((prev) => {
+      if (prev) {
+        setHoveredAssemblyHealthId(null);
+      }
+      return !prev;
+    });
+  }, [setHoveredAssemblyHealthId]);
   const [autoMateFeedback, setAutoMateFeedback] = useState<{
     applied: boolean;
     message: string;
@@ -553,6 +578,31 @@ export function AssemblyView() {
         : null,
     [hoveredAssemblyConstraintId, assemblyConstraints],
   );
+
+  const hoveredAssemblyHealthIssue = useMemo<AssemblyHealthIssue | null>(
+    () =>
+      healthOpen && hoveredAssemblyHealthId
+        ? assemblyHealth.issues.find((i) => i.id === hoveredAssemblyHealthId) ??
+          null
+        : null,
+    [healthOpen, hoveredAssemblyHealthId, assemblyHealth.issues],
+  );
+
+  const healthBuckets = useMemo(() => {
+    const interference: AssemblyHealthIssue[] = [];
+    const warnings: AssemblyHealthIssue[] = [];
+    const tips: AssemblyHealthIssue[] = [];
+    for (const issue of assemblyHealth.issues) {
+      if (issue.severity === 'error') {
+        interference.push(issue);
+      } else if (issue.severity === 'warning') {
+        warnings.push(issue);
+      } else {
+        tips.push(issue);
+      }
+    }
+    return { interference, warnings, tips };
+  }, [assemblyHealth.issues]);
 
   const constraintStatusSummary = useMemo(() => {
     let brokenCount = 0;
@@ -730,10 +780,17 @@ export function AssemblyView() {
     sceneRef.current?.setConstraintHighlight(hoveredAssemblyConstraint);
   }, [hoveredAssemblyConstraint]);
 
-  // Clear hovered constraint when unmounting AssemblyView
+  // Sync hovered assembly health issue 3D overlay (only while popover is open)
+  useEffect(() => {
+    sceneRef.current?.setHealthHighlight(hoveredAssemblyHealthIssue);
+  }, [hoveredAssemblyHealthIssue]);
+
+  // Clear hovered constraint & health overlays when unmounting AssemblyView
   useEffect(() => {
     return () => {
-      useProjectStore.getState().setHoveredAssemblyConstraintId(null);
+      const st = useProjectStore.getState();
+      st.setHoveredAssemblyConstraintId(null);
+      st.setHoveredAssemblyHealthId(null);
     };
   }, []);
 
@@ -854,6 +911,9 @@ export function AssemblyView() {
         ) {
           event.preventDefault();
           st.cancelActiveCommand(false);
+        } else if (healthOpen) {
+          event.preventDefault();
+          closeHealthPopover();
         } else if (st.selectedInstanceId) {
           st.selectInstance(null);
         }
@@ -955,6 +1015,10 @@ export function AssemblyView() {
           event.preventDefault();
           toggleAssemblyDimensions();
           break;
+        case 'h':
+          event.preventDefault();
+          toggleHealthPopover();
+          break;
         case '0':
           event.preventDefault();
           sceneRef.current?.resetView();
@@ -988,12 +1052,15 @@ export function AssemblyView() {
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [
+    closeHealthPopover,
     duplicateSelectedInstance,
     handleEnterConstraintSubmode,
+    healthOpen,
     redoAssembly,
     setActiveTool,
     toggleAssemblyDimensions,
     toggleAssemblyExploded,
+    toggleHealthPopover,
     toggleTool,
     undoAssembly,
   ]);
@@ -1636,15 +1703,15 @@ export function AssemblyView() {
           </div>
         )}
 
-        {/* Top-Right Viewport Controls + Compact Overall Size HUD */}
-        <div className="pointer-events-none absolute top-3 right-3 z-20 flex flex-col items-end gap-1.5">
-          <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1.5">
+        {/* Top-Right Viewport Controls + Compact Overall Size HUD + Health Popover */}
+        <div className="pointer-events-none absolute top-3 right-3 z-30 flex flex-col items-end gap-1.5">
+          <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1">
             <button
               type="button"
               onClick={undoAssembly}
               disabled={pastCount === 0}
               title="Undo assembly change (Ctrl+Z)"
-              className="cursor-pointer rounded-md border border-[#2E3440] bg-[#20242B]/90 px-2.5 py-1.5 text-xs font-medium text-[#E6E8EC] shadow-lg backdrop-blur-sm transition-colors hover:bg-[#262B34] disabled:cursor-not-allowed disabled:opacity-40"
+              className="cursor-pointer rounded-md border border-[#2E3440] bg-[#20242B]/90 px-2 py-1.5 text-xs font-medium text-[#E6E8EC] shadow-lg backdrop-blur-sm transition-colors hover:bg-[#262B34] disabled:cursor-not-allowed disabled:opacity-40"
             >
               Undo
             </button>
@@ -1653,7 +1720,7 @@ export function AssemblyView() {
               onClick={redoAssembly}
               disabled={futureCount === 0}
               title="Redo assembly change (Ctrl+Shift+Z)"
-              className="cursor-pointer rounded-md border border-[#2E3440] bg-[#20242B]/90 px-2.5 py-1.5 text-xs font-medium text-[#E6E8EC] shadow-lg backdrop-blur-sm transition-colors hover:bg-[#262B34] disabled:cursor-not-allowed disabled:opacity-40"
+              className="cursor-pointer rounded-md border border-[#2E3440] bg-[#20242B]/90 px-2 py-1.5 text-xs font-medium text-[#E6E8EC] shadow-lg backdrop-blur-sm transition-colors hover:bg-[#262B34] disabled:cursor-not-allowed disabled:opacity-40"
             >
               Redo
             </button>
@@ -1668,7 +1735,7 @@ export function AssemblyView() {
                 aria-pressed={projectionMode === 'perspective'}
                 onClick={() => handleSetProjectionMode('perspective')}
                 title="Perspective camera projection"
-                className={`cursor-pointer rounded px-2 py-1 text-xs font-medium transition-colors ${
+                className={`cursor-pointer rounded px-1.5 py-1 text-xs font-medium transition-colors ${
                   projectionMode === 'perspective'
                     ? 'bg-[#E08E45] font-semibold text-[#181B20] shadow-sm'
                     : 'text-[#9AA2B1] hover:bg-[#262B34] hover:text-[#E6E8EC]'
@@ -1682,7 +1749,7 @@ export function AssemblyView() {
                 aria-pressed={projectionMode === 'orthographic'}
                 onClick={() => handleSetProjectionMode('orthographic')}
                 title="Orthographic camera projection"
-                className={`cursor-pointer rounded px-2 py-1 text-xs font-medium transition-colors ${
+                className={`cursor-pointer rounded px-1.5 py-1 text-xs font-medium transition-colors ${
                   projectionMode === 'orthographic'
                     ? 'bg-[#E08E45] font-semibold text-[#181B20] shadow-sm'
                     : 'text-[#9AA2B1] hover:bg-[#262B34] hover:text-[#E6E8EC]'
@@ -1701,7 +1768,7 @@ export function AssemblyView() {
                 data-testid="camera-view-home"
                 onClick={() => sceneRef.current?.resetView()}
                 title="Home view (0)"
-                className="cursor-pointer rounded px-2 py-1 text-xs font-medium text-[#E6E8EC] transition-colors hover:bg-[#262B34] hover:text-[#F8DFC2] active:bg-[#E08E45] active:text-[#181B20]"
+                className="cursor-pointer rounded px-1.5 py-1 text-xs font-medium text-[#E6E8EC] transition-colors hover:bg-[#262B34] hover:text-[#F8DFC2] active:bg-[#E08E45] active:text-[#181B20]"
               >
                 Home
               </button>
@@ -1710,7 +1777,7 @@ export function AssemblyView() {
                 data-testid="camera-view-top"
                 onClick={() => sceneRef.current?.setCameraPreset('top')}
                 title="Top view (1)"
-                className="cursor-pointer rounded px-2 py-1 text-xs font-medium text-[#E6E8EC] transition-colors hover:bg-[#262B34] hover:text-[#F8DFC2] active:bg-[#E08E45] active:text-[#181B20]"
+                className="cursor-pointer rounded px-1.5 py-1 text-xs font-medium text-[#E6E8EC] transition-colors hover:bg-[#262B34] hover:text-[#F8DFC2] active:bg-[#E08E45] active:text-[#181B20]"
               >
                 Top
               </button>
@@ -1719,7 +1786,7 @@ export function AssemblyView() {
                 data-testid="camera-view-front"
                 onClick={() => sceneRef.current?.setCameraPreset('front')}
                 title="Front view (2)"
-                className="cursor-pointer rounded px-2 py-1 text-xs font-medium text-[#E6E8EC] transition-colors hover:bg-[#262B34] hover:text-[#F8DFC2] active:bg-[#E08E45] active:text-[#181B20]"
+                className="cursor-pointer rounded px-1.5 py-1 text-xs font-medium text-[#E6E8EC] transition-colors hover:bg-[#262B34] hover:text-[#F8DFC2] active:bg-[#E08E45] active:text-[#181B20]"
               >
                 Front
               </button>
@@ -1728,7 +1795,7 @@ export function AssemblyView() {
                 data-testid="camera-view-right"
                 onClick={() => sceneRef.current?.setCameraPreset('right')}
                 title="Right view (3)"
-                className="cursor-pointer rounded px-2 py-1 text-xs font-medium text-[#E6E8EC] transition-colors hover:bg-[#262B34] hover:text-[#F8DFC2] active:bg-[#E08E45] active:text-[#181B20]"
+                className="cursor-pointer rounded px-1.5 py-1 text-xs font-medium text-[#E6E8EC] transition-colors hover:bg-[#262B34] hover:text-[#F8DFC2] active:bg-[#E08E45] active:text-[#181B20]"
               >
                 Right
               </button>
@@ -1738,7 +1805,7 @@ export function AssemblyView() {
                 aria-pressed={activeTool === 'look-normal'}
                 onClick={() => toggleTool('look-normal')}
                 title="Look normal to face (N)"
-                className={`cursor-pointer rounded px-2 py-1 text-xs font-medium transition-colors ${
+                className={`cursor-pointer rounded px-1.5 py-1 text-xs font-medium transition-colors ${
                   activeTool === 'look-normal'
                     ? 'bg-[#E08E45] font-semibold text-[#181B20] shadow-sm'
                     : 'text-[#E6E8EC] hover:bg-[#262B34] hover:text-[#F8DFC2] active:bg-[#E08E45] active:text-[#181B20]'
@@ -1753,7 +1820,7 @@ export function AssemblyView() {
               aria-pressed={assemblyExploded}
               onClick={toggleAssemblyExploded}
               title="Toggle exploded assembly view (X)"
-              className={`flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium shadow-lg backdrop-blur-sm transition-colors ${
+              className={`flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium shadow-lg backdrop-blur-sm transition-colors ${
                 assemblyExploded
                   ? 'border-[#E08E45] bg-[#E08E45] font-semibold text-[#181B20]'
                   : 'border-[#2E3440] bg-[#20242B]/90 text-[#E6E8EC] hover:border-[#E08E45] hover:bg-[#262B34]'
@@ -1776,7 +1843,7 @@ export function AssemblyView() {
               aria-pressed={showAssemblyDimensions}
               onClick={toggleAssemblyDimensions}
               title="Toggle overall dimensions overlay (B)"
-              className={`flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium shadow-lg backdrop-blur-sm transition-colors ${
+              className={`flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium shadow-lg backdrop-blur-sm transition-colors ${
                 showAssemblyDimensions
                   ? 'border-[#E08E45] bg-[#E08E45] font-semibold text-[#181B20]'
                   : 'border-[#2E3440] bg-[#20242B]/90 text-[#E6E8EC] hover:border-[#E08E45] hover:bg-[#262B34]'
@@ -1791,6 +1858,97 @@ export function AssemblyView() {
                 }`}
               >
                 B
+              </kbd>
+            </button>
+            <button
+              type="button"
+              data-testid="assembly-health-toggle"
+              data-health-status={
+                assemblyHealth.errorCount > 0
+                  ? 'error'
+                  : assemblyHealth.warningCount > 0
+                    ? 'warning'
+                    : 'ok'
+              }
+              data-error-count={assemblyHealth.errorCount}
+              data-warning-count={assemblyHealth.warningCount}
+              data-info-count={assemblyHealth.infoCount}
+              aria-expanded={healthOpen}
+              aria-controls="assembly-health-popover"
+              onClick={toggleHealthPopover}
+              title="Toggle Assembly Health diagnostics (H)"
+              className={`flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium shadow-lg backdrop-blur-sm transition-colors ${
+                assemblyHealth.errorCount > 0
+                  ? `border-red-500/40 bg-red-500/20 text-red-300 hover:border-red-400 hover:bg-red-500/25 ${
+                      healthOpen ? 'ring-1 ring-red-400/70' : ''
+                    }`
+                  : assemblyHealth.warningCount > 0
+                    ? `border-amber-500/40 bg-amber-500/20 text-amber-300 hover:border-amber-400 hover:bg-amber-500/25 ${
+                        healthOpen ? 'ring-1 ring-amber-400/70' : ''
+                      }`
+                    : `border-emerald-500/35 bg-emerald-500/15 text-emerald-300 hover:border-emerald-400/60 hover:bg-emerald-500/20 ${
+                        healthOpen ? 'ring-1 ring-emerald-400/70' : ''
+                      }`
+              }`}
+            >
+              {assemblyHealth.errorCount > 0 ? (
+                <>
+                  <span
+                    aria-hidden="true"
+                    className="h-1.5 w-1.5 rounded-full bg-red-400"
+                  />
+                  <span>
+                    Health{' '}
+                    {assemblyHealth.errorCount + assemblyHealth.warningCount}
+                  </span>
+                </>
+              ) : assemblyHealth.warningCount > 0 ? (
+                <>
+                  <span
+                    aria-hidden="true"
+                    className="h-1.5 w-1.5 rounded-full bg-amber-400"
+                  />
+                  <span>Health {assemblyHealth.warningCount}</span>
+                </>
+              ) : (
+                <>
+                  <span className="inline-flex items-center gap-1">
+                    <span>Health</span>
+                    <svg
+                      width="11"
+                      height="11"
+                      viewBox="0 0 12 12"
+                      fill="none"
+                      aria-hidden="true"
+                      className="shrink-0 text-emerald-300"
+                    >
+                      <path
+                        d="M2.2 6.3L4.8 8.8L9.8 3.2"
+                        stroke="currentColor"
+                        strokeWidth="1.8"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                    <span className="sr-only"> ✓</span>
+                  </span>
+                  {assemblyHealth.infoCount > 0 && (
+                    <span className="font-mono text-[10.5px] text-sky-300">
+                      · {assemblyHealth.infoCount}
+                    </span>
+                  )}
+                </>
+              )}
+              <kbd
+                className={`inline-flex translate-y-[1px] items-center justify-center rounded px-1 py-[2px] font-mono text-[10px] leading-none font-semibold ${
+                  assemblyHealth.errorCount > 0
+                    ? 'bg-red-950/60 text-red-200'
+                    : assemblyHealth.warningCount > 0
+                      ? 'bg-amber-950/60 text-amber-200'
+                      : 'bg-emerald-950/60 text-emerald-200'
+                }`}
+              >
+                H
               </kbd>
             </button>
             <button
@@ -1826,6 +1984,428 @@ export function AssemblyView() {
                   exploded
                 </span>
               )}
+            </div>
+          )}
+
+          {/* Floating Assembly Health Diagnostics Popover */}
+          {healthOpen && (
+            <div
+              id="assembly-health-popover"
+              role="region"
+              aria-label="Assembly Health"
+              data-testid="assembly-health-popover"
+              className="pointer-events-auto z-30 flex max-h-[420px] w-[360px] flex-col overflow-hidden rounded-xl border border-[#2E3440] bg-zinc-900/95 text-[#E6E8EC] shadow-2xl backdrop-blur-md"
+            >
+              {/* Popover Header */}
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#2E3440] bg-[#20242B]/90 px-3.5 py-2.5">
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                  <h3 className="text-xs font-semibold tracking-tight text-[#E6E8EC]">
+                    Assembly Health
+                  </h3>
+                  {assemblyHealth.errorCount > 0 && (
+                    <span className="rounded-full border border-red-500/40 bg-red-500/20 px-1.5 py-0.25 font-mono text-[10px] font-semibold text-red-300">
+                      {assemblyHealth.errorCount} err
+                    </span>
+                  )}
+                  {assemblyHealth.warningCount > 0 && (
+                    <span className="rounded-full border border-amber-500/40 bg-amber-500/20 px-1.5 py-0.25 font-mono text-[10px] font-semibold text-amber-300">
+                      {assemblyHealth.warningCount} warn
+                    </span>
+                  )}
+                  {assemblyHealth.infoCount > 0 && (
+                    <span className="rounded-full border border-sky-500/35 bg-sky-500/15 px-1.5 py-0.25 font-mono text-[10px] font-semibold text-sky-300">
+                      {assemblyHealth.infoCount}{' '}
+                      {assemblyHealth.infoCount === 1 ? 'tip' : 'tips'}
+                    </span>
+                  )}
+                  {assemblyHealth.errorCount === 0 &&
+                    assemblyHealth.warningCount === 0 &&
+                    assemblyHealth.infoCount === 0 && (
+                      <span className="rounded-full border border-emerald-500/35 bg-emerald-500/15 px-1.5 py-0.25 text-[10px] font-semibold text-emerald-300">
+                        All Clear
+                      </span>
+                    )}
+                  {assemblyExploded && (
+                    <span
+                      data-testid="assembly-health-assembled-tag"
+                      title="Diagnostics always evaluate true assembled positions"
+                      className="rounded bg-[#E08E45]/15 px-1.5 py-0.25 text-[9.5px] font-semibold text-[#E08E45]"
+                    >
+                      (assembled)
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  data-testid="assembly-health-close"
+                  onClick={closeHealthPopover}
+                  aria-label="Close Assembly Health"
+                  className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md border border-[#2E3440] bg-[#181B20] text-sm leading-none text-[#9AA2B1] transition-colors hover:border-[#E08E45] hover:text-[#E6E8EC]"
+                >
+                  ×
+                </button>
+              </div>
+
+              {/* Popover Body */}
+              <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-2.5">
+                {assemblyHealth.issues.length === 0 ? (
+                  <div
+                    data-testid="assembly-health-empty"
+                    className="flex items-center gap-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-3 text-xs text-emerald-200"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-300"
+                    >
+                      <svg width="11" height="11" viewBox="0 0 12 12" fill="none">
+                        <path
+                          d="M2.2 6.3L4.8 8.8L9.8 3.2"
+                          stroke="currentColor"
+                          strokeWidth="1.8"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    </span>
+                    <span className="leading-snug">
+                      No geometry, stability, or joinery issues detected.
+                    </span>
+                  </div>
+                ) : (
+                  <>
+                    {assemblyHealth.errorCount === 0 &&
+                      assemblyHealth.warningCount === 0 && (
+                        <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-2 text-[11px] text-emerald-200">
+                          <svg
+                            width="12"
+                            height="12"
+                            viewBox="0 0 12 12"
+                            fill="none"
+                            aria-hidden="true"
+                            className="shrink-0 text-emerald-300"
+                          >
+                            <path
+                              d="M2.2 6.3L4.8 8.8L9.8 3.2"
+                              stroke="currentColor"
+                              strokeWidth="1.8"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                          <span>
+                            No interference, geometry, or stability issues detected.
+                          </span>
+                        </div>
+                      )}
+
+                    {/* Bucket 1: Interference (Red, expanded by default) */}
+                    {healthBuckets.interference.length > 0 && (
+                      <section aria-label="Interference" className="space-y-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setHealthInterferenceOpen((prev) => !prev)
+                          }
+                          aria-expanded={healthInterferenceOpen}
+                          className="flex w-full cursor-pointer items-center justify-between rounded-md bg-red-500/10 px-2 py-1 text-[11px] font-semibold text-red-300 transition-colors hover:bg-red-500/15"
+                        >
+                          <span className="flex items-center gap-1.5">
+                            <span
+                              aria-hidden="true"
+                              className="h-2 w-2 rounded-full bg-red-400"
+                            />
+                            <span>Interference</span>
+                            <span className="rounded bg-red-500/20 px-1.5 py-0.25 font-mono text-[10px]">
+                              {healthBuckets.interference.length}
+                            </span>
+                          </span>
+                          <svg
+                            width="10"
+                            height="10"
+                            viewBox="0 0 12 12"
+                            fill="none"
+                            aria-hidden="true"
+                            className={`shrink-0 transition-transform ${
+                              healthInterferenceOpen ? 'rotate-0' : '-rotate-90'
+                            }`}
+                          >
+                            <path
+                              d="M3 4.5L6 7.5L9 4.5"
+                              stroke="currentColor"
+                              strokeWidth="1.6"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                        </button>
+                        {healthInterferenceOpen && (
+                          <div className="space-y-1.5">
+                            {healthBuckets.interference.map((issue) => {
+                              const isHovered =
+                                hoveredAssemblyHealthId === issue.id;
+                              const primaryLabel =
+                                issue.instanceIds.length > 0
+                                  ? instanceLabelById.get(issue.instanceIds[0])
+                                  : undefined;
+                              return (
+                                <button
+                                  key={issue.id}
+                                  type="button"
+                                  data-testid="assembly-health-issue"
+                                  data-rule={issue.code}
+                                  data-severity={issue.severity}
+                                  data-category={issue.category}
+                                  onMouseEnter={() =>
+                                    setHoveredAssemblyHealthId(issue.id)
+                                  }
+                                  onMouseLeave={() =>
+                                    setHoveredAssemblyHealthId(null)
+                                  }
+                                  onClick={() => {
+                                    if (issue.instanceIds.length > 0) {
+                                      selectInstance(issue.instanceIds[0]);
+                                    }
+                                  }}
+                                  className={`block w-full cursor-pointer rounded-lg border px-2.5 py-2 text-left transition-colors ${
+                                    isHovered
+                                      ? 'border-red-400 bg-red-500/15 ring-1 ring-red-400/50'
+                                      : 'border-red-500/35 bg-[#181B20]/90 hover:border-red-400/80'
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[11.5px] font-semibold text-red-200">
+                                      {issue.title}
+                                    </span>
+                                    {primaryLabel && (
+                                      <span className="max-w-[115px] truncate rounded bg-[#20242B] px-1.5 py-0.25 font-mono text-[9.5px] text-[#9AA2B1]">
+                                        {primaryLabel}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="mt-1 text-[11px] leading-snug text-[#CBD5E1]">
+                                    {issue.message}
+                                  </p>
+                                  <p className="mt-1 text-[10.5px] leading-snug text-[#9AA2B1]">
+                                    <span className="font-semibold text-red-300">
+                                      Fix:
+                                    </span>{' '}
+                                    {issue.suggestion}
+                                  </p>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </section>
+                    )}
+
+                    {/* Bucket 2: Geometry & Stability (Amber, expanded by default) */}
+                    {healthBuckets.warnings.length > 0 && (
+                      <section
+                        aria-label="Geometry and Stability"
+                        className="space-y-1.5"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setHealthWarningsOpen((prev) => !prev)}
+                          aria-expanded={healthWarningsOpen}
+                          className="flex w-full cursor-pointer items-center justify-between rounded-md bg-amber-500/10 px-2 py-1 text-[11px] font-semibold text-amber-300 transition-colors hover:bg-amber-500/15"
+                        >
+                          <span className="flex items-center gap-1.5">
+                            <span
+                              aria-hidden="true"
+                              className="h-2 w-2 rounded-full bg-amber-400"
+                            />
+                            <span>Geometry &amp; Stability</span>
+                            <span className="rounded bg-amber-500/20 px-1.5 py-0.25 font-mono text-[10px]">
+                              {healthBuckets.warnings.length}
+                            </span>
+                          </span>
+                          <svg
+                            width="10"
+                            height="10"
+                            viewBox="0 0 12 12"
+                            fill="none"
+                            aria-hidden="true"
+                            className={`shrink-0 transition-transform ${
+                              healthWarningsOpen ? 'rotate-0' : '-rotate-90'
+                            }`}
+                          >
+                            <path
+                              d="M3 4.5L6 7.5L9 4.5"
+                              stroke="currentColor"
+                              strokeWidth="1.6"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                        </button>
+                        {healthWarningsOpen && (
+                          <div className="space-y-1.5">
+                            {healthBuckets.warnings.map((issue) => {
+                              const isHovered =
+                                hoveredAssemblyHealthId === issue.id;
+                              const primaryLabel =
+                                issue.instanceIds.length > 0
+                                  ? instanceLabelById.get(issue.instanceIds[0])
+                                  : undefined;
+                              return (
+                                <button
+                                  key={issue.id}
+                                  type="button"
+                                  data-testid="assembly-health-issue"
+                                  data-rule={issue.code}
+                                  data-severity={issue.severity}
+                                  data-category={issue.category}
+                                  onMouseEnter={() =>
+                                    setHoveredAssemblyHealthId(issue.id)
+                                  }
+                                  onMouseLeave={() =>
+                                    setHoveredAssemblyHealthId(null)
+                                  }
+                                  onClick={() => {
+                                    if (issue.instanceIds.length > 0) {
+                                      selectInstance(issue.instanceIds[0]);
+                                    }
+                                  }}
+                                  className={`block w-full cursor-pointer rounded-lg border px-2.5 py-2 text-left transition-colors ${
+                                    isHovered
+                                      ? 'border-amber-400 bg-amber-500/15 ring-1 ring-amber-400/50'
+                                      : 'border-amber-500/35 bg-[#181B20]/90 hover:border-amber-400/80'
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[11.5px] font-semibold text-amber-200">
+                                      {issue.title}
+                                    </span>
+                                    {primaryLabel && (
+                                      <span className="max-w-[115px] truncate rounded bg-[#20242B] px-1.5 py-0.25 font-mono text-[9.5px] text-[#9AA2B1]">
+                                        {primaryLabel}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="mt-1 text-[11px] leading-snug text-[#CBD5E1]">
+                                    {issue.message}
+                                  </p>
+                                  <p className="mt-1 text-[10.5px] leading-snug text-[#9AA2B1]">
+                                    <span className="font-semibold text-amber-300">
+                                      Fix:
+                                    </span>{' '}
+                                    {issue.suggestion}
+                                  </p>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </section>
+                    )}
+
+                    {/* Bucket 3: Joinery & Craft Tips (Sky-Blue, collapsed by default) */}
+                    {healthBuckets.tips.length > 0 && (
+                      <section
+                        aria-label="Joinery and Craft Tips"
+                        className="space-y-1.5"
+                      >
+                        <button
+                          type="button"
+                          data-testid="assembly-health-tips-toggle"
+                          onClick={() => setHealthTipsOpen((prev) => !prev)}
+                          aria-expanded={healthTipsOpen}
+                          className="flex w-full cursor-pointer items-center justify-between rounded-md bg-sky-500/10 px-2 py-1 text-[11px] font-semibold text-sky-300 transition-colors hover:bg-sky-500/15"
+                        >
+                          <span className="flex items-center gap-1.5">
+                            <span
+                              aria-hidden="true"
+                              className="h-2 w-2 rounded-full bg-sky-400"
+                            />
+                            <span>Joinery &amp; Craft Tips</span>
+                            <span className="rounded bg-sky-500/20 px-1.5 py-0.25 font-mono text-[10px]">
+                              {healthBuckets.tips.length}
+                            </span>
+                          </span>
+                          <svg
+                            width="10"
+                            height="10"
+                            viewBox="0 0 12 12"
+                            fill="none"
+                            aria-hidden="true"
+                            className={`shrink-0 transition-transform ${
+                              healthTipsOpen ? 'rotate-0' : '-rotate-90'
+                            }`}
+                          >
+                            <path
+                              d="M3 4.5L6 7.5L9 4.5"
+                              stroke="currentColor"
+                              strokeWidth="1.6"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                        </button>
+                        {healthTipsOpen && (
+                          <div className="space-y-1.5">
+                            {healthBuckets.tips.map((issue) => {
+                              const isHovered =
+                                hoveredAssemblyHealthId === issue.id;
+                              const primaryLabel =
+                                issue.instanceIds.length > 0
+                                  ? instanceLabelById.get(issue.instanceIds[0])
+                                  : undefined;
+                              return (
+                                <button
+                                  key={issue.id}
+                                  type="button"
+                                  data-testid="assembly-health-issue"
+                                  data-rule={issue.code}
+                                  data-severity={issue.severity}
+                                  data-category={issue.category}
+                                  onMouseEnter={() =>
+                                    setHoveredAssemblyHealthId(issue.id)
+                                  }
+                                  onMouseLeave={() =>
+                                    setHoveredAssemblyHealthId(null)
+                                  }
+                                  onClick={() => {
+                                    if (issue.instanceIds.length > 0) {
+                                      selectInstance(issue.instanceIds[0]);
+                                    }
+                                  }}
+                                  className={`block w-full cursor-pointer rounded-lg border px-2.5 py-2 text-left transition-colors ${
+                                    isHovered
+                                      ? 'border-sky-400 bg-sky-500/15 ring-1 ring-sky-400/50'
+                                      : 'border-sky-500/30 bg-[#181B20]/90 hover:border-sky-400/80'
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[11.5px] font-semibold text-sky-200">
+                                      {issue.title}
+                                    </span>
+                                    {primaryLabel && (
+                                      <span className="max-w-[115px] truncate rounded bg-[#20242B] px-1.5 py-0.25 font-mono text-[9.5px] text-[#9AA2B1]">
+                                        {primaryLabel}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="mt-1 text-[11px] leading-snug text-[#CBD5E1]">
+                                    {issue.message}
+                                  </p>
+                                  <p className="mt-1 text-[10.5px] leading-snug text-[#9AA2B1]">
+                                    <span className="font-semibold text-sky-300">
+                                      Fix:
+                                    </span>{' '}
+                                    {issue.suggestion}
+                                  </p>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </section>
+                    )}
+                  </>
+                )}
+              </div>
             </div>
           )}
         </div>

@@ -6573,4 +6573,268 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
 
     await tracker.assertClean(page);
   });
+
+  test('Journey 24: Assembly Health Checks — clean Gallery projects, live warnings, popover, 3D hover overlays & click-to-select', async ({
+    page,
+  }) => {
+    const tracker = await attachErrorTrackers(page);
+    await page.goto('/');
+
+    // 1. Navigate to Assembly view on default Stackable Sawhorse -> assert clean emerald Health ✓ pill
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('a');
+    await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineAssemblyTest));
+
+    const assemblyCanvas = page.locator('[data-testid="assembly-viewport"] canvas');
+    await assertCanvasHasRenderedPixels(page, assemblyCanvas);
+    await waitForAssemblyCameraSettled(page);
+
+    const healthToggle = page.getByTestId('assembly-health-toggle');
+    await expect(healthToggle).toBeVisible();
+    await expect(healthToggle).toHaveAttribute('data-health-status', 'ok');
+    await expect(healthToggle).toHaveAttribute('data-error-count', '0');
+    await expect(healthToggle).toHaveAttribute('data-warning-count', '0');
+    await expect(healthToggle).toContainText('Health ✓');
+
+    // Zero always-on 3D health clutter before hovering any issue
+    expect(
+      await page.evaluate(() =>
+        window.__knifelineAssemblyTest!.getHealthHighlightCount(),
+      ),
+    ).toBe(0);
+
+    // 2. Open Assembly Health popover via keyboard shortcut `H`, verify 0 errors/warnings, capture `assembly-health-clean.png`
+    await page.keyboard.press('h');
+    const healthPopover = page.getByTestId('assembly-health-popover');
+    await expect(healthPopover).toBeVisible();
+    await expect(healthToggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(
+      healthPopover.locator('[data-testid="assembly-health-issue"][data-severity="error"]'),
+    ).toHaveCount(0);
+    await expect(
+      healthPopover.locator('[data-testid="assembly-health-issue"][data-severity="warning"]'),
+    ).toHaveCount(0);
+
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    await maybeCaptureScreenshot(page, 'assembly-health-clean.png');
+
+    // Escape closes the popover cleanly when idle
+    await page.keyboard.press('Escape');
+    await expect(healthPopover).toHaveCount(0);
+    await expect(healthToggle).toHaveAttribute('aria-expanded', 'false');
+
+    // Verify Assembly Help Modal (`?`) documents `H` (Assembly Health diagnostics)
+    await page.keyboard.press('?');
+    const assemblyHelp = page.getByTestId('assembly-help-modal');
+    await expect(assemblyHelp).toBeVisible();
+    await expect(assemblyHelp).toContainText('Assembly Health diagnostics');
+    await expect(assemblyHelp.locator('kbd', { hasText: /^H$/ })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(assemblyHelp).toHaveCount(0);
+
+    // 3. Trigger real Interference (red) & Floating Part (amber) issues via Inspector edits on Sawhorse
+    // 3a. Select `crossmember #2 (top flange)` and lift Y to 39" -> Floating Part warning!
+    const topFlangeId = '1be947f7-ef3b-472c-891a-d041a887c74e';
+    const topFlangeScreen = await page.evaluate(
+      (id) => window.__knifelineAssemblyTest!.projectInstanceToScreen(id),
+      topFlangeId,
+    );
+    expect(topFlangeScreen).not.toBeNull();
+    await page.mouse.click(topFlangeScreen!.x, topFlangeScreen!.y);
+    await expect(page.getByLabel('Instance label')).toHaveValue(
+      'crossmember #2 (top flange)',
+    );
+
+    const posYInput = page.getByLabel('Position Y');
+    await posYInput.click();
+    await posYInput.fill('39"');
+    await posYInput.press('Enter');
+
+    // Verify Health pill flips immediately to Amber warning status
+    await expect(healthToggle).toHaveAttribute('data-health-status', 'warning');
+    expect(
+      Number(await healthToggle.getAttribute('data-warning-count')),
+    ).toBeGreaterThanOrEqual(1);
+
+    // 3b. Select `crossmember #1 (bottom flange)` and raise Y from 24 1/4" to 26" -> Solid Interference with web!
+    const botFlangeId = '0ae8815c-7148-45f3-b3f0-7147404ebc37';
+    const botFlangeScreen = await page.evaluate(
+      (id) => window.__knifelineAssemblyTest!.projectInstanceToScreen(id),
+      botFlangeId,
+    );
+    expect(botFlangeScreen).not.toBeNull();
+    await page.mouse.click(botFlangeScreen!.x, botFlangeScreen!.y);
+    await expect(page.getByLabel('Instance label')).toHaveValue(
+      'crossmember #1 (bottom flange)',
+    );
+
+    await posYInput.click();
+    await posYInput.fill('26"');
+    await posYInput.press('Enter');
+
+    // Deselect before opening popover so click-to-select is cleanly verified
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('Escape');
+    expect(
+      await page.evaluate(() =>
+        window.__knifelineAssemblyTest!.getSelectedInstanceId(),
+      ),
+    ).toBeNull();
+
+    // Re-frame Home view (`0`) so both the floating top flange and red interference are crisp in frame
+    await page.keyboard.press('0');
+    await waitForAssemblyCameraSettled(page);
+
+    // Health pill should now show Red error status with both errors & warnings
+    await expect(healthToggle).toHaveAttribute('data-health-status', 'error');
+    const errCount = Number(await healthToggle.getAttribute('data-error-count'));
+    const warnCount = Number(
+      await healthToggle.getAttribute('data-warning-count'),
+    );
+    expect(errCount).toBeGreaterThanOrEqual(1);
+    expect(warnCount).toBeGreaterThanOrEqual(1);
+    await expect(healthToggle).toContainText(`Health ${errCount + warnCount}`);
+
+    // 4. Open popover via `H`, verify Interference & Geometry/Stability cards, hover for 3D overlay, screenshot, and click-to-select!
+    await page.keyboard.press('h');
+    await expect(healthPopover).toBeVisible();
+
+    const interferenceCard = healthPopover
+      .locator(
+        '[data-testid="assembly-health-issue"][data-rule="interference"][data-severity="error"]',
+      )
+      .first();
+    const floatingCard = healthPopover
+      .locator(
+        '[data-testid="assembly-health-issue"][data-rule="floating-part"][data-severity="warning"]',
+      )
+      .first();
+
+    await expect(interferenceCard).toBeVisible();
+    await expect(interferenceCard).toContainText('Solid Interference');
+    await expect(interferenceCard).toContainText('Fix:');
+
+    await expect(floatingCard).toBeVisible();
+    await expect(floatingCard).toContainText('Floating Part');
+    await expect(floatingCard).toContainText('Fix:');
+
+    // Hover the Floating Part card -> triggers 3D health overlay (amber outline + drop segment)
+    await floatingCard.hover();
+    await page.waitForFunction(
+      () => window.__knifelineAssemblyTest!.getHealthHighlightCount() > 0,
+    );
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    await maybeCaptureScreenshot(page, 'assembly-health-warnings.png');
+
+    // Click the Floating Part card -> selects `crossmember #2 (top flange)` in Inspector!
+    await floatingCard.click();
+    expect(
+      await page.evaluate(() =>
+        window.__knifelineAssemblyTest!.getSelectedInstanceId(),
+      ),
+    ).toBe(topFlangeId);
+    await expect(page.getByLabel('Instance label')).toHaveValue(
+      'crossmember #2 (top flange)',
+    );
+
+    // Moving pointer away clears the 3D health overlay back to 0
+    await page.mouse.move(10, 10);
+    await page.waitForFunction(
+      () => window.__knifelineAssemblyTest!.getHealthHighlightCount() === 0,
+    );
+
+    // Explode (`X`) displays `(assembled)` tag inside popover
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('x');
+    await expect(
+      page.getByTestId('assembly-health-assembled-tag'),
+    ).toBeVisible();
+    await page.keyboard.press('x');
+    await expect(
+      page.getByTestId('assembly-health-assembled-tag'),
+    ).toHaveCount(0);
+
+    // Close popover with `H`
+    await page.keyboard.press('h');
+    await expect(healthPopover).toHaveCount(0);
+
+    // 5. Load upgraded Gallery projects: Parametric Shop Table (clean) & Z-Brace Barn Gate (clean + collapsed Joinery & Craft Tips)
+    const galleryBtn = page.getByTestId('topbar-gallery-button');
+    const galleryModal = page.getByTestId('gallery-modal');
+
+    // 5a. Parametric Shop Table -> clean Health ✓
+    await galleryBtn.click();
+    await expect(galleryModal).toBeVisible();
+    const shopTableCard = page.getByTestId('gallery-card-shop-table');
+    await shopTableCard.scrollIntoViewIfNeeded();
+    await shopTableCard.click();
+    await expect(galleryModal).toHaveCount(0);
+
+    await page.getByTestId('mode-tab-assembly').click();
+    await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineAssemblyTest));
+    await expect(healthToggle).toHaveAttribute('data-health-status', 'ok');
+    await expect(healthToggle).toHaveAttribute('data-error-count', '0');
+    await expect(healthToggle).toHaveAttribute('data-warning-count', '0');
+    await expect(healthToggle).toContainText('Health ✓');
+
+    // 5b. Z-Brace Barn Gate -> clean Health ✓ + collapsed-by-default Joinery & Craft Tips bucket
+    await galleryBtn.click();
+    await expect(galleryModal).toBeVisible();
+    const zBraceCard = page.getByTestId('gallery-card-z-brace-gate');
+    await zBraceCard.scrollIntoViewIfNeeded();
+    await zBraceCard.click();
+    await expect(galleryModal).toHaveCount(0);
+
+    await page.getByTestId('mode-tab-assembly').click();
+    await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineAssemblyTest));
+    await expect(healthToggle).toHaveAttribute('data-health-status', 'ok');
+    await expect(healthToggle).toHaveAttribute('data-error-count', '0');
+    await expect(healthToggle).toHaveAttribute('data-warning-count', '0');
+    expect(
+      Number(await healthToggle.getAttribute('data-info-count')),
+    ).toBeGreaterThanOrEqual(1);
+
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('h');
+    await expect(healthPopover).toBeVisible();
+
+    const tipsToggle = page.getByTestId('assembly-health-tips-toggle');
+    await expect(tipsToggle).toBeVisible();
+    await expect(tipsToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(
+      healthPopover.locator('[data-testid="assembly-health-issue"][data-severity="info"]'),
+    ).toHaveCount(0);
+
+    // Click to expand Joinery & Craft Tips -> tip card becomes visible!
+    await tipsToggle.click();
+    await expect(tipsToggle).toHaveAttribute('aria-expanded', 'true');
+    const tipCards = healthPopover.locator(
+      '[data-testid="assembly-health-issue"][data-severity="info"]',
+    );
+    expect(await tipCards.count()).toBeGreaterThanOrEqual(1);
+    await expect(tipCards.first()).toBeVisible();
+
+    await tracker.assertClean(page);
+  });
 });

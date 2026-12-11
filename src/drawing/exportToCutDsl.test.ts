@@ -203,7 +203,7 @@ describe('Drawing -> Cut DSL export engine', () => {
     expect(dsl).toMatch(/crosscut 37\.573" miter 52\.67 as brace/);
 
     const evalRes = evaluateCutScript(dsl);
-    expect(evalRes.diagnostics).toEqual([]);
+    expect(evalRes.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
     const brace = evalRes.parts.get('brace')!;
     expect(brace).toBeDefined();
 
@@ -235,7 +235,7 @@ describe('Drawing -> Cut DSL export engine', () => {
     expect(dsl).toContain('crosscut 30" as apron');
 
     const evalRes = evaluateCutScript(dsl);
-    expect(evalRes.diagnostics).toEqual([]);
+    expect(evalRes.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
     const part = evalRes.parts.get('apron')!;
     expect(part.dimensions.length).toBeCloseTo(30, 4);
     expect(part.dimensions.width).toBeCloseTo(4.25, 4);
@@ -335,7 +335,7 @@ describe('Drawing -> Cut DSL export engine', () => {
         ]),
       );
       const evalRes = evaluateCutScript(dsl, DEFAULT_KERF, { externalVars: extVars });
-      expect(evalRes.diagnostics).toEqual([]);
+      expect(evalRes.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
       const part = evalRes.parts.get('l_bracket')!;
       expect(part).toBeDefined();
       expect(computePartVolume(part)).toBeCloseTo(51 * 1.5, 2);
@@ -366,7 +366,7 @@ describe('Drawing -> Cut DSL export engine', () => {
         ]),
       );
       const evalRes = evaluateCutScript(dsl, DEFAULT_KERF, { externalVars: extVars });
-      expect(evalRes.diagnostics).toEqual([]);
+      expect(evalRes.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
       const part = evalRes.parts.get('u_notched')!;
       expect(part).toBeDefined();
       expect(computePartVolume(part)).toBeCloseTo(48 * 1.5, 2);
@@ -415,7 +415,7 @@ describe('Drawing -> Cut DSL export engine', () => {
         ]),
       );
       const evalRes = evaluateCutScript(dsl, DEFAULT_KERF, { externalVars: extVars });
-      expect(evalRes.diagnostics).toEqual([]);
+      expect(evalRes.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
       const part = evalRes.parts.get('slotted_panel')!;
       expect(part).toBeDefined();
       expect(part.dimensions.length).toBeCloseTo(20, 3);
@@ -594,7 +594,7 @@ rip 2 1/2" from back as rail
       const fullDsl = fullAnalysis.buildDsl('beam');
       expect(fullDsl).toContain('stock 2x4 as beam');
       const fullEval = evaluateCutScript(fullDsl);
-      expect(fullEval.diagnostics).toEqual([]);
+      expect(fullEval.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
       expect(fullEval.parts.get('beam')!.dimensions.length).toBeCloseTo(96, 4);
     }
 
@@ -615,7 +615,7 @@ rip 2 1/2" from back as rail
       if (spearAnalysis.ok) {
         const dsl = spearAnalysis.buildDsl('picket');
         const evalRes = evaluateCutScript(dsl);
-        expect(evalRes.diagnostics).toEqual([]);
+        expect(evalRes.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
         const part = evalRes.parts.get('picket')!;
         const top = getEvaluatedTopDownPolygon(part);
         expect(top.vertices).toHaveLength(5);
@@ -671,7 +671,7 @@ rip 2 1/2" from back as rail
         expect(triAnalysis.stockLabel).toBe('2x4');
         const dsl = triAnalysis.buildDsl('gusset_tri');
         const evalRes = evaluateCutScript(dsl);
-        expect(evalRes.diagnostics).toEqual([]);
+        expect(evalRes.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
         const top = getEvaluatedTopDownPolygon(evalRes.parts.get('gusset_tri')!);
         expect(top.vertices).toHaveLength(3);
         expect(top.area).toBeCloseTo(21, 1);
@@ -695,7 +695,7 @@ rip 2 1/2" from back as rail
       if (hexAnalysis.ok) {
         const dsl = hexAnalysis.buildDsl('hex_cap');
         const evalRes = evaluateCutScript(dsl);
-        expect(evalRes.diagnostics).toEqual([]);
+        expect(evalRes.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
         const top = getEvaluatedTopDownPolygon(evalRes.parts.get('hex_cap')!);
         expect(top.vertices).toHaveLength(6);
         expect(top.area).toBeCloseTo(20 * 5.5 - 2 * (0.5 * 2 * 1.5), 1);
@@ -735,7 +735,7 @@ rip 2 1/2" from back as rail
       expect(nearRipAnalysis.stockLabel).toBe('2x6');
       expect(nearRipAnalysis.needsRip).toBe(true);
       const evalRes = evaluateCutScript(nearRipAnalysis.buildDsl('ripped_board'));
-      expect(evalRes.diagnostics).toEqual([]);
+      expect(evalRes.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
       expect(evalRes.parts.get('ripped_board')!.dimensions.width).toBeCloseTo(3.45, 2);
     }
 
@@ -761,7 +761,7 @@ rip 2 1/2" from back as rail
         expect(steepAnalysis.stockLabel).toBe('2x12');
         expect(steepAnalysis.needsRip).toBe(false);
         const evalRes = evaluateCutScript(steepAnalysis.buildDsl('steep_5gon'));
-        expect(evalRes.diagnostics).toEqual([]);
+        expect(evalRes.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
         const part = evalRes.parts.get('steep_5gon')!;
         const top = getEvaluatedTopDownPolygon(part);
         expect(top.vertices).toHaveLength(5);
@@ -896,7 +896,7 @@ rip 2 1/2" from back as rail
         ]),
       );
       const eval1 = evaluateCutScript(dsl, DEFAULT_KERF, { externalVars: extVars1 });
-      expect(eval1.diagnostics).toEqual([]);
+      expect(eval1.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
       const brace1 = eval1.parts.get('diag_brace')!;
       expect(brace1.dimensions.length).toBeCloseTo(expectedL32, 2);
       expect(brace1.dimensions.width).toBeCloseTo(3.5, 2);
@@ -926,7 +926,7 @@ rip 2 1/2" from back as rail
 
       // Re-evaluating the exact same Cut DSL yields the new 44.584" x 3.5" brace!
       const eval40 = evaluateCutScript(dsl, DEFAULT_KERF, { externalVars: extVars40 });
-      expect(eval40.diagnostics).toEqual([]);
+      expect(eval40.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
       const brace40 = eval40.parts.get('diag_brace')!;
       expect(brace40.dimensions.length).toBeCloseTo(expectedL40, 2);
       expect(brace40.dimensions.width).toBeCloseTo(3.5, 2);
@@ -971,7 +971,7 @@ rip 2 1/2" from back as rail
     );
     expect(extMod.get('L2')!.value).toBeCloseTo(3.75, 3);
     const evalMod = evaluateCutScript(dsl1, DEFAULT_KERF, { externalVars: extMod });
-    expect(evalMod.diagnostics).toEqual([]);
+    expect(evalMod.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
     expect(evalMod.parts.get('apron')!.dimensions.width).toBeCloseTo(3.75, 2);
 
     // 2. Symmetric trapezoid (-15° and +15°) with existing L1 & A1 in Cut Script -> allocates L2 & A2, sharing A2/-A2
@@ -1207,7 +1207,7 @@ rip 2 1/2" from back as rail
         ),
       );
       const ev = evaluateCutScript(fullDsl, DEFAULT_KERF, { externalVars: ext });
-      expect(ev.diagnostics).toEqual([]);
+      expect(ev.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
       const p = ev.parts.get('beam_complex')!;
       const expVol = (36 * 1.5 - 4 * 0.75 - 4 * 0.75 - 4 * 0.5) * 5.5;
       expect(computePartVolume(p)).toBeCloseTo(expVol, 2);
@@ -1293,7 +1293,7 @@ rip 2 1/2" from back as rail
       ]),
     );
     const evalRes = evaluateCutScript(dsl, DEFAULT_KERF, { externalVars: extVars });
-    expect(evalRes.diagnostics).toEqual([]);
+    expect(evalRes.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
     const part = evalRes.parts.get('case_side')!;
     expect(part).toBeDefined();
     // Exact 3D volume: 36*9.25*0.75 - (0.75*9.25 + 36*0.375 - 0.75*0.375)*0.375
@@ -1331,7 +1331,7 @@ rip 2 1/2" from back as rail
       const evalRes2 = evaluateCutScript(varDsl, DEFAULT_KERF, {
         externalVars: extVars2,
       });
-      expect(evalRes2.diagnostics).toEqual([]);
+      expect(evalRes2.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
       expect(computePartVolume(evalRes2.parts.get('case_side_var')!)).toBeCloseTo(
         expectedVol,
         2,

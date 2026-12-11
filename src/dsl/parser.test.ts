@@ -232,7 +232,7 @@ crosscut 40" as too_long
 describe('Sawhorse worked example (Section 3.4)', () => {
   it('produces exact 4 kept parts (leg, top_beam, brace, gusset) with exact dimensions & centered origins', () => {
     const res = evaluateCutScript(SAWHORSE_DSL, 0.125);
-    expect(res.diagnostics).toEqual([]);
+    expect(res.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
 
     const partNames = Array.from(res.parts.keys()).sort();
     expect(partNames).toEqual(['brace', 'gusset', 'leg', 'top_beam']);
@@ -454,7 +454,7 @@ describe('Negative trim distances (corner chamfers & partial end bevels)', () =>
       trim left -1" bevel 45
     `;
     const res = evaluateCutScript(script, 0.125);
-    expect(res.diagnostics).toEqual([]);
+    expect(res.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
 
     const board = res.parts.get('board')!;
     const volOrig = 24 * 1.5 * 3.5;
@@ -587,7 +587,7 @@ describe('Named remainder & rip-strip selection (as nameA[, nameB])', () => {
       crosscut 24" as apron_2
     `;
     const res = evaluateCutScript(script, 0.125);
-    expect(res.diagnostics).toEqual([]);
+    expect(res.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
     expect(Array.from(res.parts.keys()).sort()).toEqual(['apron_1', 'apron_2']);
     expect(res.parts.get('apron_1')!.dimensions.width).toBeCloseTo(4.25, 6);
     expect(res.parts.get('apron_1')!.dimensions.length).toBeCloseTo(30, 6);
@@ -727,7 +727,7 @@ describe('Optional stock length (default 8\' / 96")', () => {
     });
 
     const res = evaluateCutScript(script, 0.125);
-    expect(res.diagnostics).toEqual([]);
+    expect(res.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
     expect(Array.from(res.parts.keys()).sort()).toEqual([
       'custom_piece',
       'leg_from_default',
@@ -754,7 +754,7 @@ describe('Optional stock length (default 8\' / 96")', () => {
     expect(parsed.statements[2]).toMatchObject({ kind: 'stock', length: 36, name: 'cleat' });
 
     const res = evaluateCutScript(script, 0.125);
-    expect(res.diagnostics).toEqual([]);
+    expect(res.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
     expect(res.parts.get('beam')!.dimensions.length).toBeCloseTo(100.5, 6);
     expect(res.parts.get('short_post')!.dimensions.length).toBeCloseTo(48, 6);
     expect(res.parts.get('cleat')!.dimensions.length).toBeCloseTo(36, 6);
@@ -915,7 +915,7 @@ describe('roll [<deg>] command (90° saw-plane rotation)', () => {
       rip 3/4" as thin, rem
     `;
     const res = evaluateCutScript(script, 0.125);
-    expect(res.diagnostics).toEqual([]);
+    expect(res.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
 
     const thin = res.parts.get('thin')!;
     const rem = res.parts.get('rem')!;
@@ -943,7 +943,7 @@ describe('roll [<deg>] command (90° saw-plane rotation)', () => {
       crosscut 24" miter 30 as final_slat
     `;
     const inheritRes = evaluateCutScript(inheritScript, 0.125);
-    expect(inheritRes.diagnostics).toEqual([]);
+    expect(inheritRes.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
     const finalSlat = inheritRes.parts.get('final_slat')!;
     expect(finalSlat.dimensions.thickness).toBeCloseTo(0.5, 6);
     expect(finalSlat.dimensions.width).toBeCloseTo(3.5, 6);
@@ -1025,7 +1025,7 @@ describe('Angled cut-plane centering, sizing, and 3D explosion', () => {
       `crosscut 12" miter 60 as a, b`,
     ].join('\n');
     const res = evaluateCutScript(script, { kerf: 0.125, explodeGap: 2.0 });
-    expect(res.diagnostics).toEqual([]);
+    expect(res.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
     assertCutPlaneCenteredBetweenParts(2, res.parts.get('a')!, res.parts.get('b')!, res);
     // 3.5" / cos(60°) = 7.0" diagonal face span + 2" margin = 9.0"
     expect(res.cutPlanes[0].size.width).toBeGreaterThanOrEqual(8.99);
@@ -1037,7 +1037,7 @@ describe('Angled cut-plane centering, sizing, and 3D explosion', () => {
       `crosscut 12" bevel 45 as a, b`,
     ].join('\n');
     const res = evaluateCutScript(script, { kerf: 0.125, explodeGap: 2.0 });
-    expect(res.diagnostics).toEqual([]);
+    expect(res.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
     assertCutPlaneCenteredBetweenParts(2, res.parts.get('a')!, res.parts.get('b')!, res);
     // 1.5" / cos(45°) ≈ 2.1213" beveled height + 2" margin ≈ 4.1213"
     expect(res.cutPlanes[0].size.height).toBeGreaterThanOrEqual(4.11);
@@ -1049,7 +1049,7 @@ describe('Angled cut-plane centering, sizing, and 3D explosion', () => {
       `crosscut 12" miter 45 bevel 30 as a, b`,
     ].join('\n');
     const res = evaluateCutScript(script, { kerf: 0.125, explodeGap: 2.0 });
-    expect(res.diagnostics).toEqual([]);
+    expect(res.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
     assertCutPlaneCenteredBetweenParts(2, res.parts.get('a')!, res.parts.get('b')!, res);
   });
 
@@ -1059,7 +1059,7 @@ describe('Angled cut-plane centering, sizing, and 3D explosion', () => {
       `rip 1.5" bevel 45 as a, b`,
     ].join('\n');
     const res = evaluateCutScript(script, { kerf: 0.125, explodeGap: 2.0 });
-    expect(res.diagnostics).toEqual([]);
+    expect(res.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
     assertCutPlaneCenteredBetweenParts(2, res.parts.get('a')!, res.parts.get('b')!, res);
     expect(res.cutPlanes[0].size.width).toBeCloseTo(98, 4);
     expect(res.cutPlanes[0].size.height).toBeGreaterThanOrEqual(4.11);
@@ -1196,7 +1196,7 @@ describe('Variables & Basic Arithmetic in Cut DSL', () => {
       crosscut 32" - 3 1/2" as expr_part
     `;
     const res = evaluateCutScript(script, 0.125);
-    expect(res.diagnostics).toEqual([]);
+    expect(res.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
     expect(res.parts.get('tight_ft')!.dimensions.length).toBeCloseTo(102, 6);
     expect(res.parts.get('sub_ft')!.dimensions.length).toBeCloseTo(90, 6);
     expect(res.parts.get('mixed_part')!.dimensions.length).toBeCloseTo(3.5, 6);
@@ -1422,7 +1422,7 @@ describe('Cut DSL joinery commands (dado, groove, cutout)', () => {
       groove 1/4" width back_t depth dado_d from back
     `;
     const res = evaluateCutScript(script, 0.125);
-    expect(res.diagnostics).toEqual([]);
+    expect(res.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
 
     const side = res.parts.get('side_panel')!;
     expect(side).toBeDefined();
@@ -1516,7 +1516,7 @@ describe('Cut DSL joinery commands (dado, groove, cutout)', () => {
       cutout x 10" z 1 1/4" size 4" 1"
     `;
     const res = evaluateCutScript(script, 0.125);
-    expect(res.diagnostics).toEqual([]);
+    expect(res.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
 
     const tenonRail = res.parts.get('tenon_rail')!;
     const forkStile = res.parts.get('fork_stile')!;
@@ -1576,7 +1576,7 @@ describe('Cut DSL joinery commands (dado, groove, cutout)', () => {
       cutout x 2" z 1/2" size 4" 1" from right from front depth 1/2"
     `;
     const res = evaluateCutScript(script, 0.125);
-    expect(res.diagnostics).toEqual([]);
+    expect(res.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
 
     const pInline = res.parts.get('inline_piece')!;
     const pTrailing = res.parts.get('trailing_piece')!;
@@ -1657,7 +1657,7 @@ describe('Cut DSL joinery commands (dado, groove, cutout)', () => {
       dado 10" width 2" depth 1"
     `;
     const res = evaluateCutScript(script, 0.125);
-    expect(res.diagnostics).toEqual([]);
+    expect(res.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
 
     const backPart = res.parts.get('back_edge_dado')!;
     const frontPart = res.parts.get('front_edge_dado')!;

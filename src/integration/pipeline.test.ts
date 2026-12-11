@@ -190,7 +190,7 @@ describe('Headless end-to-end CAD pipeline integration', () => {
   it('Sawhorse fixture: DSL -> mitered alignment -> orphan-part protection -> cutlist -> JSON round-trip -> PDF', () => {
     // 1. Evaluate Sawhorse DSL and verify watertight centered parts
     const evalResult = evaluateCutScript(SAWHORSE_DSL, { kerf: DEFAULT_KERF });
-    expect(evalResult.diagnostics).toEqual([]);
+    expect(evalResult.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
     expect(Array.from(evalResult.parts.keys()).sort()).toEqual([
       'brace',
       'gusset',
@@ -472,7 +472,7 @@ select frame_stile
 trim left 0" miter -45
 `;
     const evalResult = evaluateCutScript(frameDsl, { kerf: DEFAULT_KERF });
-    expect(evalResult.diagnostics).toEqual([]);
+    expect(evalResult.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
     expect(Array.from(evalResult.parts.keys()).sort()).toEqual([
       'frame_rail',
       'frame_stile',

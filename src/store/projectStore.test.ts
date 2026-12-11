@@ -1956,7 +1956,7 @@ crosscut L1 as collided_part
     expect(afterExport.drawingTool).toBe('select');
     expect(afterExport.drawingPast.length).toBe(1);
     expect(afterExport.drawingVariables.map((v) => v.name)).toEqual(['L1', 'A1']);
-    expect(afterExport.evaluation.diagnostics).toEqual([]);
+    expect(afterExport.evaluation.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
     const expectedL32 = Math.sqrt(32 * 32 + 20 * 20 - 3.5 * 3.5);
     expect(
       afterExport.evaluation.parts.get('diag_brace')!.dimensions.length,
@@ -1965,7 +1965,7 @@ crosscut L1 as collided_part
     // Edit opening width 32" -> 40" in the store -> diag_brace updates live!
     useProjectStore.getState().updateDrawingConstraintValue('open-w', 40);
     const afterEdit = useProjectStore.getState();
-    expect(afterEdit.evaluation.diagnostics).toEqual([]);
+    expect(afterEdit.evaluation.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
     const expectedL40 = Math.sqrt(40 * 40 + 20 * 20 - 3.5 * 3.5);
     expect(
       afterEdit.evaluation.parts.get('diag_brace')!.dimensions.length,
@@ -1976,7 +1976,7 @@ crosscut L1 as collided_part
     useProjectStore.getState().newProject();
     useProjectStore.getState().loadProjectFile(saved, 'brace.knifeline.json', null);
     const reloaded = useProjectStore.getState();
-    expect(reloaded.evaluation.diagnostics).toEqual([]);
+    expect(reloaded.evaluation.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
     expect(reloaded.drawingVariables.map((v) => v.name)).toEqual(['L1', 'A1']);
     expect(
       reloaded.evaluation.parts.get('diag_brace')!.dimensions.length,
@@ -2629,5 +2629,62 @@ crosscut L1 as collided_part
     expect(useProjectStore.getState().drawing.regionDepths).toEqual([]);
     useProjectStore.getState().undoDrawing();
     expect(useProjectStore.getState().drawing.regionDepths).toHaveLength(1);
+  });
+
+  it('supports muteLintRule, unmuteAllLintRules, and persists mutedLintRules across save/load', () => {
+    const store = useProjectStore.getState();
+    store.setCutScript(`stock 2x4 8'\ncrosscut 24" miter 55 as brace\n`);
+
+    const beforeMute = useProjectStore.getState();
+    expect(
+      beforeMute.evaluation.diagnostics.some(
+        (d) => d.code === 'miter-exceeds-saw-stop',
+      ),
+    ).toBe(true);
+    expect(
+      beforeMute.evaluation.diagnostics.some(
+        (d) => d.code === 'crosscut-exceeds-saw-width',
+      ),
+    ).toBe(true);
+
+    // Muting one rule suppresses only that rule and marks dirty
+    beforeMute.muteLintRule('miter-exceeds-saw-stop');
+    const afterMute = useProjectStore.getState();
+    expect(afterMute.settings.mutedLintRules).toEqual(['miter-exceeds-saw-stop']);
+    expect(
+      afterMute.evaluation.diagnostics.some(
+        (d) => d.code === 'miter-exceeds-saw-stop',
+      ),
+    ).toBe(false);
+    expect(
+      afterMute.evaluation.diagnostics.some(
+        (d) => d.code === 'crosscut-exceeds-saw-width',
+      ),
+    ).toBe(true);
+
+    // Round-trip through getProjectFile -> loadProjectFile preserves mutedLintRules
+    const saved = afterMute.getProjectFile();
+    expect(saved.settings.mutedLintRules).toEqual(['miter-exceeds-saw-stop']);
+    useProjectStore.getState().newProject();
+    expect(useProjectStore.getState().settings.mutedLintRules).toBeUndefined();
+
+    useProjectStore.getState().loadProjectFile(saved, 'muted.knifeline.json', null);
+    const reloaded = useProjectStore.getState();
+    expect(reloaded.settings.mutedLintRules).toEqual(['miter-exceeds-saw-stop']);
+    expect(
+      reloaded.evaluation.diagnostics.some(
+        (d) => d.code === 'miter-exceeds-saw-stop',
+      ),
+    ).toBe(false);
+
+    // Resetting all muted rules restores all shop warnings
+    reloaded.unmuteAllLintRules();
+    const afterReset = useProjectStore.getState();
+    expect(afterReset.settings.mutedLintRules).toBeUndefined();
+    expect(
+      afterReset.evaluation.diagnostics.some(
+        (d) => d.code === 'miter-exceeds-saw-stop',
+      ),
+    ).toBe(true);
   });
 });

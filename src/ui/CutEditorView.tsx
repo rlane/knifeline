@@ -6,6 +6,7 @@ import {
   syntaxHighlighting,
 } from '@codemirror/language';
 import {
+  lintGutter,
   setDiagnostics,
   type Diagnostic as CmDiagnostic,
 } from '@codemirror/lint';
@@ -24,7 +25,13 @@ import {
   formatLengthWithDecimal,
 } from '../dsl/units';
 import { useProjectStore } from '../store/projectStore';
-import type { ConvexPart, CutMeta, CutPlaneMeta } from '../types';
+import type {
+  ConvexPart,
+  CutMeta,
+  CutPlaneMeta,
+  Diagnostic,
+  DiagnosticCategory,
+} from '../types';
 import {
   CutPreviewScene,
   type SelectedPartInfo,
@@ -196,22 +203,57 @@ const cutEditorTheme = EditorView.theme(
       textDecoration: 'underline wavy #EAB308',
       textUnderlineOffset: '3px',
     },
+    '.cm-lintRange-info': {
+      backgroundImage: 'none',
+      textDecoration: 'underline dotted #38BDF8',
+      textUnderlineOffset: '3px',
+    },
+    '.cm-gutter-lint': {
+      width: '14px',
+    },
+    '.cm-gutter-lint .cm-gutterElement': {
+      padding: '0 2px',
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
     '.cm-tooltip.cm-tooltip-lint': {
       backgroundColor: '#20242B',
       border: '1px solid #2E3440',
       borderRadius: '6px',
       color: '#E6E8EC',
       boxShadow: '0 10px 24px rgba(0, 0, 0, 0.45)',
+      maxWidth: '380px',
     },
     '.cm-diagnostic-error': {
       borderLeft: '3px solid #F43F5E',
-      padding: '4px 8px',
+      padding: '6px 10px',
       fontSize: '12px',
     },
     '.cm-diagnostic-warning': {
       borderLeft: '3px solid #EAB308',
-      padding: '4px 8px',
+      padding: '6px 10px',
       fontSize: '12px',
+    },
+    '.cm-diagnostic-info': {
+      borderLeft: '3px solid #38BDF8',
+      padding: '6px 10px',
+      fontSize: '12px',
+    },
+    '.cm-diagnosticAction': {
+      backgroundColor: '#262B34',
+      color: '#D9B07E',
+      border: '1px solid #3A4252',
+      borderRadius: '4px',
+      padding: '2px 7px',
+      fontSize: '11px',
+      marginLeft: '0',
+      marginTop: '6px',
+      cursor: 'pointer',
+    },
+    '.cm-diagnosticAction:hover': {
+      borderColor: '#E08E45',
+      color: '#F8DFC2',
     },
   },
   { dark: true },
@@ -343,9 +385,140 @@ function hasOpenDialog(): boolean {
   );
 }
 
+function getDiagnosticCategoryMeta(
+  category: DiagnosticCategory | undefined,
+  severity: Diagnostic['severity'],
+): { label: string; badgeClass: string; colorHex: string; bgHex: string } {
+  switch (category) {
+    case 'safety':
+      return {
+        label: 'SAFETY',
+        badgeClass: 'border-amber-400/50 bg-amber-500/20 text-amber-200',
+        colorHex: '#FCD34D',
+        bgHex: 'rgba(245, 158, 11, 0.18)',
+      };
+    case 'tool-capacity':
+      return {
+        label: 'TOOL LIMIT',
+        badgeClass: 'border-orange-400/50 bg-orange-500/18 text-orange-200',
+        colorHex: '#FDBA74',
+        bgHex: 'rgba(249, 115, 22, 0.18)',
+      };
+    case 'structural':
+      return {
+        label: 'STRUCTURAL',
+        badgeClass: 'border-yellow-400/50 bg-yellow-500/18 text-yellow-200',
+        colorHex: '#FDE047',
+        bgHex: 'rgba(234, 179, 8, 0.16)',
+      };
+    case 'practice':
+      return {
+        label: 'SHOP TIP',
+        badgeClass: 'border-sky-400/50 bg-sky-500/18 text-sky-200',
+        colorHex: '#7DD3FC',
+        bgHex: 'rgba(56, 189, 248, 0.16)',
+      };
+    case 'geometry':
+      return {
+        label: 'GEOMETRY',
+        badgeClass: 'border-amber-400/50 bg-amber-500/15 text-amber-200',
+        colorHex: '#FCD34D',
+        bgHex: 'rgba(245, 158, 11, 0.15)',
+      };
+    case 'syntax':
+      return {
+        label: 'SYNTAX',
+        badgeClass: 'border-rose-400/50 bg-rose-500/20 text-rose-200',
+        colorHex: '#FDA4AF',
+        bgHex: 'rgba(244, 63, 94, 0.18)',
+      };
+    default:
+      if (severity === 'info') {
+        return {
+          label: 'SHOP TIP',
+          badgeClass: 'border-sky-400/50 bg-sky-500/18 text-sky-200',
+          colorHex: '#7DD3FC',
+          bgHex: 'rgba(56, 189, 248, 0.16)',
+        };
+      }
+      if (severity === 'warning') {
+        return {
+          label: 'WARNING',
+          badgeClass: 'border-amber-400/50 bg-amber-500/20 text-amber-200',
+          colorHex: '#FCD34D',
+          bgHex: 'rgba(245, 158, 11, 0.18)',
+        };
+      }
+      return {
+        label: 'ERROR',
+        badgeClass: 'border-rose-400/50 bg-rose-500/20 text-rose-200',
+        colorHex: '#FDA4AF',
+        bgHex: 'rgba(244, 63, 94, 0.18)',
+      };
+  }
+}
+
+function buildDiagnosticTooltipDom(diag: Diagnostic): HTMLElement {
+  const root = document.createElement('div');
+  root.style.display = 'flex';
+  root.style.flexDirection = 'column';
+  root.style.gap = '4px';
+  root.style.lineHeight = '1.45';
+
+  const header = document.createElement('div');
+  header.style.display = 'flex';
+  header.style.alignItems = 'center';
+  header.style.gap = '6px';
+
+  const meta = getDiagnosticCategoryMeta(diag.category, diag.severity);
+  const badge = document.createElement('span');
+  badge.textContent = meta.label;
+  badge.style.fontSize = '10px';
+  badge.style.fontWeight = '700';
+  badge.style.letterSpacing = '0.04em';
+  badge.style.padding = '1px 5px';
+  badge.style.borderRadius = '4px';
+  badge.style.color = meta.colorHex;
+  badge.style.backgroundColor = meta.bgHex;
+  header.appendChild(badge);
+
+  if (diag.code) {
+    const codeEl = document.createElement('span');
+    codeEl.textContent = diag.code;
+    codeEl.style.fontSize = '10px';
+    codeEl.style.fontFamily = 'ui-monospace, monospace';
+    codeEl.style.color = '#7B8494';
+    header.appendChild(codeEl);
+  }
+  root.appendChild(header);
+
+  const msgEl = document.createElement('div');
+  msgEl.textContent = diag.message;
+  msgEl.style.color = '#E6E8EC';
+  root.appendChild(msgEl);
+
+  if (diag.suggestion) {
+    const fixEl = document.createElement('div');
+    fixEl.style.paddingLeft = '8px';
+    fixEl.style.borderLeft = '2px solid #3A4252';
+    fixEl.style.color = '#B0B7C5';
+    fixEl.style.fontSize = '11.5px';
+
+    const fixLabel = document.createElement('strong');
+    fixLabel.textContent = 'Fix: ';
+    fixLabel.style.color = '#F2C97D';
+    fixEl.appendChild(fixLabel);
+    fixEl.appendChild(document.createTextNode(diag.suggestion));
+    root.appendChild(fixEl);
+  }
+
+  return root;
+}
+
 export function CutEditorView() {
   const cutScript = useProjectStore((s) => s.cutScript);
   const evaluation = useProjectStore((s) => s.evaluation);
+  const mutedLintRules = useProjectStore((s) => s.settings.mutedLintRules);
   const drawingVariables = useProjectStore((s) => s.drawingVariables);
   const drawingSolveStatus = useProjectStore((s) => s.drawingSolve.status);
   const activeCursorLine = useProjectStore((s) => s.activeCursorLine);
@@ -353,9 +526,12 @@ export function CutEditorView() {
 
   const setActiveCursorLine = useProjectStore((s) => s.setActiveCursorLine);
   const setCutPreviewExploded = useProjectStore((s) => s.setCutPreviewExploded);
+  const muteLintRule = useProjectStore((s) => s.muteLintRule);
+  const unmuteAllLintRules = useProjectStore((s) => s.unmuteAllLintRules);
 
   const [selectedPartId, setSelectedPartId] = useState<string | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [warningsExpanded, setWarningsExpanded] = useState(false);
   const closeHelp = useCallback(() => setHelpOpen(false), []);
 
   const editorHostRef = useRef<HTMLDivElement | null>(null);
@@ -419,6 +595,7 @@ export function CutEditorView() {
       doc: initialScript,
       extensions: [
         lineNumbers(),
+        lintGutter(),
         highlightActiveLineGutter(),
         highlightActiveLine(),
         history(),
@@ -472,7 +649,7 @@ export function CutEditorView() {
     }
   }, [cutScript]);
 
-  // Sync evaluator diagnostics into CodeMirror inline lint markers
+  // Sync evaluator diagnostics into CodeMirror inline lint markers & tooltips
   useEffect(() => {
     const view = editorViewRef.current;
     if (!view) return;
@@ -483,12 +660,27 @@ export function CutEditorView() {
       const leadingWs = line.text.length - line.text.trimStart().length;
       const from = line.from + Math.min(leadingWs, line.length);
       const to = Math.max(from, line.to);
-      return {
+      const cmDiag: CmDiagnostic = {
         from,
         to,
         severity: diag.severity,
-        message: diag.message,
+        message: diag.suggestion
+          ? `${diag.message} Fix: ${diag.suggestion}`
+          : diag.message,
+        renderMessage: () => buildDiagnosticTooltipDom(diag),
       };
+      if (diag.code) {
+        const ruleCode = diag.code;
+        cmDiag.actions = [
+          {
+            name: 'Mute rule',
+            apply: () => {
+              useProjectStore.getState().muteLintRule(ruleCode);
+            },
+          },
+        ];
+      }
+      return cmDiag;
     });
     view.dispatch(setDiagnostics(view.state, cmDiagnostics));
   }, [evaluation.diagnostics]);
@@ -600,6 +792,32 @@ export function CutEditorView() {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
+
+  // Partition diagnostics into hard errors vs collapsible shop warnings & tips
+  const { errorDiagnostics, warningCount, infoCount, advisoryDiagnostics } =
+    useMemo(() => {
+      const errors: Diagnostic[] = [];
+      const advisory: Diagnostic[] = [];
+      let wCount = 0;
+      let iCount = 0;
+      for (const diag of evaluation.diagnostics) {
+        if (diag.severity === 'error') {
+          errors.push(diag);
+        } else {
+          advisory.push(diag);
+          if (diag.severity === 'warning') wCount++;
+          else iCount++;
+        }
+      }
+      return {
+        errorDiagnostics: errors,
+        warningCount: wCount,
+        infoCount: iCount,
+        advisoryDiagnostics: advisory,
+      };
+    }, [evaluation.diagnostics]);
+
+  const mutedCount = mutedLintRules?.length ?? 0;
 
   const activeCutPlane = useMemo(() => {
     return (
@@ -716,8 +934,8 @@ export function CutEditorView() {
           className="min-h-0 flex-1 overflow-hidden"
         />
 
-        {/* Compact Inline Diagnostics Banner */}
-        {evaluation.diagnostics.length > 0 && (
+        {/* Compact Inline Errors Banner (expanded whenever syntax/geometry errors exist) */}
+        {errorDiagnostics.length > 0 && (
           <div
             role="status"
             data-testid="cut-diagnostics-banner"
@@ -726,12 +944,12 @@ export function CutEditorView() {
             <div className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-rose-300 uppercase">
               <span className="inline-block h-1.5 w-1.5 rounded-full bg-rose-400" />
               <span>
-                {evaluation.diagnostics.length}{' '}
-                {evaluation.diagnostics.length === 1 ? 'Issue' : 'Issues'}
+                {errorDiagnostics.length}{' '}
+                {errorDiagnostics.length === 1 ? 'Issue' : 'Issues'}
               </span>
             </div>
             <ul className="space-y-1">
-              {evaluation.diagnostics.map((diag, idx) => (
+              {errorDiagnostics.map((diag, idx) => (
                 <li key={`${diag.lineNumber}-${idx}`}>
                   <button
                     type="button"
@@ -746,6 +964,149 @@ export function CutEditorView() {
                 </li>
               ))}
             </ul>
+          </div>
+        )}
+
+        {/* Collapsible Shop Warnings & Tips Bar */}
+        {(advisoryDiagnostics.length > 0 || mutedCount > 0) && (
+          <div
+            data-testid="cut-warnings-bar"
+            className={`shrink-0 border-t ${
+              warningCount > 0
+                ? 'border-amber-500/30 bg-amber-950/30'
+                : 'border-sky-500/25 bg-sky-950/25'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 px-3 py-1.5 text-[11.5px]">
+              <div className="flex min-w-0 items-center gap-1.5">
+                {advisoryDiagnostics.length > 0 ? (
+                  <>
+                    <span
+                      aria-hidden="true"
+                      className={
+                        warningCount > 0 ? 'text-amber-400' : 'text-sky-400'
+                      }
+                    >
+                      {warningCount > 0 ? '⚠' : 'ℹ'}
+                    </span>
+                    <span
+                      className={`truncate font-medium ${
+                        warningCount > 0 ? 'text-amber-200' : 'text-sky-200'
+                      }`}
+                    >
+                      {[
+                        warningCount > 0
+                          ? `${warningCount} ${warningCount === 1 ? 'Shop Warning' : 'Shop Warnings'}`
+                          : null,
+                        infoCount > 0
+                          ? `${infoCount} ${infoCount === 1 ? 'Tip' : 'Tips'}`
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </span>
+                  </>
+                ) : (
+                  <span className="truncate text-[#9AA2B1]">
+                    Shop checks
+                  </span>
+                )}
+              </div>
+
+              <div className="flex shrink-0 items-center gap-2">
+                {mutedCount > 0 && (
+                  <span className="inline-flex items-center gap-1 text-[11px] text-[#9AA2B1]">
+                    <span>Muted ({mutedCount})</span>
+                    <span>·</span>
+                    <button
+                      type="button"
+                      data-testid="cut-warnings-reset-muted"
+                      onClick={unmuteAllLintRules}
+                      className="cursor-pointer font-medium text-amber-300 underline-offset-2 transition-colors hover:text-amber-200 hover:underline"
+                    >
+                      Reset
+                    </button>
+                  </span>
+                )}
+                {advisoryDiagnostics.length > 0 && (
+                  <button
+                    type="button"
+                    data-testid="cut-warnings-toggle"
+                    aria-expanded={warningsExpanded}
+                    onClick={() => setWarningsExpanded((prev) => !prev)}
+                    className="cursor-pointer rounded border border-[#2E3440] bg-[#20242B]/80 px-2 py-0.5 text-[11px] font-medium text-[#E6E8EC] transition-colors hover:border-amber-400/60 hover:text-amber-200"
+                  >
+                    {warningsExpanded ? 'Hide' : 'Show'}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {warningsExpanded && advisoryDiagnostics.length > 0 && (
+              <ul
+                data-testid="cut-warnings-list"
+                className="max-h-44 space-y-1.5 overflow-y-auto border-t border-[#2E3440]/80 bg-[#181B20]/90 px-3 py-2"
+              >
+                {advisoryDiagnostics.map((diag, idx) => {
+                  const catMeta = getDiagnosticCategoryMeta(
+                    diag.category,
+                    diag.severity,
+                  );
+                  return (
+                    <li
+                      key={`${diag.lineNumber}-${diag.code ?? idx}-${idx}`}
+                      className="rounded-md border border-[#2E3440] bg-[#20242B]/85 px-2.5 py-1.5 text-xs"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => jumpToLine(diag.lineNumber, true)}
+                          className="flex min-w-0 flex-1 cursor-pointer flex-col gap-1 text-left transition-colors hover:text-[#F8DFC2]"
+                        >
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono text-[11px] font-semibold text-[#E08E45]">
+                              Line {diag.lineNumber}
+                            </span>
+                            <span
+                              className={`rounded border px-1.5 py-px text-[9.5px] font-semibold tracking-wider uppercase ${catMeta.badgeClass}`}
+                            >
+                              {catMeta.label}
+                            </span>
+                            {diag.code && (
+                              <span className="font-mono text-[10px] text-[#7B8494]">
+                                {diag.code}
+                              </span>
+                            )}
+                          </div>
+                          <span className="leading-snug text-[#E6E8EC]">
+                            {diag.message}
+                          </span>
+                          {diag.suggestion && (
+                            <span className="border-l-2 border-[#3A4252] pl-2 text-[11px] leading-snug text-[#B0B7C5]">
+                              <strong className="font-semibold text-[#F2C97D]">
+                                Fix:{' '}
+                              </strong>
+                              {diag.suggestion}
+                            </span>
+                          )}
+                        </button>
+                        {diag.code && (
+                          <button
+                            type="button"
+                            data-testid={`mute-rule-${diag.code}`}
+                            onClick={() => muteLintRule(diag.code!)}
+                            title={`Mute "${diag.code}" for this project`}
+                            className="shrink-0 cursor-pointer rounded border border-[#2E3440] bg-[#181B20] px-1.5 py-0.5 text-[10.5px] font-medium text-[#9AA2B1] transition-colors hover:border-amber-400/60 hover:text-amber-200"
+                          >
+                            Mute
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
           </div>
         )}
 

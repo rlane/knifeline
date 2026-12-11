@@ -44,6 +44,7 @@ import {
 import { formatAngle, formatInches } from './units.ts';
 import type { ExternalVariable } from './expr.ts';
 import { isDiscardedName, parseCutScript, type OutputBinding } from './parser.ts';
+import { lintCutEvents, type CutAuditEvent } from './cutLint.ts';
 
 export const DEFAULT_KERF = 0.125;
 export const DEFAULT_EXPLODE_GAP = 2.0;
@@ -77,6 +78,8 @@ export interface EvaluateOptions {
   explodeGap?: number;
   /** External named variables sourced from Drawing constraints */
   externalVars?: ReadonlyMap<string, ExternalVariable>;
+  /** Project-wide muted Cut Editor lint rule codes */
+  mutedLintRules?: readonly string[];
 }
 
 type RollAngle = 0 | 90 | 180 | 270;
@@ -89,6 +92,8 @@ function normalizeRollDeg(deg: number): RollAngle {
 
 interface WorkingPiece {
   key: string;
+  /** Logical piece identity preserved across in-place trims & joinery cuts */
+  pieceGroupId: string;
   /** User-facing part name if named, or undefined if anonymous (unnamed remainder / stock) */
   name?: string;
   discarded: boolean;
@@ -493,7 +498,10 @@ export function computeStockLayoutOffsets(
 export function evaluateCutScript(
   script: string,
   kerfOrOptions?: number | EvaluateOptions,
-  extraOptions?: { externalVars?: ReadonlyMap<string, ExternalVariable> },
+  extraOptions?: {
+    externalVars?: ReadonlyMap<string, ExternalVariable>;
+    mutedLintRules?: readonly string[];
+  },
 ): EvaluationResult {
   const kerf =
     typeof kerfOrOptions === 'number'
@@ -506,12 +514,17 @@ export function evaluateCutScript(
   const externalVars =
     extraOptions?.externalVars ??
     (typeof kerfOrOptions === 'object' ? kerfOrOptions?.externalVars : undefined);
+  const mutedLintRules =
+    extraOptions?.mutedLintRules ??
+    (typeof kerfOrOptions === 'object' ? kerfOrOptions?.mutedLintRules : undefined);
 
   const { statements, diagnostics: parseDiagnostics } = parseCutScript(
     script,
     externalVars ? { externalVars } : undefined,
   );
   const diagnostics: Diagnostic[] = [...parseDiagnostics];
+  const auditEvents: CutAuditEvent[] = [];
+  const stockRecords: Array<{ lineNumber: number; stockIndex: number; length: number }> = [];
   const cutPlanes: CutPlaneMeta[] = [];
 
   let nextKeyId = 0;
@@ -604,6 +617,7 @@ export function evaluateCutScript(
 
     const wp: WorkingPiece = {
       key,
+      pieceGroupId: key,
       name,
       discarded,
       stockIndex,
@@ -639,6 +653,7 @@ export function evaluateCutScript(
 
         const wp: WorkingPiece = {
           key,
+          pieceGroupId: key,
           name: stmt.name && stmt.name !== '_' ? stmt.name : undefined,
           discarded: isDiscarded,
           stockIndex,
@@ -656,6 +671,22 @@ export function evaluateCutScript(
         leafNodes.set(key, leaf);
         stockTrees.push(leaf);
         activeKey = key;
+
+        stockRecords.push({
+          lineNumber: stmt.lineNumber,
+          stockIndex,
+          length: stmt.length,
+        });
+        auditEvents.push({
+          kind: 'stock',
+          lineNumber: stmt.lineNumber,
+          stockIndex,
+          pieceKey: key,
+          length: stmt.length,
+          thickness: stmt.profile.thickness,
+          width: stmt.profile.width,
+          isNominal: Boolean(stmt.profile.isNominal),
+        });
         break;
       }
 
@@ -777,6 +808,16 @@ export function evaluateCutScript(
         }
 
         // Update active piece in place (preserving name, discarded flag, rollDeg, and active status)
+        const trimSawBbox = computeSawSpaceBoundingBox(active.part, active.rollDeg);
+        let maxTrimSigned = 0;
+        for (const face of active.part.faces) {
+          for (const v of face.vertices) {
+            const s = vecDot(keepOutNormal, v) - dKeep;
+            if (s > maxTrimSigned) maxTrimSigned = s;
+          }
+        }
+        const trimOffcutLength = maxTrimSigned / Math.max(Math.abs(keepOutNormal.x), 1e-4);
+
         const keptKey = allocKey('trim_keep');
         const keptPiece: WorkingPiece = {
           ...active,
@@ -800,6 +841,7 @@ export function evaluateCutScript(
           const wasteKey = allocKey('trim_waste');
           const wastePiece: WorkingPiece = {
             key: wasteKey,
+            pieceGroupId: wasteKey,
             discarded: true,
             stockIndex: active.stockIndex,
             sourceLine: stmt.lineNumber,
@@ -825,6 +867,23 @@ export function evaluateCutScript(
             leafNodes.set(keptKey, leaf);
           }
         }
+
+        auditEvents.push({
+          kind: 'trim',
+          lineNumber: stmt.lineNumber,
+          stockIndex: active.stockIndex,
+          pieceKey: active.key,
+          outKey: keptKey,
+          end: stmt.end,
+          distance: stmt.distance,
+          miterDeg: stmt.miterDeg,
+          bevelDeg: stmt.bevelDeg,
+          rollDeg: active.rollDeg,
+          sawL: trimSawBbox.size.x,
+          sawT: trimSawBbox.size.y,
+          sawW: trimSawBbox.size.z,
+          offcutLength: trimOffcutLength,
+        });
 
         activeKey = keptKey;
         break;
@@ -915,7 +974,32 @@ export function evaluateCutScript(
           active.rollDeg,
         );
 
+        const crosscutSawBbox = computeSawSpaceBoundingBox(active.part, active.rollDeg);
+        const bboxA = computeBoundingBox(split.partA.faces);
+        const bboxB = computeBoundingBox(split.partB.faces);
+
         replaceLeafWithSplit(active.key, nCut, wpA.key, wpB.key, cutPlane);
+
+        auditEvents.push({
+          kind: 'crosscut',
+          lineNumber: stmt.lineNumber,
+          stockIndex: active.stockIndex,
+          pieceKey: active.key,
+          outAKey: wpA.key,
+          outBKey: wpB.key,
+          from: stmt.from,
+          distance: stmt.distance,
+          miterDeg: stmt.miterDeg,
+          bevelDeg: stmt.bevelDeg,
+          rollDeg: active.rollDeg,
+          sawL: crosscutSawBbox.size.x,
+          sawT: crosscutSawBbox.size.y,
+          sawW: crosscutSawBbox.size.z,
+          partALength: bboxA.size.x,
+          partBLength: bboxB.size.x,
+          partADiscarded: wpA.discarded,
+          partBDiscarded: wpB.discarded,
+        });
 
         if (stmt.outA.active) {
           activeKey = wpA.key;
@@ -1041,7 +1125,31 @@ export function evaluateCutScript(
           active.rollDeg,
         );
 
+        const ripSawBbox = computeSawSpaceBoundingBox(active.part, active.rollDeg);
+        const ripSawBboxA = computeSawSpaceBoundingBox(split.partA, active.rollDeg);
+        const ripSawBboxB = computeSawSpaceBoundingBox(split.partB, active.rollDeg);
+
         replaceLeafWithSplit(active.key, nRip, wpA.key, wpB.key, cutPlane);
+
+        auditEvents.push({
+          kind: 'rip',
+          lineNumber: stmt.lineNumber,
+          stockIndex: active.stockIndex,
+          pieceKey: active.key,
+          outAKey: wpA.key,
+          outBKey: wpB.key,
+          from: stmt.from,
+          width: stmt.width,
+          bevelDeg: stmt.bevelDeg,
+          rollDeg: active.rollDeg,
+          sawL: ripSawBbox.size.x,
+          sawT: ripSawBbox.size.y,
+          sawW: ripSawBbox.size.z,
+          partAWidth: ripSawBboxA.size.z,
+          partBWidth: ripSawBboxB.size.z,
+          partADiscarded: wpA.discarded,
+          partBDiscarded: wpB.discarded,
+        });
 
         if (stmt.outA.active) {
           activeKey = wpA.key;
@@ -1213,6 +1321,32 @@ export function evaluateCutScript(
           joineryFeatures: [...(subRes.part.joineryFeatures ?? []), feature],
         };
 
+        let dadoMinCornerX = Infinity;
+        let dadoMaxCornerX = -Infinity;
+        for (const sc of sawCorners) {
+          if (sc.x < dadoMinCornerX) dadoMinCornerX = sc.x;
+          if (sc.x > dadoMaxCornerX) dadoMaxCornerX = sc.x;
+        }
+        auditEvents.push({
+          kind: 'dado',
+          lineNumber: stmt.lineNumber,
+          stockIndex: active.stockIndex,
+          pieceGroupId: active.pieceGroupId,
+          from: stmt.from,
+          position: stmt.position,
+          width: stmt.width,
+          depth: stmt.depth,
+          effectiveDepth,
+          isThrough,
+          miterDeg: stmt.miterDeg,
+          rollDeg: active.rollDeg,
+          sawL: sawBbox.size.x,
+          sawT: sawBbox.size.y,
+          sawW: sawBbox.size.z,
+          leftWall: Math.max(0, dadoMinCornerX - sawBbox.min.x),
+          rightWall: Math.max(0, sawBbox.max.x - dadoMaxCornerX),
+        });
+
         const leaf = leafNodes.get(active.key);
         if (leaf) {
           leaf.extraPlanes.push(cutPlane);
@@ -1376,6 +1510,25 @@ export function evaluateCutScript(
           discarded: active.discarded,
           joineryFeatures: [...(subRes.part.joineryFeatures ?? []), feature],
         };
+
+        auditEvents.push({
+          kind: 'groove',
+          lineNumber: stmt.lineNumber,
+          stockIndex: active.stockIndex,
+          pieceGroupId: active.pieceGroupId,
+          from: stmt.from,
+          position: stmt.position,
+          width: stmt.width,
+          depth: stmt.depth,
+          effectiveDepth,
+          isThrough,
+          rollDeg: active.rollDeg,
+          sawL: sawBbox.size.x,
+          sawT: sawBbox.size.y,
+          sawW: sawBbox.size.z,
+          backWall: Math.max(0, z0 - sawBbox.min.z),
+          frontWall: Math.max(0, sawBbox.max.z - z1),
+        });
 
         const leaf = leafNodes.get(active.key);
         if (leaf) {
@@ -1546,6 +1699,30 @@ export function evaluateCutScript(
           joineryFeatures: [...(subRes.part.joineryFeatures ?? []), feature],
         };
 
+        auditEvents.push({
+          kind: 'cutout',
+          lineNumber: stmt.lineNumber,
+          stockIndex: active.stockIndex,
+          pieceGroupId: active.pieceGroupId,
+          xFrom: stmt.xFrom,
+          zFrom: stmt.zFrom,
+          x: stmt.x,
+          z: stmt.z,
+          dx: stmt.dx,
+          dz: stmt.dz,
+          depth: stmt.depth,
+          effectiveDepth,
+          isThrough,
+          rollDeg: active.rollDeg,
+          sawL: sawBbox.size.x,
+          sawT: sawBbox.size.y,
+          sawW: sawBbox.size.z,
+          leftWall: Math.max(0, x0 - sawBbox.min.x),
+          rightWall: Math.max(0, sawBbox.max.x - x1),
+          backWall: Math.max(0, z0 - sawBbox.min.z),
+          frontWall: Math.max(0, sawBbox.max.z - z1),
+        });
+
         const leaf = leafNodes.get(active.key);
         if (leaf) {
           leaf.extraPlanes.push(cutPlane);
@@ -1554,6 +1731,74 @@ export function evaluateCutScript(
       }
     }
   }
+
+  // Emit per-stock final usage summaries for Rule 16 (no-end-trim-margin)
+  for (const sr of stockRecords) {
+    const keptIntervals: Array<[number, number]> = [];
+    for (const wp of pieces.values()) {
+      if (wp.stockIndex !== sr.stockIndex || wp.discarded) continue;
+      const b = computeBoundingBox(wp.part.faces);
+      if (b.size.x > 1e-6) {
+        keptIntervals.push([b.min.x, b.max.x]);
+      }
+    }
+
+    if (keptIntervals.length === 0) {
+      auditEvents.push({
+        kind: 'stock-summary',
+        lineNumber: sr.lineNumber,
+        stockIndex: sr.stockIndex,
+        stockLength: sr.length,
+        hasKeptParts: false,
+        unusedLength: sr.length,
+      });
+      continue;
+    }
+
+    keptIntervals.sort((a, b) => a[0] - b[0]);
+    const merged: Array<[number, number]> = [keptIntervals[0]];
+    for (let i = 1; i < keptIntervals.length; i++) {
+      const [s, e] = keptIntervals[i];
+      const last = merged[merged.length - 1];
+      if (s <= last[1] + kerf + 0.01) {
+        if (e > last[1]) last[1] = e;
+      } else {
+        merged.push([s, e]);
+      }
+    }
+
+    let covered = 0;
+    for (const [s, e] of merged) {
+      let span = e - s;
+      // Account for the kerf immediately outside cut ends inside the stock bounds
+      if (s > 1e-4) span += Math.min(kerf, s);
+      if (e < sr.length - 1e-4) span += Math.min(kerf, sr.length - e);
+      covered += span;
+    }
+
+    auditEvents.push({
+      kind: 'stock-summary',
+      lineNumber: sr.lineNumber,
+      stockIndex: sr.stockIndex,
+      stockLength: sr.length,
+      hasKeptParts: true,
+      unusedLength: Math.max(0, sr.length - covered),
+    });
+  }
+
+  // Run pure Cut Editor safety, tool-capacity, structural, and best-practice linter
+  const lintDiagnostics = lintCutEvents(auditEvents, script, mutedLintRules);
+  diagnostics.push(...lintDiagnostics);
+
+  const severityRank: Record<Diagnostic['severity'], number> = {
+    error: 0,
+    warning: 1,
+    info: 2,
+  };
+  diagnostics.sort((a, b) => {
+    if (a.lineNumber !== b.lineNumber) return a.lineNumber - b.lineNumber;
+    return severityRank[a.severity] - severityRank[b.severity];
+  });
 
   // Resolve collision-free cumulative explode offsets for every stock board tree
   const leafOffsets = new Map<string, Vec3>();

@@ -3193,7 +3193,7 @@ function verifyDslMatchesCandidate(
     DEFAULT_KERF,
     externalVars ? { externalVars } : undefined,
   );
-  if (evalRes.diagnostics.length > 0) {
+  if (evalRes.diagnostics.some((d) => d.severity === 'error')) {
     return false;
   }
 
@@ -3241,7 +3241,7 @@ function verifyDslMatchesCandidate(
 
 /**
  * Self-verifies a candidate by evaluating its generated Cut DSL through `evaluateCutScript`
- * and confirming 0 diagnostics, matching dimensions (`<= 0.02"`), exact 3D volume match (`<= 1%`),
+ * and confirming 0 errors, matching dimensions (`<= 0.02"`), exact 3D volume match (`<= 1%`),
  * and (for flat convex shapes) exact un-mirrored 2D top-down polygon correspondence.
  */
 function selfVerifyCandidate(

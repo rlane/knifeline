@@ -144,6 +144,8 @@ export interface ProjectSettings {
   kerf: number;
   gridSnap: GridSnapSettings;
   angleSnap: AngleSnapSettings;
+  /** Optional list of project-wide muted Cut Editor lint rule codes */
+  mutedLintRules?: string[];
 }
 
 export interface DrawingPoint {
@@ -310,11 +312,27 @@ export interface ProjectFile {
   drawing?: DrawingDocument;
 }
 
+export type DiagnosticSeverity = 'error' | 'warning' | 'info';
+
+export type DiagnosticCategory =
+  | 'syntax'
+  | 'geometry'
+  | 'safety'
+  | 'tool-capacity'
+  | 'structural'
+  | 'practice';
+
 export interface Diagnostic {
   /** 1-based line number in the DSL script */
   lineNumber: number;
   message: string;
-  severity: 'error' | 'warning';
+  severity: DiagnosticSeverity;
+  /** Stable machine-readable lint rule code (e.g. "miter-exceeds-saw-stop") */
+  code?: string;
+  /** Semantic diagnostic category for UI grouping & badges */
+  category?: DiagnosticCategory;
+  /** Actionable shop fix suggestion */
+  suggestion?: string;
   /** Optional 1-based start column */
   column?: number;
   /** Optional 1-based end column */

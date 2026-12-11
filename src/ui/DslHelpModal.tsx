@@ -445,10 +445,21 @@ export function DslHelpModal({ open, onClose }: DslHelpModalProps) {
               </p>
               <p>
                 <strong className="font-semibold text-[#E6E8EC]">
-                  Comments (<code className="font-mono text-[#6A7485]">#</code>):
+                  Comments (<code className="font-mono text-[#6A7485]">#</code>) &amp; Shop Warnings:
                 </strong>{' '}
                 Everything from <code className="font-mono text-[#6A7485]">#</code> to the end of
-                the line is ignored, as are blank lines.
+                the line is ignored, as are blank lines. The Cut Editor also runs live safety,
+                tool-capacity, and joinery checks (amber/blue markers and collapsible warning bar).
+                Append{' '}
+                <code className="rounded bg-[#181B20] px-1.5 py-0.5 font-mono text-[#E6E8EC]">
+                  # knifeline-ignore
+                </code>{' '}
+                to mute all shop warnings on a line, or{' '}
+                <code className="rounded bg-[#181B20] px-1.5 py-0.5 font-mono text-[#E6E8EC]">
+                  # knifeline-ignore &lt;rule-code&gt;
+                </code>{' '}
+                to mute a specific check (you can also mute a rule project-wide from any tooltip or
+                warning row).
               </p>
             </div>
           </section>

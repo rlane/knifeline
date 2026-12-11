@@ -694,7 +694,7 @@ describe('optimizeCutList — core 1D kerf-aware packing', () => {
 describe('extractTopDownOutline — true 2D cut shapes & bevel creases', () => {
   it('extracts a 4-vertex rectangle for a square-cut part', () => {
     const evalRes = evaluateCutScript(SAWHORSE_DSL, 0.125);
-    expect(evalRes.diagnostics).toEqual([]);
+    expect(evalRes.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
     const brace = evalRes.parts.get('brace')!;
     const { outline, bevelLines } = extractTopDownOutline(brace);
 
@@ -714,7 +714,7 @@ describe('extractTopDownOutline — true 2D cut shapes & bevel creases', () => {
 
   it('extracts a \\ \\ leaning 4-vertex parallelogram for the Sawhorse leg (+15° / +15° miter)', () => {
     const evalRes = evaluateCutScript(SAWHORSE_DSL, 0.125);
-    expect(evalRes.diagnostics).toEqual([]);
+    expect(evalRes.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
     const leg = evalRes.parts.get('leg')!;
     const { outline, bevelLines } = extractTopDownOutline(leg);
 
@@ -740,7 +740,7 @@ describe('extractTopDownOutline — true 2D cut shapes & bevel creases', () => {
 
   it('extracts an upward-pointing / \\ triangle for the Sawhorse 1x6 gusset (-45° / +45° miter)', () => {
     const evalRes = evaluateCutScript(SAWHORSE_DSL, 0.125);
-    expect(evalRes.diagnostics).toEqual([]);
+    expect(evalRes.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
     const gusset = evalRes.parts.get('gusset')!;
     const { outline, bevelLines } = extractTopDownOutline(gusset);
 
@@ -1091,7 +1091,7 @@ crosscut 12" as b`;
 
   it('keeps SAWHORSE_DSL stock 0 pieces together in stock order, shares the 15° miter, and compacts omitted gaps', () => {
     const evalRes = evaluateCutScript(SAWHORSE_DSL, 0.125);
-    expect(evalRes.diagnostics).toEqual([]);
+    expect(evalRes.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
 
     const instances = [
       ...makeInstances('leg', 4),
@@ -1256,7 +1256,7 @@ select _strip
 crosscut 18" as short_cleat
 crosscut 30" as long_cleat`;
     const stripEval = evaluateCutScript(stripDsl, 0.125);
-    expect(stripEval.diagnostics).toEqual([]);
+    expect(stripEval.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
     const stripRes = optimizeCutList(
       stripEval.parts,
       [...makeInstances('long_cleat', 1), ...makeInstances('short_cleat', 1)],
@@ -1270,7 +1270,7 @@ crosscut 30" as long_cleat`;
 rip 1.5" as lane_a
 rip 1.5" as lane_b`;
     const twoLaneEval = evaluateCutScript(twoLaneDsl, 0.125);
-    expect(twoLaneEval.diagnostics).toEqual([]);
+    expect(twoLaneEval.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
     const twoLaneRes = optimizeCutList(
       twoLaneEval.parts,
       [...makeInstances('lane_a', 1), ...makeInstances('lane_b', 1)],
@@ -1368,7 +1368,7 @@ rip 3/4" as _thin
 select _thin
 crosscut 24" as slat`;
     const evalRes = evaluateCutScript(resawDsl, 0.125);
-    expect(evalRes.diagnostics).toEqual([]);
+    expect(evalRes.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
 
     const cutList = optimizeCutList(evalRes.parts, makeInstances('slat', 1), 0.125);
     expect(cutList.boards).toHaveLength(1);
@@ -1446,7 +1446,7 @@ crosscut 20" miter 30 as flipped`;
       cutout x 0" z 1/2" size 3 1/2" 1/2"
     `;
     const evalRes = evaluateCutScript(dsl, 0.125);
-    expect(evalRes.diagnostics).toEqual([]);
+    expect(evalRes.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
 
     const instances: PartInstance[] = [
       ...makeInstances('side_panel', 1),

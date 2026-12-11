@@ -66,7 +66,7 @@ function decodePdfStreams(rawPdf: string): string {
 describe('generatePlanPdf', () => {
   it('generates a valid multi-page Sawhorse plan PDF with title, BOM, parts schedule, and board diagrams', () => {
     const evalResult = evaluateCutScript(SAWHORSE_DSL, 0.125);
-    expect(evalResult.diagnostics).toEqual([]);
+    expect(evalResult.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
 
     const instances: PartInstance[] = [
       makeInstance('i-top', 'top_beam', 'top_beam #1'),
@@ -495,7 +495,7 @@ select _thin
 crosscut 24" as slat`;
 
     const evalResult = evaluateCutScript(pyramidDsl, 0.125);
-    expect(evalResult.diagnostics).toEqual([]);
+    expect(evalResult.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
 
     const instances: PartInstance[] = [
       makeInstance('p1', 'post', 'post #1'),
@@ -622,7 +622,7 @@ crosscut 24" as slat`;
       cutout x 0" z 1/2" size 3 1/2" 1/2"
     `;
     const evalRes = evaluateCutScript(dsl, 0.125);
-    expect(evalRes.diagnostics).toEqual([]);
+    expect(evalRes.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
 
     const instances: PartInstance[] = [
       makeInstance('i-side', 'side_panel', 'side_panel #1'),

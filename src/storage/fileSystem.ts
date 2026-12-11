@@ -706,6 +706,31 @@ export function validateProjectFile(data: unknown): ProjectFile {
     );
   }
 
+  let mutedLintRules: string[] | undefined;
+  if (rawSettings.mutedLintRules !== undefined) {
+    if (!Array.isArray(rawSettings.mutedLintRules)) {
+      throw new ProjectValidationError(
+        'Invalid project file: "settings.mutedLintRules" must be an array of rule codes.',
+      );
+    }
+    const deduped: string[] = [];
+    const seen = new Set<string>();
+    for (let i = 0; i < rawSettings.mutedLintRules.length; i++) {
+      const code = rawSettings.mutedLintRules[i];
+      if (typeof code !== 'string' || code.trim().length === 0) {
+        throw new ProjectValidationError(
+          `Invalid project file: "settings.mutedLintRules[${i}]" must be a non-empty string.`,
+        );
+      }
+      const normalized = code.trim();
+      if (!seen.has(normalized)) {
+        seen.add(normalized);
+        deduped.push(normalized);
+      }
+    }
+    mutedLintRules = deduped;
+  }
+
   if (typeof data.cutScript !== 'string') {
     throw new ProjectValidationError(
       'Invalid project file: "cutScript" must be a string.',
@@ -802,6 +827,9 @@ export function validateProjectFile(data: unknown): ProjectFile {
     gridSnap,
     angleSnap,
   };
+  if (mutedLintRules !== undefined) {
+    settings.mutedLintRules = mutedLintRules;
+  }
 
   const projectFile: ProjectFile = {
     schemaVersion: PROJECT_SCHEMA_VERSION,

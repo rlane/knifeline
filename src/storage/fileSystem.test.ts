@@ -971,4 +971,35 @@ describe('File System Access API integration and fallbacks', () => {
       /drawing\.regionDepths\[0\]\.varName/,
     );
   });
+
+  it('round-trips optional settings.mutedLintRules cleanly and rejects malformed values', () => {
+    const base = makeValidProject();
+    const baseParsed = parseProjectFile(serializeProject(base));
+    expect(baseParsed.settings.mutedLintRules).toBeUndefined();
+
+    const withMuted = makeValidProject();
+    withMuted.settings.mutedLintRules = [
+      'miter-exceeds-saw-stop',
+      'thin-rip-sliver',
+      'miter-exceeds-saw-stop',
+    ];
+    const json = serializeProject(withMuted);
+    const parsed = parseProjectFile(json);
+    expect(parsed.settings.mutedLintRules).toEqual([
+      'miter-exceeds-saw-stop',
+      'thin-rip-sliver',
+    ]);
+
+    const notArray = JSON.parse(json);
+    notArray.settings.mutedLintRules = 'miter-exceeds-saw-stop';
+    expect(() => validateProjectFile(notArray)).toThrowError(
+      /"settings\.mutedLintRules"/,
+    );
+
+    const emptyItem = JSON.parse(json);
+    emptyItem.settings.mutedLintRules = ['miter-exceeds-saw-stop', '   '];
+    expect(() => validateProjectFile(emptyItem)).toThrowError(
+      /settings\.mutedLintRules\[1\]/,
+    );
+  });
 });

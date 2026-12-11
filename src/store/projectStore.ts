@@ -204,6 +204,8 @@ export interface ProjectStoreState {
   setKerf: (kerf: number) => void;
   setGridSnap: (patch: Partial<GridSnapSettings>) => void;
   setAngleSnap: (patch: Partial<AngleSnapSettings>) => void;
+  muteLintRule: (code: string) => void;
+  unmuteAllLintRules: () => void;
   setMode: (mode: AppMode) => void;
   setActiveCursorLine: (line: number) => void;
   setCutPreviewExploded: (exploded: boolean) => void;
@@ -533,6 +535,7 @@ function syncDrawingEvaluation(
   const evaluation = evaluateCutScript(state.cutScript, {
     kerf: state.settings.kerf,
     externalVars: drawingVariablesToExternalVars(nextDrawingVariables),
+    mutedLintRules: state.settings.mutedLintRules,
   });
   const partCache = mergePartCache(
     state.partCache,
@@ -573,6 +576,7 @@ function buildInitialState() {
   const evaluation = evaluateCutScript(DEFAULT_SAWHORSE_DSL, {
     kerf: settings.kerf,
     externalVars: drawingVariablesToExternalVars(drawingVariables),
+    mutedLintRules: settings.mutedLintRules,
   });
   const instances = createDefaultSawhorseInstances(evaluation.parts);
   const partCache = mergePartCache(new Map(), evaluation.parts, instances);
@@ -698,6 +702,7 @@ function buildLoadedProjectPatch(
   const evaluation = evaluateCutScript(project.cutScript, {
     kerf: project.settings.kerf,
     externalVars: drawingVariablesToExternalVars(drawingVariables),
+    mutedLintRules: project.settings.mutedLintRules,
   });
   const loadedInstances = cloneInstances(project.assembly.instances);
   const loadedConstraints = cloneAssemblyConstraints(
@@ -726,6 +731,9 @@ function buildLoadedProjectPatch(
       kerf: project.settings.kerf,
       gridSnap: { ...project.settings.gridSnap },
       angleSnap: { ...project.settings.angleSnap },
+      ...(project.settings.mutedLintRules && project.settings.mutedLintRules.length > 0
+        ? { mutedLintRules: [...project.settings.mutedLintRules] }
+        : {}),
     },
     cutScript: project.cutScript,
     activeCursorLine: 1,
@@ -791,6 +799,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       const evaluation = evaluateCutScript(script, {
         kerf: state.settings.kerf,
         externalVars: drawingVariablesToExternalVars(state.drawingVariables),
+        mutedLintRules: state.settings.mutedLintRules,
       });
       const partCache = mergePartCache(
         state.partCache,
@@ -834,6 +843,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         const evaluation = evaluateCutScript(nextScript, {
           kerf: state.settings.kerf,
           externalVars: drawingVariablesToExternalVars(nextDrawingVariables),
+          mutedLintRules: state.settings.mutedLintRules,
         });
         const partCache = mergePartCache(
           state.partCache,
@@ -884,6 +894,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       const evaluation = evaluateCutScript(nextScript, {
         kerf: state.settings.kerf,
         externalVars: drawingVariablesToExternalVars(state.drawingVariables),
+        mutedLintRules: state.settings.mutedLintRules,
       });
       const partCache = mergePartCache(
         state.partCache,
@@ -936,6 +947,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       const evaluation = evaluateCutScript(state.cutScript, {
         kerf,
         externalVars: drawingVariablesToExternalVars(state.drawingVariables),
+        mutedLintRules: state.settings.mutedLintRules,
       });
       const partCache = mergePartCache(
         state.partCache,
@@ -998,6 +1010,56 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
             stepDeg: nextStepDeg,
           },
         },
+        ...markDirty(state),
+      };
+    });
+  },
+
+  muteLintRule: (code: string) => {
+    const normalized = code.trim();
+    if (!normalized) return;
+    set((state) => {
+      const existing = state.settings.mutedLintRules ?? [];
+      if (existing.includes(normalized)) return state;
+      const nextMuted = [...existing, normalized];
+      const nextSettings: ProjectSettings = {
+        ...state.settings,
+        mutedLintRules: nextMuted,
+      };
+      const evaluation = evaluateCutScript(state.cutScript, {
+        kerf: nextSettings.kerf,
+        externalVars: drawingVariablesToExternalVars(state.drawingVariables),
+        mutedLintRules: nextMuted,
+      });
+      return {
+        settings: nextSettings,
+        evaluation,
+        ...markDirty(state),
+      };
+    });
+  },
+
+  unmuteAllLintRules: () => {
+    set((state) => {
+      if (
+        !state.settings.mutedLintRules ||
+        state.settings.mutedLintRules.length === 0
+      ) {
+        return state;
+      }
+      const nextSettings: ProjectSettings = {
+        units: state.settings.units,
+        kerf: state.settings.kerf,
+        gridSnap: { ...state.settings.gridSnap },
+        angleSnap: { ...state.settings.angleSnap },
+      };
+      const evaluation = evaluateCutScript(state.cutScript, {
+        kerf: nextSettings.kerf,
+        externalVars: drawingVariablesToExternalVars(state.drawingVariables),
+      });
+      return {
+        settings: nextSettings,
+        evaluation,
         ...markDirty(state),
       };
     });
@@ -2291,6 +2353,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       const evaluation = evaluateCutScript(curr.cutScript, {
         kerf: curr.settings.kerf,
         externalVars: drawingVariablesToExternalVars(nextDrawingVariables),
+        mutedLintRules: curr.settings.mutedLintRules,
       });
       const partCache = mergePartCache(
         curr.partCache,
@@ -3131,6 +3194,9 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         kerf: state.settings.kerf,
         gridSnap: { ...state.settings.gridSnap },
         angleSnap: { ...state.settings.angleSnap },
+        ...(state.settings.mutedLintRules && state.settings.mutedLintRules.length > 0
+          ? { mutedLintRules: [...state.settings.mutedLintRules] }
+          : {}),
       },
       cutScript: state.cutScript,
       assembly,
@@ -3248,6 +3314,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     const settings = createDefaultSettings();
     const evaluation = evaluateCutScript(NEW_PROJECT_DSL, {
       kerf: settings.kerf,
+      mutedLintRules: settings.mutedLintRules,
     });
     const emptyDrawing = createEmptyDrawing();
     const emptyDrawingSolve = evaluateDrawingSolveStatus(emptyDrawing);

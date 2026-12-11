@@ -3234,4 +3234,96 @@ crosscut L1 as collided_part
     useProjectStore.getState().redoAssembly();
     expect(useProjectStore.getState().isInstanceFixed(a.id)).toBe(false);
   });
+
+  it('tracks ephemeral hiddenInstanceIds LIFO stack (Y / Shift+Y), prunes on delete/undo, and resets on load/newProject', () => {
+    const initial = useProjectStore.getState();
+    expect(initial.hiddenInstanceIds).toEqual([]);
+    expect(initial.isDirty).toBe(false);
+    expect(initial.past.length).toBe(0);
+    expect(initial.unhideLastInstance()).toBeNull();
+
+    const [instA, instB, instC] = initial.instances;
+    expect(instA).toBeDefined();
+    expect(instB).toBeDefined();
+    expect(instC).toBeDefined();
+    const healthBefore = initial.assemblyHealth;
+
+    // Ignores unknown instance IDs without dirtying
+    initial.hideInstance('does-not-exist');
+    expect(useProjectStore.getState().hiddenInstanceIds).toEqual([]);
+    expect(useProjectStore.getState().isDirty).toBe(false);
+
+    // Appends valid IDs in LIFO order and ignores duplicates
+    useProjectStore.getState().hideInstance(instA.id);
+    useProjectStore.getState().hideInstance(instB.id);
+    useProjectStore.getState().hideInstance(instA.id);
+    useProjectStore.getState().hideInstance(instC.id);
+
+    let st = useProjectStore.getState();
+    expect(st.hiddenInstanceIds).toEqual([instA.id, instB.id, instC.id]);
+    expect(st.isDirty).toBe(false);
+    expect(st.past.length).toBe(0);
+    expect(st.assemblyHealth).toEqual(healthBefore);
+
+    // Never serialized to .knifeline.json ProjectFile
+    const savedFile = st.getProjectFile();
+    expect('hiddenInstanceIds' in savedFile).toBe(false);
+    expect('hiddenInstanceIds' in savedFile.assembly).toBe(false);
+
+    // unhideLastInstance pops strictly LIFO
+    expect(useProjectStore.getState().unhideLastInstance()).toBe(instC.id);
+    expect(useProjectStore.getState().hiddenInstanceIds).toEqual([
+      instA.id,
+      instB.id,
+    ]);
+    expect(useProjectStore.getState().unhideLastInstance()).toBe(instB.id);
+    expect(useProjectStore.getState().hiddenInstanceIds).toEqual([instA.id]);
+    expect(useProjectStore.getState().unhideLastInstance()).toBe(instA.id);
+    expect(useProjectStore.getState().hiddenInstanceIds).toEqual([]);
+    expect(useProjectStore.getState().unhideLastInstance()).toBeNull();
+    expect(useProjectStore.getState().isDirty).toBe(false);
+
+    // showAllHiddenInstances restores all at once without dirtying
+    useProjectStore.getState().hideInstance(instA.id);
+    useProjectStore.getState().hideInstance(instB.id);
+    expect(useProjectStore.getState().hiddenInstanceIds).toEqual([
+      instA.id,
+      instB.id,
+    ]);
+    useProjectStore.getState().showAllHiddenInstances();
+    expect(useProjectStore.getState().hiddenInstanceIds).toEqual([]);
+    expect(useProjectStore.getState().isDirty).toBe(false);
+
+    // deleteInstance prunes deleted ID from hiddenInstanceIds while keeping others
+    useProjectStore.getState().hideInstance(instA.id);
+    useProjectStore.getState().hideInstance(instB.id);
+    useProjectStore.getState().deleteInstance(instA.id);
+    expect(useProjectStore.getState().hiddenInstanceIds).toEqual([instB.id]);
+
+    // Undo removing a spawned hidden instance prunes its stale ID cleanly
+    const spawned = useProjectStore.getState().spawnInstance('gusset')!;
+    expect(spawned).not.toBeNull();
+    useProjectStore.getState().hideInstance(spawned.id);
+    expect(useProjectStore.getState().hiddenInstanceIds).toEqual([
+      instB.id,
+      spawned.id,
+    ]);
+    useProjectStore.getState().undoAssembly();
+    expect(useProjectStore.getState().hiddenInstanceIds).toEqual([instB.id]);
+
+    // loadProjectFile resets hiddenInstanceIds to []
+    useProjectStore
+      .getState()
+      .loadProjectFile(savedFile, 'sawhorse.knifeline.json', null);
+    expect(useProjectStore.getState().hiddenInstanceIds).toEqual([]);
+
+    // newProject resets hiddenInstanceIds to []
+    const loadedFirst = useProjectStore.getState().instances[0];
+    useProjectStore.getState().hideInstance(loadedFirst.id);
+    expect(useProjectStore.getState().hiddenInstanceIds).toEqual([
+      loadedFirst.id,
+    ]);
+    useProjectStore.getState().newProject();
+    expect(useProjectStore.getState().hiddenInstanceIds).toEqual([]);
+  });
 });

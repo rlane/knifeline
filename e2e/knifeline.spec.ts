@@ -7559,4 +7559,219 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
 
     await tracker.assertClean(page);
   });
+
+  test('Journey 27: Onshape-style Y / Shift+Y temporary part hiding in Assembly View', async ({
+    page,
+  }) => {
+    const tracker = await attachErrorTrackers(page);
+    await page.goto('/');
+
+    // Switch to Assembly View on default Sawhorse
+    await page.getByRole('button', { name: 'Assembly', exact: true }).click();
+    await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineAssemblyTest));
+    const assemblyCanvas = page.locator(
+      '[data-testid="assembly-viewport"] canvas',
+    );
+    await assertCanvasHasRenderedPixels(page, assemblyCanvas);
+
+    // Zero UI clutter when 0 parts are hidden
+    const hiddenPill = page.getByTestId('assembly-hidden-pill');
+    await expect(hiddenPill).toHaveCount(0);
+
+    const initialVisibleIds = await page.evaluate(() =>
+      window.__knifelineAssemblyTest!.getVisibleInstanceIds(),
+    );
+    expect(initialVisibleIds.length).toBeGreaterThanOrEqual(6);
+
+    const overallDimsTextBefore =
+      (await page.getByTestId('assembly-overall-dims').textContent()) ?? '';
+
+    // Find a screen point on overlapping Sawhorse geometry where ray pierces >= 2 distinct parts
+    const overlapPoint = await page.evaluate((ids: string[]) => {
+      const helper = window.__knifelineAssemblyTest!;
+      for (const id of ids) {
+        const faces = helper.listFaces(id);
+        for (const f of faces) {
+          const pt = helper.projectFaceToScreen(id, f.id);
+          if (!pt) continue;
+          const cands = helper.queryPickMenuCandidatesAtClient(
+            pt.x,
+            pt.y,
+            false,
+          );
+          const exactInstances = new Set(
+            cands
+              .filter((c) => c.kind === 'face' && c.screenDistancePx === 0)
+              .map((c) => c.instanceId),
+          );
+          if (exactInstances.size >= 2) {
+            return pt;
+          }
+        }
+      }
+      return null;
+    }, initialVisibleIds);
+    expect(overlapPoint).not.toBeNull();
+
+    // Blur any focused button, move pointer over overlapping geometry, verify hovered part resolves
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.mouse.move(overlapPoint!.x, overlapPoint!.y);
+
+    const firstHoveredId = await page.evaluate(() =>
+      window.__knifelineAssemblyTest!.getHoveredInstanceId(),
+    );
+    expect(firstHoveredId).not.toBeNull();
+
+    // 1. Press `Y` -> hides hovered part, shows `Hidden 1`, and immediately re-raycasts to part behind it
+    await page.keyboard.press('y');
+    await expect(hiddenPill).toBeVisible();
+    await expect(hiddenPill).toContainText('Hidden 1');
+    await expect(hiddenPill).toHaveAttribute(
+      'title',
+      'Click to show all hidden parts (Shift+Y unhides one)',
+    );
+
+    const visibleAfterFirstY = await page.evaluate(() =>
+      window.__knifelineAssemblyTest!.getVisibleInstanceIds(),
+    );
+    expect(visibleAfterFirstY.length).toBe(initialVisibleIds.length - 1);
+    expect(visibleAfterFirstY).not.toContain(firstHoveredId);
+
+    // Overall Dimensions HUD readout stays completely unaltered
+    await expect(page.getByTestId('assembly-overall-dims')).toHaveText(
+      overallDimsTextBefore,
+    );
+
+    const secondHoveredId = await page.evaluate(() =>
+      window.__knifelineAssemblyTest!.getHoveredInstanceId(),
+    );
+    expect(secondHoveredId).not.toBeNull();
+    expect(secondHoveredId).not.toBe(firstHoveredId);
+
+    // 2. Without moving the mouse, press `Y` a second time -> peels away the part behind it (`Hidden 2`)
+    await page.keyboard.press('y');
+    await expect(hiddenPill).toContainText('Hidden 2');
+
+    const visibleAfterSecondY = await page.evaluate(() =>
+      window.__knifelineAssemblyTest!.getVisibleInstanceIds(),
+    );
+    expect(visibleAfterSecondY.length).toBe(initialVisibleIds.length - 2);
+    expect(visibleAfterSecondY).not.toContain(firstHoveredId);
+    expect(visibleAfterSecondY).not.toContain(secondHoveredId);
+
+    // Hidden parts are also skipped by right-click pick menu candidate queries
+    const pickCandsWhileHidden = await page.evaluate(
+      ({ x, y }) =>
+        window.__knifelineAssemblyTest!.queryPickMenuCandidatesAtClient(
+          x,
+          y,
+          false,
+        ),
+      overlapPoint!,
+    );
+    const candInstanceIds = new Set(
+      pickCandsWhileHidden.map((c) => c.instanceId),
+    );
+    expect(candInstanceIds.has(firstHoveredId!)).toBe(false);
+    expect(candInstanceIds.has(secondHoveredId!)).toBe(false);
+
+    // Wait two animation frames so WebGL renders the peeled-away view, then capture screenshot
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    await maybeCaptureScreenshot(page, 'assembly-hide-y.png');
+
+    // 3. Activate Mate [M] -> `Shift+Y` restores LIFO (secondHoveredId first) WITHOUT cancelling Mate!
+    await page.keyboard.press('m');
+    await expect(page.getByTestId('tool-mate')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+
+    await page.keyboard.press('Shift+Y');
+    await expect(page.getByTestId('tool-mate')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect(hiddenPill).toContainText('Hidden 1');
+
+    const visibleAfterFirstShiftY = await page.evaluate(() =>
+      window.__knifelineAssemblyTest!.getVisibleInstanceIds(),
+    );
+    expect(visibleAfterFirstShiftY.length).toBe(initialVisibleIds.length - 1);
+    expect(visibleAfterFirstShiftY).toContain(secondHoveredId);
+    expect(visibleAfterFirstShiftY).not.toContain(firstHoveredId);
+
+    // 4. Enter `K` permanent constraint submode (`K` -> `M`) -> `Shift+Y` and `Y` BOTH work
+    //    WITHOUT cancelling `K` permanent constraint submode!
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('k');
+    await page.keyboard.press('m');
+    const toolHint = page.getByTestId('assembly-tool-hint');
+    await expect(toolHint).toContainText('Permanent Mate');
+
+    // Second `Shift+Y` restores firstHoveredId -> pill disappears, all parts visible, K-submode intact
+    await page.keyboard.press('Shift+Y');
+    await expect(toolHint).toContainText('Permanent Mate');
+    await expect(hiddenPill).toHaveCount(0);
+
+    const visibleAfterAllRestored = await page.evaluate(() =>
+      window.__knifelineAssemblyTest!.getVisibleInstanceIds(),
+    );
+    expect(visibleAfterAllRestored.length).toBe(initialVisibleIds.length);
+    expect(visibleAfterAllRestored).toContain(firstHoveredId);
+    expect(visibleAfterAllRestored).toContain(secondHoveredId);
+
+    // Hide a part inside `K` permanent Mate submode via `Y`, then restore via `Shift+Y`
+    await page.mouse.move(overlapPoint!.x, overlapPoint!.y);
+    await page.keyboard.press('y');
+    await expect(toolHint).toContainText('Permanent Mate');
+    await expect(hiddenPill).toContainText('Hidden 1');
+    await page.keyboard.press('Shift+Y');
+    await expect(toolHint).toContainText('Permanent Mate');
+    await expect(hiddenPill).toHaveCount(0);
+
+    // Exit `K` submode
+    await page.keyboard.press('Escape');
+    await expect(toolHint).toHaveCount(0);
+
+    // 5. Hide 2 parts again, then click `assembly-hidden-pill` -> all parts restored immediately!
+    await page.mouse.move(overlapPoint!.x, overlapPoint!.y);
+    await page.keyboard.press('y');
+    await page.keyboard.press('y');
+    await expect(hiddenPill).toContainText('Hidden 2');
+    expect(
+      await page.evaluate(
+        () => window.__knifelineAssemblyTest!.getVisibleInstanceIds().length,
+      ),
+    ).toBe(initialVisibleIds.length - 2);
+
+    await hiddenPill.click();
+    await expect(hiddenPill).toHaveCount(0);
+    expect(
+      await page.evaluate(
+        () => window.__knifelineAssemblyTest!.getVisibleInstanceIds().length,
+      ),
+    ).toBe(initialVisibleIds.length);
+
+    // 6. Verify AssemblyHelpModal (`?`) documents `Y` and `Shift+Y`
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('?');
+    const helpModal = page.getByTestId('assembly-help-modal');
+    await expect(helpModal).toBeVisible();
+    await expect(helpModal).toContainText('Hide hovered part temporarily');
+    await expect(helpModal).toContainText('Unhide last hidden part');
+    await page.keyboard.press('Escape');
+    await expect(helpModal).toHaveCount(0);
+
+    await tracker.assertClean(page);
+  });
 });

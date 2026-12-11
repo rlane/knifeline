@@ -192,6 +192,7 @@ export interface ProjectStoreState {
   activeTool: AssemblyTool | null;
   assemblyExploded: boolean;
   showAssemblyDimensions: boolean;
+  hiddenInstanceIds: string[];
   facePickA: FacePick | null;
   facePickB: FacePick | null;
   edgePickA: EdgePick | null;
@@ -286,6 +287,9 @@ export interface ProjectStoreState {
   toggleAssemblyExploded: () => void;
   setShowAssemblyDimensions: (show: boolean) => void;
   toggleAssemblyDimensions: () => void;
+  hideInstance: (instanceId: string) => void;
+  unhideLastInstance: () => string | null;
+  showAllHiddenInstances: () => void;
   cancelActiveCommand: (deselectInstance?: boolean) => void;
   pickFace: (instanceId: string, faceId: string) => void;
   pickEdge: (instanceId: string, edgeId: string) => void;
@@ -886,6 +890,7 @@ function buildInitialState() {
     activeTool: null as AssemblyTool | null,
     assemblyExploded: false,
     showAssemblyDimensions: true,
+    hiddenInstanceIds: [] as string[],
     facePickA: null as FacePick | null,
     facePickB: null as FacePick | null,
     edgePickA: null as EdgePick | null,
@@ -1040,6 +1045,7 @@ function buildLoadedProjectPatch(
     activeTool: null as AssemblyTool | null,
     assemblyExploded: false,
     showAssemblyDimensions: true,
+    hiddenInstanceIds: [] as string[],
     facePickA: null as FacePick | null,
     facePickB: null as FacePick | null,
     edgePickA: null as EdgePick | null,
@@ -1503,6 +1509,35 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     set((state) => ({ showAssemblyDimensions: !state.showAssemblyDimensions }));
   },
 
+  hideInstance: (instanceId: string) => {
+    set((state) => {
+      if (!state.instances.some((inst) => inst.id === instanceId)) {
+        return state;
+      }
+      if (state.hiddenInstanceIds.includes(instanceId)) {
+        return state;
+      }
+      return {
+        hiddenInstanceIds: [...state.hiddenInstanceIds, instanceId],
+      };
+    });
+  },
+
+  unhideLastInstance: () => {
+    const current = get().hiddenInstanceIds;
+    if (current.length === 0) return null;
+    const restoredId = current[current.length - 1];
+    set({
+      hiddenInstanceIds: current.slice(0, -1),
+    });
+    return restoredId;
+  },
+
+  showAllHiddenInstances: () => {
+    if (get().hiddenInstanceIds.length === 0) return;
+    set({ hiddenInstanceIds: [] });
+  },
+
   clearStorageError: () => {
     set({ lastStorageError: null });
   },
@@ -1574,6 +1609,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           state.selectedInstanceId && ids.has(state.selectedInstanceId)
             ? state.selectedInstanceId
             : null,
+        hiddenInstanceIds: state.hiddenInstanceIds.filter((id) => ids.has(id)),
         facePickA:
           state.facePickA && ids.has(state.facePickA.instanceId)
             ? state.facePickA
@@ -1640,6 +1676,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           state.selectedInstanceId && ids.has(state.selectedInstanceId)
             ? state.selectedInstanceId
             : null,
+        hiddenInstanceIds: state.hiddenInstanceIds.filter((id) => ids.has(id)),
         facePickA:
           state.facePickA && ids.has(state.facePickA.instanceId)
             ? state.facePickA
@@ -1874,6 +1911,9 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           state.selectedInstanceId === targetId
             ? null
             : state.selectedInstanceId,
+        hiddenInstanceIds: state.hiddenInstanceIds.filter(
+          (id) => id !== targetId,
+        ),
         facePickA:
           state.facePickA?.instanceId === targetId ? null : state.facePickA,
         facePickB:
@@ -4182,6 +4222,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       activeTool: null,
       assemblyExploded: false,
       showAssemblyDimensions: true,
+      hiddenInstanceIds: [],
       facePickA: null,
       facePickB: null,
       edgePickA: null,

@@ -167,6 +167,8 @@ export interface AssemblyTestHelper {
     edgeId: string,
   ) => { x: number; y: number } | null;
   getSelectedInstanceId: () => string | null;
+  getHoveredInstanceId: () => string | null;
+  getVisibleInstanceIds: () => string[];
   getMeasurementHelperCount: () => number;
   getInterferenceCount: () => number;
   getProjectionMode: () => ProjectionMode;
@@ -593,6 +595,8 @@ export class AssemblyScene {
   private selectedEdgeMaterial: THREE.LineBasicMaterial;
   private interferenceCount = 0;
   private entries = new Map<string, InstanceRenderEntry>();
+  private hiddenInstanceIds = new Set<string>();
+  private hoveredInstanceId: string | null = null;
   private explodeOffsets = new Map<string, Vec3>();
   private state: AssemblySceneState | null = null;
 
@@ -821,6 +825,7 @@ export class AssemblyScene {
     // Bind our pointerdown BEFORE OrbitControls so left-drag on a part intercepts cleanly
     const dom = this.renderer.domElement;
     dom.addEventListener('pointerdown', this.handlePointerDown, { capture: true });
+    dom.addEventListener('pointerleave', this.handlePointerLeave);
     dom.addEventListener('contextmenu', this.handleContextMenu, { capture: true });
     dom.addEventListener('wheel', this.handleViewportWheel, { passive: true });
     window.addEventListener('pointermove', this.handlePointerMove);
@@ -883,6 +888,8 @@ export class AssemblyScene {
       listEdges: this.listEdges.bind(this),
       projectEdgeToScreen: this.projectEdgeToScreen.bind(this),
       getSelectedInstanceId: () => this.state?.selectedInstanceId ?? null,
+      getHoveredInstanceId: () => this.getHoveredInstanceId(),
+      getVisibleInstanceIds: () => this.getVisibleInstanceIds(),
       getMeasurementHelperCount: () => this.measurementGroup.children.length,
       getInterferenceCount: () => this.interferenceCount,
       getProjectionMode: () => this.projectionMode,
@@ -1022,6 +1029,7 @@ export class AssemblyScene {
         inst.quaternion[2],
         inst.quaternion[3],
       );
+      entry.mesh.visible = !this.hiddenInstanceIds.has(inst.id);
       entry.mesh.updateMatrixWorld(true);
 
       // Sync visual state (normal / selected / orphaned)
@@ -1037,6 +1045,14 @@ export class AssemblyScene {
         this.disposeEntry(entry);
         this.entries.delete(id);
       }
+    }
+
+    if (
+      this.hoveredInstanceId &&
+      (!activeIds.has(this.hoveredInstanceId) ||
+        this.hiddenInstanceIds.has(this.hoveredInstanceId))
+    ) {
+      this.hoveredInstanceId = null;
     }
 
     // Sync rotate gizmo attachment & angle snap
@@ -1086,6 +1102,102 @@ export class AssemblyScene {
     this.isSyncingFromStore = false;
     this.emitFaceBadges(true);
     this.emitOverallDimensions(true);
+  }
+
+  public setHiddenInstanceIds(ids: readonly string[]): void {
+    if (this.disposed) return;
+    const nextSet = new Set(ids);
+    let changed = nextSet.size !== this.hiddenInstanceIds.size;
+    if (!changed) {
+      for (const id of nextSet) {
+        if (!this.hiddenInstanceIds.has(id)) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    this.hiddenInstanceIds = nextSet;
+
+    let visibilityChanged = false;
+    for (const [id, entry] of this.entries.entries()) {
+      const shouldBeVisible = !this.hiddenInstanceIds.has(id);
+      if (entry.mesh.visible !== shouldBeVisible) {
+        entry.mesh.visible = shouldBeVisible;
+        visibilityChanged = true;
+      }
+    }
+
+    if (!changed && !visibilityChanged) return;
+
+    if (
+      this.dragState &&
+      this.hiddenInstanceIds.has(this.dragState.instanceId)
+    ) {
+      this.endActiveDrag(false);
+    }
+
+    if (
+      this.idlePartPointerDown &&
+      this.hiddenInstanceIds.has(this.idlePartPointerDown.instanceId)
+    ) {
+      this.idlePartPointerDown = null;
+    }
+
+    if (
+      this.hoveredInstanceId &&
+      this.hiddenInstanceIds.has(this.hoveredInstanceId)
+    ) {
+      this.hoveredInstanceId = null;
+    }
+    if (
+      this.hoverFixInstanceId &&
+      this.hiddenInstanceIds.has(this.hoverFixInstanceId)
+    ) {
+      this.hoverFixInstanceId = null;
+    }
+    if (
+      this.hoverFace &&
+      this.hiddenInstanceIds.has(this.hoverFace.instanceId)
+    ) {
+      this.hoverFace = null;
+    }
+    if (
+      this.hoverEdge &&
+      this.hiddenInstanceIds.has(this.hoverEdge.instanceId)
+    ) {
+      this.hoverEdge = null;
+    }
+
+    if (this.state) {
+      this.syncTransformControls(this.state);
+    }
+
+    // Immediately re-raycast at the last pointer position so tapping `Y` again
+    // without moving the mouse peels away the next visible part behind it.
+    if (this.lastPointerPos && !this.dragState) {
+      this.updateHoverAtClientPoint(
+        this.lastPointerPos.x,
+        this.lastPointerPos.y,
+      );
+    }
+
+    this.rebuildFaceOverlays();
+    this.emitFaceBadges(true);
+    this.renderer.render(this.scene, this.activeCamera);
+  }
+
+  public getHoveredInstanceId(): string | null {
+    return this.hoveredInstanceId;
+  }
+
+  public getVisibleInstanceIds(): string[] {
+    const visible: string[] = [];
+    for (const [id, entry] of this.entries.entries()) {
+      if (entry.mesh.visible && !this.hiddenInstanceIds.has(id)) {
+        visible.push(id);
+      }
+    }
+    return visible;
   }
 
   public setShowOverallDimensions(show: boolean): void {
@@ -1652,6 +1764,7 @@ export class AssemblyScene {
     dom.removeEventListener('pointerdown', this.handlePointerDown, {
       capture: true,
     });
+    dom.removeEventListener('pointerleave', this.handlePointerLeave);
     dom.removeEventListener('contextmenu', this.handleContextMenu, {
       capture: true,
     });
@@ -1871,7 +1984,9 @@ export class AssemblyScene {
     }
 
     const shouldAttach =
-      state.activeTool === 'rotate' && state.selectedInstanceId !== null;
+      state.activeTool === 'rotate' &&
+      state.selectedInstanceId !== null &&
+      !this.hiddenInstanceIds.has(state.selectedInstanceId);
     const targetEntry = shouldAttach
       ? this.entries.get(state.selectedInstanceId!)
       : undefined;
@@ -2095,7 +2210,11 @@ export class AssemblyScene {
     const { facePickA, facePickB, edgePickA, activeTool } = this.state;
 
     // Hover highlight when Fix tool (`K` -> `I`) is active
-    if (activeTool === 'fix' && this.hoverFixInstanceId) {
+    if (
+      activeTool === 'fix' &&
+      this.hoverFixInstanceId &&
+      !this.hiddenInstanceIds.has(this.hoverFixInstanceId)
+    ) {
       const entry = this.entries.get(this.hoverFixInstanceId);
       if (entry) {
         this.addPartShellOverlay(
@@ -2112,6 +2231,7 @@ export class AssemblyScene {
     if (
       isFacePickTool(activeTool) &&
       this.hoverFace &&
+      !this.hiddenInstanceIds.has(this.hoverFace.instanceId) &&
       !(activeTool === 'mate' && edgePickA !== null)
     ) {
       const isAlreadyA =
@@ -2142,7 +2262,12 @@ export class AssemblyScene {
     }
 
     // Hover highlight for Shift-gated logical edge picking in Mate (M) mode
-    if (activeTool === 'mate' && this.shiftHeld && this.hoverEdge) {
+    if (
+      activeTool === 'mate' &&
+      this.shiftHeld &&
+      this.hoverEdge &&
+      !this.hiddenInstanceIds.has(this.hoverEdge.instanceId)
+    ) {
       const isAlreadyEdgeA =
         edgePickA?.instanceId === this.hoverEdge.instanceId &&
         edgePickA?.edgeId === this.hoverEdge.edgeId;
@@ -2159,7 +2284,7 @@ export class AssemblyScene {
       }
     }
 
-    if (facePickA) {
+    if (facePickA && !this.hiddenInstanceIds.has(facePickA.instanceId)) {
       this.addFaceHighlight(
         facePickA.instanceId,
         facePickA.faceId,
@@ -2169,7 +2294,7 @@ export class AssemblyScene {
       );
     }
 
-    if (facePickB) {
+    if (facePickB && !this.hiddenInstanceIds.has(facePickB.instanceId)) {
       this.addFaceHighlight(
         facePickB.instanceId,
         facePickB.faceId,
@@ -2179,7 +2304,7 @@ export class AssemblyScene {
       );
     }
 
-    if (edgePickA) {
+    if (edgePickA && !this.hiddenInstanceIds.has(edgePickA.instanceId)) {
       this.addEdgeHighlight(
         edgePickA.instanceId,
         edgePickA.edgeId,
@@ -3038,8 +3163,9 @@ export class AssemblyScene {
       >();
 
       for (const inst of this.state.instances) {
+        if (this.hiddenInstanceIds.has(inst.id)) continue;
         const entry = this.entries.get(inst.id);
-        if (!entry) continue;
+        if (!entry || !entry.mesh.visible) continue;
         const partLabel = inst.label || inst.partId;
         const displayInst = this.getDisplayedInstance(inst);
 
@@ -3125,8 +3251,9 @@ export class AssemblyScene {
     const tmpPB = new THREE.Vector3();
 
     for (const inst of this.state.instances) {
+      if (this.hiddenInstanceIds.has(inst.id)) continue;
       const entry = this.entries.get(inst.id);
-      if (!entry) continue;
+      if (!entry || !entry.mesh.visible) continue;
       const mat = entry.mesh.matrixWorld;
       const partLabel = inst.label || inst.partId;
       const displayInst = this.getDisplayedInstance(inst);
@@ -3676,6 +3803,9 @@ export class AssemblyScene {
 
     const meshes: THREE.Mesh[] = [];
     for (const entry of this.entries.values()) {
+      if (!entry.mesh.visible || this.hiddenInstanceIds.has(entry.instanceId)) {
+        continue;
+      }
       meshes.push(entry.mesh);
     }
     if (meshes.length === 0) return null;
@@ -3812,7 +3942,11 @@ export class AssemblyScene {
     const pointDist = ray.origin.distanceTo(worldPoint);
     const otherMeshes: THREE.Mesh[] = [];
     for (const entry of this.entries.values()) {
-      if (entry.instanceId !== targetInstanceId) {
+      if (
+        entry.instanceId !== targetInstanceId &&
+        entry.mesh.visible &&
+        !this.hiddenInstanceIds.has(entry.instanceId)
+      ) {
         otherMeshes.push(entry.mesh);
       }
     }
@@ -3831,7 +3965,7 @@ export class AssemblyScene {
     clientY: number,
     maxDistPx: number,
   ): { instanceId: string; edgeId: string; distPx: number } | null {
-    if (!this.state) return null;
+    if (!this.state || this.hiddenInstanceIds.has(instanceId)) return null;
     const entry = this.entries.get(instanceId);
     const inst = this.state.instances.find((i) => i.id === instanceId);
     if (!entry || !inst) return null;
@@ -3868,8 +4002,9 @@ export class AssemblyScene {
 
     for (const inst of this.state.instances) {
       if (excludeInstanceId && inst.id === excludeInstanceId) continue;
+      if (this.hiddenInstanceIds.has(inst.id)) continue;
       const entry = this.entries.get(inst.id);
-      if (!entry) continue;
+      if (!entry || !entry.mesh.visible) continue;
       for (const edge of entry.partEdges) {
         const m = this.measureEdgeScreenDistance(edge, inst, clientX, clientY);
         if (!m || m.distPx > maxDistPx) continue;
@@ -4272,6 +4407,7 @@ export class AssemblyScene {
     }
 
     const hit = this.raycastParts(event.clientX, event.clientY);
+    this.hoveredInstanceId = hit ? hit.instanceId : null;
 
     if (isFacePickTool(this.state.activeTool)) {
       if (this.state.activeTool === 'look-normal') {
@@ -4431,19 +4567,44 @@ export class AssemblyScene {
     this.emptyPointerDown = { x: event.clientX, y: event.clientY };
   };
 
+  private handlePointerLeave = (): void => {
+    if (this.disposed) return;
+    this.lastPointerPos = null;
+    this.hoveredInstanceId = null;
+    if (!this.dragState) {
+      let needsRebuild = false;
+      if (this.hoverFixInstanceId !== null) {
+        this.hoverFixInstanceId = null;
+        needsRebuild = true;
+      }
+      if (this.hoverFace !== null || this.hoverEdge !== null) {
+        this.hoverFace = null;
+        this.hoverEdge = null;
+        needsRebuild = true;
+      }
+      if (needsRebuild) {
+        this.renderer.domElement.style.cursor = 'default';
+        this.rebuildFaceOverlays();
+        this.emitFaceBadges(true);
+      }
+    }
+  };
+
   private updateHoverAtClientPoint(clientX: number, clientY: number): void {
     if (this.disposed || !this.state) return;
 
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const insideCanvas =
+      clientX >= rect.left &&
+      clientX <= rect.right &&
+      clientY >= rect.top &&
+      clientY <= rect.bottom;
+    const partHit = insideCanvas ? this.raycastParts(clientX, clientY) : null;
+    this.hoveredInstanceId = partHit ? partHit.instanceId : null;
+
     // Hover highlight when Fix tool (`K` -> `I`) is active
     if (this.state.activeTool === 'fix') {
-      const rect = this.renderer.domElement.getBoundingClientRect();
-      const insideCanvas =
-        clientX >= rect.left &&
-        clientX <= rect.right &&
-        clientY >= rect.top &&
-        clientY <= rect.bottom;
-      const hit = insideCanvas ? this.raycastParts(clientX, clientY) : null;
-      const nextFixId = hit ? hit.instanceId : null;
+      const nextFixId = partHit ? partHit.instanceId : null;
       if (
         nextFixId !== this.hoverFixInstanceId ||
         this.hoverFace !== null ||
@@ -4468,13 +4629,6 @@ export class AssemblyScene {
 
     // Hover logical face/edge preview when a face-picking tool (alignment or measure) is active
     if (isFacePickTool(this.state.activeTool)) {
-      const rect = this.renderer.domElement.getBoundingClientRect();
-      const insideCanvas =
-        clientX >= rect.left &&
-        clientX <= rect.right &&
-        clientY >= rect.top &&
-        clientY <= rect.bottom;
-
       let nextHoverFace: HoverFaceState | null = null;
       let nextHoverEdge: HoverEdgeState | null = null;
 
@@ -4496,11 +4650,11 @@ export class AssemblyScene {
               faceId: target.faceId,
             };
           }
-        } else {
-          const hit = this.raycastParts(clientX, clientY);
-          if (hit && hit.faceId) {
-            nextHoverFace = { instanceId: hit.instanceId, faceId: hit.faceId };
-          }
+        } else if (partHit && partHit.faceId) {
+          nextHoverFace = {
+            instanceId: partHit.instanceId,
+            faceId: partHit.faceId,
+          };
         }
       }
 
@@ -5040,7 +5194,9 @@ export class AssemblyScene {
     const projectBadge = (
       pick: FacePick | null,
     ): { x: number; y: number } | null => {
-      if (!pick || !this.state) return null;
+      if (!pick || !this.state || this.hiddenInstanceIds.has(pick.instanceId)) {
+        return null;
+      }
       const inst = this.state.instances.find((i) => i.id === pick.instanceId);
       if (!inst) return null;
       const part = this.state.resolvePart(inst.partId);
@@ -5060,7 +5216,9 @@ export class AssemblyScene {
     const projectEdgeBadge = (
       pick: EdgePick | null,
     ): { x: number; y: number } | null => {
-      if (!pick || !this.state) return null;
+      if (!pick || !this.state || this.hiddenInstanceIds.has(pick.instanceId)) {
+        return null;
+      }
       const inst = this.state.instances.find((i) => i.id === pick.instanceId);
       if (!inst) return null;
       const entry = this.entries.get(pick.instanceId);

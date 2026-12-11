@@ -439,6 +439,7 @@ export function AssemblyView() {
   const showAssemblyDimensions = useProjectStore(
     (s) => s.showAssemblyDimensions,
   );
+  const hiddenInstanceIds = useProjectStore((s) => s.hiddenInstanceIds);
   const facePickA = useProjectStore((s) => s.facePickA);
   const facePickB = useProjectStore((s) => s.facePickB);
   const edgePickA = useProjectStore((s) => s.edgePickA);
@@ -492,6 +493,11 @@ export function AssemblyView() {
   );
   const toggleAssemblyDimensions = useProjectStore(
     (s) => s.toggleAssemblyDimensions,
+  );
+  const hideInstance = useProjectStore((s) => s.hideInstance);
+  const unhideLastInstance = useProjectStore((s) => s.unhideLastInstance);
+  const showAllHiddenInstances = useProjectStore(
+    (s) => s.showAllHiddenInstances,
   );
   const clearFacePicks = useProjectStore((s) => s.clearFacePicks);
   const flipLastParallel = useProjectStore((s) => s.flipLastParallel);
@@ -821,6 +827,7 @@ export function AssemblyView() {
       resolvePart: st.getResolvedPart,
       isPartOrphaned: st.isPartOrphaned,
     });
+    scene.setHiddenInstanceIds(st.hiddenInstanceIds);
 
     return () => {
       const currentState = useProjectStore.getState();
@@ -889,6 +896,11 @@ export function AssemblyView() {
   useEffect(() => {
     sceneRef.current?.setShowOverallDimensions(showAssemblyDimensions);
   }, [showAssemblyDimensions]);
+
+  // Sync temporary hidden parts (`Y` / `Shift+Y`) into AssemblyScene
+  useEffect(() => {
+    sceneRef.current?.setHiddenInstanceIds(hiddenInstanceIds);
+  }, [hiddenInstanceIds]);
 
   // Sync hovered permanent constraint 3D face/edge highlights
   useEffect(() => {
@@ -1064,6 +1076,33 @@ export function AssemblyView() {
         return;
       }
 
+      // Onshape-style temporary part hiding (`Y` hides hovered part, `Shift+Y` unhides LIFO)
+      // Works in idle mode, all active tools, AND `K` permanent constraint submode without cancelling the tool.
+      if (key === 'y') {
+        if (event.shiftKey) {
+          if (useProjectStore.getState().hiddenInstanceIds.length > 0) {
+            event.preventDefault();
+            unhideLastInstance();
+            sceneRef.current?.setHiddenInstanceIds(
+              useProjectStore.getState().hiddenInstanceIds,
+            );
+          }
+        } else {
+          const hoveredId = sceneRef.current?.getHoveredInstanceId() ?? null;
+          if (hoveredId) {
+            event.preventDefault();
+            if (pickMenu) {
+              closePickMenu();
+            }
+            hideInstance(hoveredId);
+            sceneRef.current?.setHiddenInstanceIds(
+              useProjectStore.getState().hiddenInstanceIds,
+            );
+          }
+        }
+        return;
+      }
+
       // Vim-style Permanent Constraint submode shortcuts (`k` + P/M/F/I)
       const currentState = useProjectStore.getState();
       if (
@@ -1206,6 +1245,7 @@ export function AssemblyView() {
     duplicateSelectedInstance,
     handleEnterConstraintSubmode,
     healthOpen,
+    hideInstance,
     pickMenu,
     redoAssembly,
     setActiveTool,
@@ -1214,6 +1254,7 @@ export function AssemblyView() {
     toggleHealthPopover,
     toggleTool,
     undoAssembly,
+    unhideLastInstance,
   ]);
 
   const handleCommitLabel = useCallback(() => {
@@ -2149,24 +2190,55 @@ export function AssemblyView() {
             </button>
           </div>
 
-          {hudOverallSize && (
-            <div
-              data-testid="assembly-overall-dims"
-              title={`Overall L × W × H: ${formatLengthWithDecimal(hudOverallSize.length).combined} × ${formatLengthWithDecimal(hudOverallSize.width).combined} × ${formatLengthWithDecimal(hudOverallSize.height).combined}`}
-              className="pointer-events-none flex items-center gap-1.5 rounded-md border border-[#2E3440]/85 bg-[#14171C]/85 px-2.5 py-1 font-mono text-[11px] text-[#E6E8EC] shadow-md backdrop-blur-sm"
-            >
-              <span className="text-[10px] font-semibold tracking-wide text-[#9AA2B1] uppercase">
-                L × W × H
-              </span>
-              <span className="font-semibold">
-                {formatInches(hudOverallSize.length, 16)} ×{' '}
-                {formatInches(hudOverallSize.width, 16)} ×{' '}
-                {formatInches(hudOverallSize.height, 16)}
-              </span>
-              {assemblyExploded && showAssemblyDimensions && (
-                <span className="rounded bg-[#E08E45]/15 px-1 py-0.5 text-[9px] font-semibold text-[#E08E45]">
-                  exploded
-                </span>
+          {(hiddenInstanceIds.length > 0 || hudOverallSize) && (
+            <div className="flex items-center justify-end gap-1.5">
+              {hiddenInstanceIds.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="assembly-hidden-pill"
+                  onClick={showAllHiddenInstances}
+                  title="Click to show all hidden parts (Shift+Y unhides one)"
+                  className="pointer-events-auto flex cursor-pointer items-center gap-1.5 rounded-md border border-[#E08E45]/55 bg-[#E08E45]/18 px-2 py-1 text-[11px] font-medium text-[#F2C97D] shadow-md backdrop-blur-sm transition-colors hover:border-[#E08E45] hover:bg-[#E08E45]/30 hover:text-[#FFF1DC]"
+                >
+                  <svg
+                    width="12"
+                    height="12"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    aria-hidden="true"
+                    className="shrink-0"
+                  >
+                    <path
+                      d="M2.2 2.2L13.8 13.8M6.5 4.2C7 4.07 7.5 4 8 4C11.2 4 13.6 6.2 14.5 8C14.1 8.8 13.4 9.7 12.5 10.4M10.4 11.5C9.6 11.8 8.8 12 8 12C4.8 12 2.4 9.8 1.5 8C2.1 6.9 3 5.8 4.2 5"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                  <span>Hidden {hiddenInstanceIds.length}</span>
+                </button>
+              )}
+              {hudOverallSize && (
+                <div
+                  data-testid="assembly-overall-dims"
+                  title={`Overall L × W × H: ${formatLengthWithDecimal(hudOverallSize.length).combined} × ${formatLengthWithDecimal(hudOverallSize.width).combined} × ${formatLengthWithDecimal(hudOverallSize.height).combined}`}
+                  className="pointer-events-none flex items-center gap-1.5 rounded-md border border-[#2E3440]/85 bg-[#14171C]/85 px-2.5 py-1 font-mono text-[11px] text-[#E6E8EC] shadow-md backdrop-blur-sm"
+                >
+                  <span className="text-[10px] font-semibold tracking-wide text-[#9AA2B1] uppercase">
+                    L × W × H
+                  </span>
+                  <span className="font-semibold">
+                    {formatInches(hudOverallSize.length, 16)} ×{' '}
+                    {formatInches(hudOverallSize.width, 16)} ×{' '}
+                    {formatInches(hudOverallSize.height, 16)}
+                  </span>
+                  {assemblyExploded && showAssemblyDimensions && (
+                    <span className="rounded bg-[#E08E45]/15 px-1 py-0.5 text-[9px] font-semibold text-[#E08E45]">
+                      exploded
+                    </span>
+                  )}
+                </div>
               )}
             </div>
           )}

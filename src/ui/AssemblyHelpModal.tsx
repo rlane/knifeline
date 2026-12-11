@@ -90,6 +90,16 @@ const SHORTCUT_SECTIONS: ReadonlyArray<ShortcutSection> = [
         detail: 'Separate parts visually to pick hidden faces & edges',
       },
       {
+        keys: ['Y'],
+        label: 'Hide hovered part temporarily',
+        detail: 'Hide the part under the mouse pointer (tap repeatedly to peel overlapping boards; works in active tools & K submode)',
+      },
+      {
+        keys: ['Shift+Y'],
+        label: 'Unhide last hidden part',
+        detail: 'Restore temporarily hidden parts in reverse order (or click Hidden N pill to show all)',
+      },
+      {
         keys: ['B'],
         label: 'Toggle Overall Dimensions overlay',
         detail: 'Show or hide live 3D L × W × H bounding-box annotations',

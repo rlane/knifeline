@@ -529,3 +529,34 @@ export type AssemblyTool =
 export type ProjectionMode = 'perspective' | 'orthographic';
 
 export type CameraViewPreset = 'top' | 'front' | 'right';
+
+export type AssemblyHealthSeverity = 'error' | 'warning' | 'info';
+export type AssemblyHealthCategory = 'interference' | 'geometry' | 'stability' | 'joinery';
+
+export interface AssemblyHealthHighlight {
+  /** World-space polygon quad/patch to highlight (e.g., contact patch or floor hull) */
+  polygon?: Vec3[];
+  /** Optional world-space segment/bracket (e.g., gap line or CoM plumb-bob) */
+  segment?: [Vec3, Vec3];
+  /** Optional world-space OBB corners or cavity center + extents for blocked/unused channel */
+  cavityFaces?: Vec3[][];
+}
+
+export interface AssemblyHealthIssue {
+  id: string;
+  code: string;
+  severity: AssemblyHealthSeverity;
+  category: AssemblyHealthCategory;
+  title: string;
+  message: string;
+  suggestion: string;
+  instanceIds: string[];
+  highlight?: AssemblyHealthHighlight;
+}
+
+export interface AssemblyHealthReport {
+  issues: AssemblyHealthIssue[];
+  errorCount: number;
+  warningCount: number;
+  infoCount: number;
+}

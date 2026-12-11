@@ -47,6 +47,7 @@ import {
   mateFaces,
   type AutoMateResult,
 } from '../geometry/alignment';
+import { analyzeAssemblyHealth } from '../geometry/assemblyHealth';
 export { DEFAULT_SPAWN_CLEARANCE, findClearFloorSpawnPosition };
 import {
   clearLastFileHandle,
@@ -71,6 +72,7 @@ import type {
   AppMode,
   AssemblyConstraint,
   AssemblyConstraintStatus,
+  AssemblyHealthReport,
   AssemblyTool,
   ConvexPart,
   DrawingCircle,
@@ -164,6 +166,8 @@ export interface ProjectStoreState {
   assemblyConstraintSubmode: boolean;
   assemblyToolIsPermanent: boolean;
   hoveredAssemblyConstraintId: string | null;
+  assemblyHealth: AssemblyHealthReport;
+  hoveredAssemblyHealthId: string | null;
   selectedInstanceId: string | null;
   activeTool: AssemblyTool | null;
   assemblyExploded: boolean;
@@ -235,6 +239,7 @@ export interface ProjectStoreState {
   moveAssemblyConstraint: (id: string, direction: 'up' | 'down') => void;
   swapAssemblyConstraintDirection: (id: string) => void;
   setHoveredAssemblyConstraintId: (id: string | null) => void;
+  setHoveredAssemblyHealthId: (id: string | null) => void;
 
   // Tool & face-alignment actions
   setActiveTool: (
@@ -355,6 +360,12 @@ export interface ProjectStoreState {
 
 const MAX_UNDO_HISTORY = 100;
 const NEW_PROJECT_DSL = `# New project\nstock 2x4 8'\n`;
+const EMPTY_ASSEMBLY_HEALTH: AssemblyHealthReport = {
+  issues: [],
+  errorCount: 0,
+  warningCount: 0,
+  infoCount: 0,
+};
 
 export function createDefaultSettings(): ProjectSettings {
   return createDefaultProjectSettings();
@@ -398,6 +409,30 @@ function buildResolvedPartsMap(
     map.set(id, part);
   }
   return map;
+}
+
+function computeAssemblyHealthPatch(
+  evalParts: ReadonlyMap<string, ConvexPart>,
+  partCache: ReadonlyMap<string, ConvexPart>,
+  instances: readonly PartInstance[],
+  prevHoveredId: string | null,
+): {
+  assemblyHealth: AssemblyHealthReport;
+  hoveredAssemblyHealthId: string | null;
+} {
+  if (instances.length === 0) {
+    return {
+      assemblyHealth: EMPTY_ASSEMBLY_HEALTH,
+      hoveredAssemblyHealthId: null,
+    };
+  }
+  const resolvedParts = buildResolvedPartsMap(evalParts, partCache);
+  const assemblyHealth = analyzeAssemblyHealth(resolvedParts, instances);
+  const hoveredAssemblyHealthId =
+    prevHoveredId && assemblyHealth.issues.some((i) => i.id === prevHoveredId)
+      ? prevHoveredId
+      : null;
+  return { assemblyHealth, hoveredAssemblyHealthId };
 }
 
 function applyAssemblyConstraintsIfAny(
@@ -520,6 +555,8 @@ function syncDrawingEvaluation(
   partCache?: Map<string, ConvexPart>;
   instances?: PartInstance[];
   assemblyConstraintResults?: Record<string, AssemblyConstraintStatus>;
+  assemblyHealth?: AssemblyHealthReport;
+  hoveredAssemblyHealthId?: string | null;
 } {
   const nextDrawingVariables = extractDrawingVariables(solve.doc);
   if (
@@ -557,6 +594,12 @@ function syncDrawingEvaluation(
       partCache,
       instances: replayed.instances,
       assemblyConstraintResults: replayed.assemblyConstraintResults,
+      ...computeAssemblyHealthPatch(
+        evaluation.parts,
+        partCache,
+        replayed.instances,
+        state.hoveredAssemblyHealthId,
+      ),
     };
   }
   return {
@@ -565,6 +608,12 @@ function syncDrawingEvaluation(
     drawingVariables: nextDrawingVariables,
     evaluation,
     partCache,
+    ...computeAssemblyHealthPatch(
+      evaluation.parts,
+      partCache,
+      state.instances,
+      state.hoveredAssemblyHealthId,
+    ),
   };
 }
 
@@ -580,6 +629,12 @@ function buildInitialState() {
   });
   const instances = createDefaultSawhorseInstances(evaluation.parts);
   const partCache = mergePartCache(new Map(), evaluation.parts, instances);
+  const healthPatch = computeAssemblyHealthPatch(
+    evaluation.parts,
+    partCache,
+    instances,
+    null,
+  );
 
   return {
     name: DEFAULT_PROJECT_NAME,
@@ -604,6 +659,7 @@ function buildInitialState() {
     assemblyConstraintSubmode: false,
     assemblyToolIsPermanent: false,
     hoveredAssemblyConstraintId: null as string | null,
+    ...healthPatch,
     selectedInstanceId: null as string | null,
     activeTool: null as AssemblyTool | null,
     assemblyExploded: false,
@@ -715,6 +771,12 @@ function buildLoadedProjectPatch(
     partCache,
     loadedConstraints,
   );
+  const healthPatch = computeAssemblyHealthPatch(
+    evaluation.parts,
+    partCache,
+    replayed.instances,
+    null,
+  );
 
   return {
     name: project.name,
@@ -745,6 +807,7 @@ function buildLoadedProjectPatch(
     assemblyConstraintSubmode: false,
     assemblyToolIsPermanent: false,
     hoveredAssemblyConstraintId: null as string | null,
+    ...healthPatch,
     selectedInstanceId: null as string | null,
     activeTool: null as AssemblyTool | null,
     assemblyExploded: false,
@@ -815,11 +878,18 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
               state.assemblyConstraints,
             )
           : null;
+      const finalInstances = replayed ? replayed.instances : state.instances;
       return {
         cutScript: script,
         evaluation,
         partCache,
         ...(replayed ? replayed : {}),
+        ...computeAssemblyHealthPatch(
+          evaluation.parts,
+          partCache,
+          finalInstances,
+          state.hoveredAssemblyHealthId,
+        ),
         ...markDirty(state),
       };
     });
@@ -859,6 +929,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
                 state.assemblyConstraints,
               )
             : null;
+        const finalInstances = replayed ? replayed.instances : state.instances;
         return {
           drawingPast: pushDrawingPast(state.drawingPast, state.drawing),
           drawingFuture: [],
@@ -882,6 +953,12 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           evaluation,
           partCache,
           ...(replayed ? replayed : {}),
+          ...computeAssemblyHealthPatch(
+            evaluation.parts,
+            partCache,
+            finalInstances,
+            state.hoveredAssemblyHealthId,
+          ),
           drawingTool: 'select' as DrawingTool,
           drawingConstraintSubmode: false,
           assemblyConstraintSubmode: false,
@@ -910,11 +987,18 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
               state.assemblyConstraints,
             )
           : null;
+      const finalInstances = replayed ? replayed.instances : state.instances;
       return {
         cutScript: nextScript,
         evaluation,
         partCache,
         ...(replayed ? replayed : {}),
+        ...computeAssemblyHealthPatch(
+          evaluation.parts,
+          partCache,
+          finalInstances,
+          state.hoveredAssemblyHealthId,
+        ),
         drawingTool: 'select' as DrawingTool,
         drawingConstraintSubmode: false,
         assemblyConstraintSubmode: false,
@@ -963,11 +1047,18 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
               state.assemblyConstraints,
             )
           : null;
+      const finalInstances = replayed ? replayed.instances : state.instances;
       return {
         settings: nextSettings,
         evaluation,
         partCache,
         ...(replayed ? replayed : {}),
+        ...computeAssemblyHealthPatch(
+          evaluation.parts,
+          partCache,
+          finalInstances,
+          state.hoveredAssemblyHealthId,
+        ),
         ...markDirty(state),
       };
     });
@@ -1158,6 +1249,12 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           constraintIds.has(state.hoveredAssemblyConstraintId)
             ? state.hoveredAssemblyConstraintId
             : null,
+        ...computeAssemblyHealthPatch(
+          state.evaluation.parts,
+          state.partCache,
+          finalInstances,
+          state.hoveredAssemblyHealthId,
+        ),
         past: nextPast,
         future: nextFuture,
         selectedInstanceId:
@@ -1218,6 +1315,12 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           constraintIds.has(state.hoveredAssemblyConstraintId)
             ? state.hoveredAssemblyConstraintId
             : null,
+        ...computeAssemblyHealthPatch(
+          state.evaluation.parts,
+          state.partCache,
+          finalInstances,
+          state.hoveredAssemblyHealthId,
+        ),
         past: nextPast,
         future: nextFuture,
         selectedInstanceId:
@@ -1279,13 +1382,22 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
 
     const floorInstance = dropInstanceToFloor(baseInstance, part);
 
-    set((curr) => ({
-      past: pushPast(curr.past, curr.instances, curr.assemblyConstraints),
-      future: [],
-      instances: [...curr.instances, floorInstance],
-      selectedInstanceId: floorInstance.id,
-      ...markDirty(curr),
-    }));
+    set((curr) => {
+      const nextInstances = [...curr.instances, floorInstance];
+      return {
+        past: pushPast(curr.past, curr.instances, curr.assemblyConstraints),
+        future: [],
+        instances: nextInstances,
+        selectedInstanceId: floorInstance.id,
+        ...computeAssemblyHealthPatch(
+          curr.evaluation.parts,
+          curr.partCache,
+          nextInstances,
+          curr.hoveredAssemblyHealthId,
+        ),
+        ...markDirty(curr),
+      };
+    });
 
     return floorInstance;
   },
@@ -1331,11 +1443,18 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
             )
           : null;
 
+      const finalInstances = replayed ? replayed.instances : nextInstances;
       return {
-        instances: replayed ? replayed.instances : nextInstances,
+        instances: finalInstances,
         ...(replayed
           ? { assemblyConstraintResults: replayed.assemblyConstraintResults }
           : {}),
+        ...computeAssemblyHealthPatch(
+          state.evaluation.parts,
+          state.partCache,
+          finalInstances,
+          state.hoveredAssemblyHealthId,
+        ),
         ...(recordHistory
           ? {
               past: pushPast(
@@ -1376,13 +1495,22 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       ],
     };
 
-    set((curr) => ({
-      past: pushPast(curr.past, curr.instances, curr.assemblyConstraints),
-      future: [],
-      instances: [...curr.instances, duplicated],
-      selectedInstanceId: duplicated.id,
-      ...markDirty(curr),
-    }));
+    set((curr) => {
+      const nextInstances = [...curr.instances, duplicated];
+      return {
+        past: pushPast(curr.past, curr.instances, curr.assemblyConstraints),
+        future: [],
+        instances: nextInstances,
+        selectedInstanceId: duplicated.id,
+        ...computeAssemblyHealthPatch(
+          curr.evaluation.parts,
+          curr.partCache,
+          nextInstances,
+          curr.hoveredAssemblyHealthId,
+        ),
+        ...markDirty(curr),
+      };
+    });
 
     return duplicated;
   },
@@ -1422,6 +1550,12 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           remainingConstraintIds.has(state.hoveredAssemblyConstraintId)
             ? state.hoveredAssemblyConstraintId
             : null,
+        ...computeAssemblyHealthPatch(
+          state.evaluation.parts,
+          partCache,
+          replayed.instances,
+          state.hoveredAssemblyHealthId,
+        ),
         partCache,
         selectedInstanceId:
           state.selectedInstanceId === targetId
@@ -1472,13 +1606,20 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
             )
           : null;
 
+      const finalInstances = replayed ? replayed.instances : nextInstances;
       return {
         past: pushPast(state.past, state.instances, state.assemblyConstraints),
         future: [],
-        instances: replayed ? replayed.instances : nextInstances,
+        instances: finalInstances,
         ...(replayed
           ? { assemblyConstraintResults: replayed.assemblyConstraintResults }
           : {}),
+        ...computeAssemblyHealthPatch(
+          state.evaluation.parts,
+          state.partCache,
+          finalInstances,
+          state.hoveredAssemblyHealthId,
+        ),
         ...markDirty(state),
       };
     });
@@ -1528,13 +1669,20 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
               )
             : null;
 
+        const finalInstances = replayed ? replayed.instances : nextInstances;
         return {
           past: pushPast(curr.past, curr.instances, curr.assemblyConstraints),
           future: [],
-          instances: replayed ? replayed.instances : nextInstances,
+          instances: finalInstances,
           ...(replayed
             ? { assemblyConstraintResults: replayed.assemblyConstraintResults }
             : {}),
+          ...computeAssemblyHealthPatch(
+            curr.evaluation.parts,
+            curr.partCache,
+            finalInstances,
+            curr.hoveredAssemblyHealthId,
+          ),
           selectedInstanceId: result.instance.id,
           ...markDirty(curr),
         };
@@ -1576,6 +1724,12 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         assemblyConstraints: nextConstraints,
         instances: replayed.instances,
         assemblyConstraintResults: replayed.assemblyConstraintResults,
+        ...computeAssemblyHealthPatch(
+          state.evaluation.parts,
+          state.partCache,
+          replayed.instances,
+          state.hoveredAssemblyHealthId,
+        ),
         ...markDirty(state),
       };
     });
@@ -1603,6 +1757,12 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           state.hoveredAssemblyConstraintId === id
             ? null
             : state.hoveredAssemblyConstraintId,
+        ...computeAssemblyHealthPatch(
+          state.evaluation.parts,
+          state.partCache,
+          replayed.instances,
+          state.hoveredAssemblyHealthId,
+        ),
         ...markDirty(state),
       };
     });
@@ -1636,6 +1796,12 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         assemblyConstraints: nextConstraints,
         instances: replayed.instances,
         assemblyConstraintResults: replayed.assemblyConstraintResults,
+        ...computeAssemblyHealthPatch(
+          state.evaluation.parts,
+          state.partCache,
+          replayed.instances,
+          state.hoveredAssemblyHealthId,
+        ),
         ...markDirty(state),
       };
     });
@@ -1663,6 +1829,12 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         assemblyConstraints: nextConstraints,
         instances: replayed.instances,
         assemblyConstraintResults: replayed.assemblyConstraintResults,
+        ...computeAssemblyHealthPatch(
+          state.evaluation.parts,
+          state.partCache,
+          replayed.instances,
+          state.hoveredAssemblyHealthId,
+        ),
         ...markDirty(state),
       };
     });
@@ -1670,6 +1842,10 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
 
   setHoveredAssemblyConstraintId: (id: string | null) => {
     set({ hoveredAssemblyConstraintId: id });
+  },
+
+  setHoveredAssemblyHealthId: (id: string | null) => {
+    set({ hoveredAssemblyHealthId: id });
   },
 
   setActiveTool: (
@@ -1917,6 +2093,12 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
             instances: replayed.instances,
             assemblyConstraints: nextConstraints,
             assemblyConstraintResults: replayed.assemblyConstraintResults,
+            ...computeAssemblyHealthPatch(
+              state.evaluation.parts,
+              state.partCache,
+              replayed.instances,
+              state.hoveredAssemblyHealthId,
+            ),
             selectedInstanceId: aligned.id,
             activeTool: null,
             assemblyToolIsPermanent: false,
@@ -1940,6 +2122,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
               )
             : null;
 
+        const finalInstances = replayed ? replayed.instances : nextInstances;
         return {
           past: pushPast(
             state.past,
@@ -1947,10 +2130,16 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
             state.assemblyConstraints,
           ),
           future: [],
-          instances: replayed ? replayed.instances : nextInstances,
+          instances: finalInstances,
           ...(replayed
             ? { assemblyConstraintResults: replayed.assemblyConstraintResults }
             : {}),
+          ...computeAssemblyHealthPatch(
+            state.evaluation.parts,
+            state.partCache,
+            finalInstances,
+            state.hoveredAssemblyHealthId,
+          ),
           selectedInstanceId: aligned.id,
           activeTool: null,
           assemblyToolIsPermanent: false,
@@ -2081,6 +2270,12 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           instances: replayed.instances,
           assemblyConstraints: nextConstraints,
           assemblyConstraintResults: replayed.assemblyConstraintResults,
+          ...computeAssemblyHealthPatch(
+            state.evaluation.parts,
+            state.partCache,
+            replayed.instances,
+            state.hoveredAssemblyHealthId,
+          ),
           selectedInstanceId: result.instance.id,
           activeTool: null,
           assemblyToolIsPermanent: false,
@@ -2104,13 +2299,20 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
             )
           : null;
 
+      const finalInstances = replayed ? replayed.instances : nextInstances;
       return {
         past: pushPast(state.past, state.instances, state.assemblyConstraints),
         future: [],
-        instances: replayed ? replayed.instances : nextInstances,
+        instances: finalInstances,
         ...(replayed
           ? { assemblyConstraintResults: replayed.assemblyConstraintResults }
           : {}),
+        ...computeAssemblyHealthPatch(
+          state.evaluation.parts,
+          state.partCache,
+          finalInstances,
+          state.hoveredAssemblyHealthId,
+        ),
         selectedInstanceId: result.instance.id,
         activeTool: null,
         assemblyToolIsPermanent: false,
@@ -2170,13 +2372,20 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
               curr.assemblyConstraints,
             )
           : null;
+      const finalInstances = replayed ? replayed.instances : nextInstances;
       return {
         past: pushPast(curr.past, curr.instances, curr.assemblyConstraints),
         future: [],
-        instances: replayed ? replayed.instances : nextInstances,
+        instances: finalInstances,
         ...(replayed
           ? { assemblyConstraintResults: replayed.assemblyConstraintResults }
           : {}),
+        ...computeAssemblyHealthPatch(
+          curr.evaluation.parts,
+          curr.partCache,
+          finalInstances,
+          curr.hoveredAssemblyHealthId,
+        ),
         selectedInstanceId: flipped.id,
         lastParallelPair: curr.lastParallelPair
           ? {
@@ -2255,13 +2464,20 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
             )
           : null;
 
+      const finalInstances = replayed ? replayed.instances : nextInstances;
       return {
         past: pushPast(curr.past, curr.instances, curr.assemblyConstraints),
         future: [],
-        instances: replayed ? replayed.instances : nextInstances,
+        instances: finalInstances,
         ...(replayed
           ? { assemblyConstraintResults: replayed.assemblyConstraintResults }
           : {}),
+        ...computeAssemblyHealthPatch(
+          curr.evaluation.parts,
+          curr.partCache,
+          finalInstances,
+          curr.hoveredAssemblyHealthId,
+        ),
         selectedInstanceId: aligned.id,
         ...markDirty(curr),
       };
@@ -3341,6 +3557,8 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       assemblyConstraintSubmode: false,
       assemblyToolIsPermanent: false,
       hoveredAssemblyConstraintId: null,
+      assemblyHealth: EMPTY_ASSEMBLY_HEALTH,
+      hoveredAssemblyHealthId: null,
       selectedInstanceId: null,
       activeTool: null,
       assemblyExploded: false,

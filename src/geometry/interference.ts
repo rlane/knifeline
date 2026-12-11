@@ -45,11 +45,11 @@ export const INTERFERENCE_VOLUME_EPS = 1e-4;
 /** Per-cell minimum volume threshold to ignore degenerate zero-volume slivers */
 const CELL_OVERLAP_VOLUME_EPS = 1e-7;
 
-type QuatTuple = readonly [number, number, number, number];
+export type QuatTuple = readonly [number, number, number, number];
 
 const QUAT_EPS = 1e-12;
 
-interface WorldAABB {
+export interface WorldAABB {
   minX: number;
   minY: number;
   minZ: number;
@@ -58,18 +58,18 @@ interface WorldAABB {
   maxZ: number;
 }
 
-interface WorldHalfSpace {
+export interface WorldHalfSpace {
   normal: Vec3;
   offset: number;
 }
 
-interface WorldCellEntry {
+export interface WorldCellEntry {
   cell: ConvexCell;
   aabb: WorldAABB;
   halfSpaces: WorldHalfSpace[];
 }
 
-function normalizeQuat(q: readonly [number, number, number, number]): QuatTuple {
+export function normalizeQuat(q: readonly [number, number, number, number]): QuatTuple {
   const x = q[0];
   const y = q[1];
   const z = q[2];
@@ -82,7 +82,7 @@ function normalizeQuat(q: readonly [number, number, number, number]): QuatTuple 
   return [x * invLen, y * invLen, z * invLen, w * invLen];
 }
 
-function rotateVecByQuat(v: Vec3, q: QuatTuple): Vec3 {
+export function rotateVecByQuat(v: Vec3, q: QuatTuple): Vec3 {
   const qx = q[0];
   const qy = q[1];
   const qz = q[2];
@@ -104,7 +104,7 @@ function rotateVecByQuat(v: Vec3, q: QuatTuple): Vec3 {
   };
 }
 
-function transformPoint(
+export function transformPoint(
   v: Vec3,
   q: QuatTuple,
   pos: readonly [number, number, number],
@@ -117,7 +117,7 @@ function transformPoint(
   };
 }
 
-function computeWorldAABB(part: ConvexPart, instance: PartInstance): WorldAABB | null {
+export function computeWorldAABB(part: ConvexPart, instance: PartInstance): WorldAABB | null {
   const q = normalizeQuat(instance.quaternion);
   const qx = q[0];
   const qy = q[1];
@@ -162,7 +162,7 @@ function computeWorldAABB(part: ConvexPart, instance: PartInstance): WorldAABB |
   return { minX, minY, minZ, maxX, maxY, maxZ };
 }
 
-function computeFacesAABB(faces: readonly Face[]): WorldAABB | null {
+export function computeFacesAABB(faces: readonly Face[]): WorldAABB | null {
   let minX = Infinity;
   let minY = Infinity;
   let minZ = Infinity;
@@ -188,7 +188,7 @@ function computeFacesAABB(faces: readonly Face[]): WorldAABB | null {
   return { minX, minY, minZ, maxX, maxY, maxZ };
 }
 
-function aabbsOverlap(a: WorldAABB, b: WorldAABB, eps: number): boolean {
+export function aabbsOverlap(a: WorldAABB, b: WorldAABB, eps: number): boolean {
   return (
     a.maxX - b.minX > eps &&
     b.maxX - a.minX > eps &&
@@ -199,7 +199,7 @@ function aabbsOverlap(a: WorldAABB, b: WorldAABB, eps: number): boolean {
   );
 }
 
-function transformFacesToWorld(
+export function transformFacesToWorld(
   faces: readonly Face[],
   q: QuatTuple,
   pos: readonly [number, number, number],
@@ -218,7 +218,7 @@ function transformFacesToWorld(
   });
 }
 
-function extractHalfSpacesFromWorldFaces(worldFaces: readonly Face[]): WorldHalfSpace[] {
+export function extractHalfSpacesFromWorldFaces(worldFaces: readonly Face[]): WorldHalfSpace[] {
   const planes: WorldHalfSpace[] = [];
   for (const face of worldFaces) {
     if (face.vertices.length === 0) continue;
@@ -228,7 +228,7 @@ function extractHalfSpacesFromWorldFaces(worldFaces: readonly Face[]): WorldHalf
   return planes;
 }
 
-function buildWorldCellEntries(
+export function buildWorldCellEntries(
   part: ConvexPart,
   instance: PartInstance,
 ): WorldCellEntry[] {
@@ -294,7 +294,7 @@ export function transformPartToWorld(
   return result;
 }
 
-function clipWorldCellAgainstHalfSpaces(
+export function clipWorldCellAgainstHalfSpaces(
   worldCellA: ConvexCell,
   halfSpacesB: readonly WorldHalfSpace[],
 ): { cell: ConvexCell; volume: number } | null {
@@ -415,8 +415,8 @@ export function computePairInterference(
  * broad-phase overlapping pairs, and tests every `(cellA, cellB)` pair.
  */
 export function computeAssemblyInterferences(
-  parts: Map<string, ConvexPart>,
-  instances: PartInstance[],
+  parts: ReadonlyMap<string, ConvexPart>,
+  instances: readonly PartInstance[],
 ): InterferenceVolume[] {
   interface ResolvedEntry {
     instance: PartInstance;

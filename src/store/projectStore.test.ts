@@ -2687,4 +2687,74 @@ crosscut L1 as collided_part
       ),
     ).toBe(true);
   });
+
+  it('keeps assemblyHealth and hoveredAssemblyHealthId synced across transforms, undo/redo, delete, and newProject', () => {
+    const initial = useProjectStore.getState();
+    // Default Sawhorse project has 0 errors and 0 warnings
+    expect(initial.assemblyHealth.errorCount).toBe(0);
+    expect(initial.assemblyHealth.warningCount).toBe(0);
+    expect(initial.hoveredAssemblyHealthId).toBeNull();
+
+    // Start a fresh 2-board assembly to test live sync
+    initial.newProject();
+    expect(useProjectStore.getState().assemblyHealth.issues).toEqual([]);
+
+    useProjectStore
+      .getState()
+      .setCutScript(`stock 2x4 8'\ncrosscut 20" as board\n`);
+    const a = useProjectStore.getState().spawnInstance('board', [0, 0.75, 0]);
+    const b = useProjectStore.getState().spawnInstance('board', [30, 0.75, 0]);
+    expect(a).not.toBeNull();
+    expect(b).not.toBeNull();
+    expect(useProjectStore.getState().assemblyHealth.errorCount).toBe(0);
+    expect(useProjectStore.getState().assemblyHealth.warningCount).toBe(0);
+
+    // Move B to overlap A -> A1 interference error appears immediately
+    useProjectStore
+      .getState()
+      .updateInstanceTransform(b!.id, { position: [5, 0.75, 0] }, true);
+    const withOverlap = useProjectStore.getState();
+    expect(withOverlap.assemblyHealth.errorCount).toBe(1);
+    const overlapIssue = withOverlap.assemblyHealth.issues.find(
+      (i) => i.code === 'interference',
+    );
+    expect(overlapIssue).toBeDefined();
+
+    // Set hoveredAssemblyHealthId to that issue
+    withOverlap.setHoveredAssemblyHealthId(overlapIssue!.id);
+    expect(useProjectStore.getState().hoveredAssemblyHealthId).toBe(
+      overlapIssue!.id,
+    );
+
+    // Undo clears the interference AND clears stale hoveredAssemblyHealthId
+    useProjectStore.getState().undoAssembly();
+    const afterUndo = useProjectStore.getState();
+    expect(afterUndo.assemblyHealth.errorCount).toBe(0);
+    expect(afterUndo.hoveredAssemblyHealthId).toBeNull();
+
+    // Redo restores the interference error
+    useProjectStore.getState().redoAssembly();
+    expect(useProjectStore.getState().assemblyHealth.errorCount).toBe(1);
+
+    // Lift B into mid-air disconnected from A -> A2 floating-part warning
+    useProjectStore
+      .getState()
+      .updateInstanceTransform(b!.id, { position: [30, 10, 0] }, true);
+    const floating = useProjectStore.getState();
+    expect(floating.assemblyHealth.errorCount).toBe(0);
+    expect(floating.assemblyHealth.warningCount).toBe(1);
+    expect(
+      floating.assemblyHealth.issues.some((i) => i.code === 'floating-part'),
+    ).toBe(true);
+
+    // dropSelectedToFloor drops B back onto floor -> warning resolves
+    floating.selectInstance(b!.id);
+    useProjectStore.getState().dropSelectedToFloor();
+    expect(useProjectStore.getState().assemblyHealth.warningCount).toBe(0);
+
+    // Deleting instance syncs cleanly
+    useProjectStore.getState().deleteInstance(b!.id);
+    expect(useProjectStore.getState().assemblyHealth.errorCount).toBe(0);
+    expect(useProjectStore.getState().assemblyHealth.warningCount).toBe(0);
+  });
 });

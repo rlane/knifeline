@@ -554,7 +554,7 @@ function intersectEdge(a: Vec3, sA: number, b: Vec3, sB: number): Vec3 {
  * Build a strictly right-handed orthonormal basis (u, v) on the plane with
  * outward normal `nOut`, guaranteeing u × v = +nOut (outward CCW winding).
  */
-function buildRightHandedPlaneBasis(nOut: Vec3): { u: Vec3; v: Vec3 } {
+export function buildRightHandedPlaneBasis(nOut: Vec3): { u: Vec3; v: Vec3 } {
   const ref =
     Math.abs(vecDot(nOut, vec3(0, 1, 0))) < 0.9 ? vec3(0, 1, 0) : vec3(1, 0, 0);
   const u = vecNormalize(vecCross(ref, nOut));
@@ -747,7 +747,7 @@ export function clipCellByHalfSpace(
 // Exact 2D Convex Polygon Subtraction & Outer-Face Extraction
 // ---------------------------------------------------------------------------
 
-interface Vec2 {
+export interface Vec2 {
   x: number;
   y: number;
 }
@@ -758,7 +758,7 @@ const COPLANAR_DIST_EPS = 1e-4;
 const FAST_REJECT_EPS = 1e-5;
 const POLY2D_OVERLAP_AREA_EPS = 1e-8;
 
-function signedArea2D(poly: readonly Vec2[]): number {
+export function signedArea2D(poly: readonly Vec2[]): number {
   const n = poly.length;
   if (n < 3) return 0;
   let area2 = 0;
@@ -803,7 +803,7 @@ function deduplicateAdjacent2D(points: readonly Vec2[], eps: number): Vec2[] {
  * Clip a CCW convex 2D polygon against the half-space:
  *   nx * x + ny * y <= d
  */
-function clipPolygon2DByHalfSpace(
+export function clipPolygon2DByHalfSpace(
   poly: readonly Vec2[],
   nx: number,
   ny: number,
@@ -929,6 +929,55 @@ function subtractConvexPolygon2D(polyA: Vec2[], polyB: readonly Vec2[]): Vec2[][
 
   // Discard final `rem` (the overlapping region polyA ∩ polyB)
   return pieces;
+}
+
+/**
+ * Compute the exact 2D intersection of two convex polygons `polyA` and `polyB`.
+ * Accepts CW or CCW winding; returns a CCW convex polygon or `null` if disjoint
+ * or overlapping with negligible area.
+ */
+export function intersectConvexPolygons2D(
+  polyA: readonly Vec2[],
+  polyB: readonly Vec2[],
+): Vec2[] | null {
+  if (polyA.length < 3 || polyB.length < 3) {
+    return null;
+  }
+
+  let a = deduplicateAdjacent2D(polyA, GEOM_EPS);
+  let b = deduplicateAdjacent2D(polyB, GEOM_EPS);
+  if (a.length < 3 || b.length < 3) {
+    return null;
+  }
+
+  const areaA = signedArea2D(a);
+  if (Math.abs(areaA) <= POLY2D_OVERLAP_AREA_EPS) return null;
+  if (areaA < 0) a = a.slice().reverse();
+
+  const areaB = signedArea2D(b);
+  if (Math.abs(areaB) <= POLY2D_OVERLAP_AREA_EPS) return null;
+  if (areaB < 0) b = b.slice().reverse();
+
+  let rem: Vec2[] | null = a;
+  const nb = b.length;
+  for (let i = 0; i < nb; i++) {
+    const p1 = b[i];
+    const p2 = b[(i + 1) % nb];
+    const ex = p2.x - p1.x;
+    const ey = p2.y - p1.y;
+    const len = Math.hypot(ex, ey);
+    if (len <= GEOM_EPS) continue;
+    // Right-hand normal of CCW edge points outward from polyB
+    const nx = ey / len;
+    const ny = -ex / len;
+    const d = nx * p1.x + ny * p1.y;
+    rem = clipPolygon2DByHalfSpace(rem, nx, ny, d);
+    if (rem === null || signedArea2D(rem) <= POLY2D_OVERLAP_AREA_EPS) {
+      return null;
+    }
+  }
+
+  return rem;
 }
 
 interface IndexedFaceMeta {

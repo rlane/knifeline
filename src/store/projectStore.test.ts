@@ -2756,5 +2756,49 @@ crosscut L1 as collided_part
     useProjectStore.getState().deleteInstance(b!.id);
     expect(useProjectStore.getState().assemblyHealth.errorCount).toBe(0);
     expect(useProjectStore.getState().assemblyHealth.warningCount).toBe(0);
+
+    // setDrawingConstraintName re-evaluates cutScript and syncs assemblyHealth immediately
+    useProjectStore.getState().newProject();
+    const line = useProjectStore
+      .getState()
+      .addDrawingLine({ x: 0, y: 0 }, { x: 24, y: 0 });
+    expect(line).not.toBeNull();
+    const lenConstraint = useProjectStore.getState().addDrawingConstraint({
+      kind: 'length',
+      entityIds: [line!.id],
+      value: 24,
+    });
+    expect(lenConstraint).not.toBeNull();
+    // Script uses fallback 10" when `beam_l` is not yet defined, or 24" once named `beam_l`
+    useProjectStore
+      .getState()
+      .setCutScript(`stock 2x4 8'\ncrosscut beam_l as plank\n`);
+    // Before naming `beam_l`, fall back to a valid script with 10" plank, spawn 2 planks 14" apart (no overlap)
+    useProjectStore
+      .getState()
+      .setCutScript(`stock 2x4 8'\ncrosscut 10" as plank\n`);
+    const p1 = useProjectStore.getState().spawnInstance('plank', [0, 0.75, 0]);
+    const p2 = useProjectStore.getState().spawnInstance('plank', [14, 0.75, 0]);
+    expect(p1).not.toBeNull();
+    expect(p2).not.toBeNull();
+    expect(useProjectStore.getState().assemblyHealth.errorCount).toBe(0);
+
+    // Switch script to reference `beam_l` (currently undefined -> cached 10" planks still non-overlapping)
+    useProjectStore
+      .getState()
+      .setCutScript(`stock 2x4 8'\ncrosscut beam_l as plank\n`);
+    expect(useProjectStore.getState().assemblyHealth.errorCount).toBe(0);
+
+    // Naming the 24" drawing constraint `beam_l` grows both planks to 24" (centers 14" apart -> 10" overlap!)
+    const renameRes = useProjectStore
+      .getState()
+      .setDrawingConstraintName(lenConstraint!.id, 'beam_l');
+    expect(renameRes.ok).toBe(true);
+    expect(useProjectStore.getState().assemblyHealth.errorCount).toBe(1);
+    expect(
+      useProjectStore
+        .getState()
+        .assemblyHealth.issues.some((i) => i.code === 'interference'),
+    ).toBe(true);
   });
 });

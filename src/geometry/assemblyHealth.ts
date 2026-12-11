@@ -672,74 +672,76 @@ function extractPairGeometry(worldInstances: readonly WorldInstance[]): {
               fA.worldNormal,
               vecSub(fB.worldCentroid, fA.worldCentroid),
             );
-            if (quickSep < -0.5 || quickSep > BROAD_PHASE_MARGIN + 0.5) {
-              continue;
+            if (quickSep >= -0.5 && quickSep <= BROAD_PHASE_MARGIN + 0.5) {
+              // Opposing parallel face pair
+              const originA = fA.worldCentroid;
+              const { u, v } = buildRightHandedPlaneBasis(fA.worldNormal);
+              const project = (p: Vec3): Vec2 => {
+                const rel = vecSub(p, originA);
+                return { x: vecDot(rel, u), y: vecDot(rel, v) };
+              };
+
+              const polyA = fA.worldVertices.map(project);
+              const polyB = fB.worldVertices.map(project);
+              const overlap2D = intersectConvexPolygons2D(polyA, polyB);
+              if (overlap2D) {
+                const area = Math.abs(signedArea2D(overlap2D));
+                if (area >= 0.01) {
+                  // Compute signed gap along fA.worldNormal across overlap vertices
+                  let minGap = Infinity;
+                  let maxGap = -Infinity;
+                  const polygon3D: Vec3[] = [];
+                  for (const pt of overlap2D) {
+                    const pA = vecAdd(originA, vecAdd(vecScale(u, pt.x), vecScale(v, pt.y)));
+                    polygon3D.push(pA);
+                    const t = (fB.planeD - vecDot(fB.worldNormal, pA)) / dot;
+                    if (t < minGap) minGap = t;
+                    if (t > maxGap) maxGap = t;
+                  }
+
+                  const c2 = polygonCentroid2D(overlap2D);
+                  const pACenter = vecAdd(originA, vecAdd(vecScale(u, c2.x), vecScale(v, c2.y)));
+                  const centerGap = (fB.planeD - vecDot(fB.worldNormal, pACenter)) / dot;
+
+                  if (centerGap >= -0.02 && centerGap <= TOUCH_DIST_TOL && minGap >= -0.03 && maxGap <= 0.06) {
+                    contacts.push({
+                      idxA: i,
+                      idxB: j,
+                      faceA: fA,
+                      faceB: fB,
+                      area,
+                      gap: Math.max(0, centerGap),
+                      polygon3D,
+                      centroid: pACenter,
+                    });
+                  } else if (
+                    centerGap > NARROW_GAP_MIN &&
+                    centerGap < NARROW_GAP_MAX &&
+                    minGap > 0.015 &&
+                    maxGap < 0.38 &&
+                    area >= NARROW_GAP_MIN_AREA
+                  ) {
+                    const pBCenter = vecAdd(pACenter, vecScale(fA.worldNormal, centerGap));
+                    narrowGaps.push({
+                      idxA: i,
+                      idxB: j,
+                      faceA: fA,
+                      faceB: fB,
+                      area,
+                      gap: centerGap,
+                      polygon3D,
+                      segA: pACenter,
+                      segB: pBCenter,
+                    });
+                  }
+                }
+              }
             }
+          }
 
-            // Opposing parallel face pair
-            const originA = fA.worldCentroid;
-            const { u, v } = buildRightHandedPlaneBasis(fA.worldNormal);
-            const project = (p: Vec3): Vec2 => {
-              const rel = vecSub(p, originA);
-              return { x: vecDot(rel, u), y: vecDot(rel, v) };
-            };
-
-            const polyA = fA.worldVertices.map(project);
-            const polyB = fB.worldVertices.map(project);
-            const overlap2D = intersectConvexPolygons2D(polyA, polyB);
-            if (!overlap2D) continue;
-            const area = Math.abs(signedArea2D(overlap2D));
-            if (area < 0.01) continue;
-
-            // Compute signed gap along fA.worldNormal across overlap vertices
-            let minGap = Infinity;
-            let maxGap = -Infinity;
-            const polygon3D: Vec3[] = [];
-            for (const pt of overlap2D) {
-              const pA = vecAdd(originA, vecAdd(vecScale(u, pt.x), vecScale(v, pt.y)));
-              polygon3D.push(pA);
-              const t = (fB.planeD - vecDot(fB.worldNormal, pA)) / dot;
-              if (t < minGap) minGap = t;
-              if (t > maxGap) maxGap = t;
-            }
-
-            const c2 = polygonCentroid2D(overlap2D);
-            const pACenter = vecAdd(originA, vecAdd(vecScale(u, c2.x), vecScale(v, c2.y)));
-            const centerGap = (fB.planeD - vecDot(fB.worldNormal, pACenter)) / dot;
-
-            if (centerGap >= -0.02 && centerGap <= TOUCH_DIST_TOL && minGap >= -0.03 && maxGap <= 0.06) {
-              contacts.push({
-                idxA: i,
-                idxB: j,
-                faceA: fA,
-                faceB: fB,
-                area,
-                gap: Math.max(0, centerGap),
-                polygon3D,
-                centroid: pACenter,
-              });
-            } else if (
-              centerGap > NARROW_GAP_MIN &&
-              centerGap < NARROW_GAP_MAX &&
-              minGap > 0.015 &&
-              maxGap < 0.38 &&
-              area >= NARROW_GAP_MIN_AREA
-            ) {
-              const pBCenter = vecAdd(pACenter, vecScale(fA.worldNormal, centerGap));
-              narrowGaps.push({
-                idxA: i,
-                idxB: j,
-                faceA: fA,
-                faceB: fB,
-                area,
-                gap: centerGap,
-                polygon3D,
-                segA: pACenter,
-                segB: pBCenter,
-              });
-            }
-          } else if (dot < -0.80) {
-            // Candidate wedge gap (5°–35° between end-grain normal and opposing normal)
+          // Independently test candidate wedge gaps across full 5°–35° range
+          // (including 5°–9.9° where -dot overlaps PARALLEL_OPPOSING_DOT)
+          if (dot <= -cosMaxWedge && dot >= -cosMinWedge) {
             testWedgeDirection(A, fA, B, fB, dot);
             testWedgeDirection(B, fB, A, fA, dot);
           }
@@ -1472,6 +1474,7 @@ export function analyzeAssemblyHealth(
   for (const ng of narrowGaps) {
     const key = pairKey(ng.idxA, ng.idxB);
     if (interferingPairs.has(key)) continue;
+    if (bestWedgeByPair.has(key)) continue;
     // Skip if A and B already touch solidly elsewhere (e.g., stepped lap or recessed rabbet lip)
     if (contactsByPair.has(key)) continue;
     if (isUniformSlatArrayGap(ng)) continue;

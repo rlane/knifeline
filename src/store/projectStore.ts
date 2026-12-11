@@ -2586,6 +2586,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
             )
           : null;
 
+      const finalInstances = replayed ? replayed.instances : curr.instances;
       return {
         drawingPast: pushDrawingPast(curr.drawingPast, curr.drawing),
         drawingFuture: [],
@@ -2595,6 +2596,12 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         evaluation,
         partCache,
         ...(replayed ? replayed : {}),
+        ...computeAssemblyHealthPatch(
+          evaluation.parts,
+          partCache,
+          finalInstances,
+          curr.hoveredAssemblyHealthId,
+        ),
         ...markDirty(curr),
       };
     });

@@ -199,6 +199,20 @@ describe('analyzeAssemblyHealth — Tier A Rules', () => {
     expect(a3a[0].severity).toBe('warning');
     expect(a3a[0].highlight?.segment).toHaveLength(2);
 
+    // Positive 2 (5°–9.9° range): 8° square-cut splayed leg meeting horizontal beam (0.21" wedge gap)
+    const qTilt8 = mulQuat(quatAxisAngle(0, 0, 1, 8), Q_RZ_90);
+    const cos8 = Math.cos((8 * Math.PI) / 180);
+    const sin8 = Math.sin((8 * Math.PI) / 180);
+    const leg8CenterY = beamBottomY - (10 * cos8 + 0.75 * sin8);
+    const bad8Rep = analyzeAssemblyHealth(squareParts, [
+      makeInst('beam', 'beam', [0, beamBottomY + 0.75, 0], Q_ID, 'Top Beam'),
+      makeInst('leg8', 'leg', [0, leg8CenterY, 0], qTilt8, '8° Splayed Leg'),
+    ]);
+    const a3a8 = bad8Rep.issues.filter((i) => i.code === 'wedge-gap');
+    expect(a3a8).toHaveLength(1);
+    expect(a3a8[0].severity).toBe('warning');
+    expect(bad8Rep.issues.filter((i) => i.code === 'narrow-gap')).toHaveLength(0);
+
     // Negative: flush 90° square leg meeting beam underside -> 0° angle, no wedge gap
     const goodRep = analyzeAssemblyHealth(squareParts, [
       makeInst('beam', 'beam', [0, 20.75, 0], Q_ID, 'Top Beam'),

@@ -485,12 +485,18 @@ export function AssemblyView() {
   const setGridSnap = useProjectStore((s) => s.setGridSnap);
   const setAngleSnap = useProjectStore((s) => s.setAngleSnap);
   const setMode = useProjectStore((s) => s.setMode);
+  const projectLoadId = useProjectStore((s) => s.projectLoadId);
+  const assemblyCamera = useProjectStore((s) => s.assemblyCamera);
+  const setAssemblyCamera = useProjectStore((s) => s.setAssemblyCamera);
 
   const viewportContainerRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<AssemblyScene | null>(null);
+  const activeLoadIdRef = useRef<number>(projectLoadId);
+  const prevAssemblyCameraRef = useRef(assemblyCamera);
 
-  const [projectionMode, setProjectionMode] =
-    useState<ProjectionMode>('perspective');
+  const [projectionMode, setProjectionMode] = useState<ProjectionMode>(
+    () => useProjectStore.getState().assemblyCamera?.projection ?? 'perspective',
+  );
   const [helpOpen, setHelpOpen] = useState(false);
   const closeHelp = useCallback(() => setHelpOpen(false), []);
   const [healthOpen, setHealthOpen] = useState(false);
@@ -710,12 +716,21 @@ export function AssemblyView() {
       onOverallDimensionsChange: (info) => {
         setOverallDimensions(info);
       },
+      onCameraChange: (cam) => {
+        setAssemblyCamera(cam);
+      },
     });
 
     sceneRef.current = scene;
 
-    // Immediate initial sync
+    // Immediate initial sync (restore saved session camera first so auto-fit is skipped)
     const st = useProjectStore.getState();
+    activeLoadIdRef.current = st.projectLoadId;
+    if (st.assemblyCamera) {
+      scene.restoreCameraState(st.assemblyCamera);
+      setProjectionMode(st.assemblyCamera.projection ?? 'perspective');
+    }
+
     scene.sync({
       instances: st.instances,
       selectedInstanceId: st.selectedInstanceId,
@@ -732,12 +747,36 @@ export function AssemblyView() {
     });
 
     return () => {
+      const currentState = useProjectStore.getState();
+      if (currentState.projectLoadId === activeLoadIdRef.current) {
+        currentState.setAssemblyCamera(scene.getCameraState());
+      }
       scene.dispose();
       if (sceneRef.current === scene) {
         sceneRef.current = null;
       }
     };
-  }, []);
+  }, [setAssemblyCamera]);
+
+  // Re-frame cleanly when a new/opened/gallery project loads or camera is explicitly cleared
+  useEffect(() => {
+    const projectChanged = projectLoadId !== activeLoadIdRef.current;
+    const cameraCleared =
+      prevAssemblyCameraRef.current !== null && assemblyCamera === null;
+    prevAssemblyCameraRef.current = assemblyCamera;
+    if (projectChanged || cameraCleared) {
+      activeLoadIdRef.current = projectLoadId;
+      const scene = sceneRef.current;
+      if (scene) {
+        if (projectChanged && scene.getProjectionMode() !== 'perspective') {
+          scene.setProjectionMode('perspective');
+          setProjectionMode('perspective');
+        }
+        scene.clearInitialFramed();
+        scene.resetView({ animate: false, silent: true });
+      }
+    }
+  }, [projectLoadId, assemblyCamera]);
 
   // Push Zustand state changes into AssemblyScene
   useEffect(() => {

@@ -1097,6 +1097,9 @@ export function DrawingView() {
   );
   const pastCount = useProjectStore((s) => s.drawingPast.length);
   const futureCount = useProjectStore((s) => s.drawingFuture.length);
+  const projectLoadId = useProjectStore((s) => s.projectLoadId);
+  const drawingCamera = useProjectStore((s) => s.drawingCamera);
+  const setDrawingCamera = useProjectStore((s) => s.setDrawingCamera);
 
   const setDrawingTool = useProjectStore((s) => s.setDrawingTool);
   const setDrawingConstraintSubmode = useProjectStore(
@@ -1152,7 +1155,14 @@ export function DrawingView() {
   const svgRef = useRef<SVGSVGElement | null>(null);
 
   const [viewportSize, setViewportSize] = useState({ width: 960, height: 720 });
-  const [view, setView] = useState<ViewTransform>(DEFAULT_VIEW);
+  const [view, setView] = useState<ViewTransform>(() => {
+    const saved = useProjectStore.getState().drawingCamera;
+    return saved
+      ? { panX: saved.panX, panY: saved.panY, pxPerInch: saved.zoom }
+      : DEFAULT_VIEW;
+  });
+  const activeLoadIdRef = useRef<number>(projectLoadId);
+  const prevDrawingCameraRef = useRef(drawingCamera);
   const [constructionDrawMode, setConstructionDrawMode] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const closeHelp = useCallback(() => setHelpOpen(false), []);
@@ -1421,7 +1431,7 @@ export function DrawingView() {
   const entityTagMap = useMemo(() => {
     const tags = new Map<string, string>();
     drawing.points.forEach((p, idx) => tags.set(p.id, `P${idx + 1}`));
-    drawing.lines.forEach((l, idx) => tags.set(l.id, `L${idx + 1}`));
+    drawing.lines.forEach((l, idx) => tags.set(l.id, `S${idx + 1}`));
     drawing.circles.forEach((c, idx) => tags.set(c.id, `C${idx + 1}`));
     drawing.texts.forEach((t, idx) => tags.set(t.id, `T${idx + 1}`));
     return tags;
@@ -1505,11 +1515,18 @@ export function DrawingView() {
   );
 
   // Fit drawing bounds or reset default view (`Home (0)`)
-  const handleHomeView = useCallback(() => {
+  const handleHomeView = useCallback((persist = true) => {
     const bounds = computeDrawingBounds(useProjectStore.getState().drawing);
     const { width, height } = viewportSizeRef.current;
     if (!bounds) {
       setView(DEFAULT_VIEW);
+      if (persist) {
+        useProjectStore.getState().setDrawingCamera({
+          panX: DEFAULT_VIEW.panX,
+          panY: DEFAULT_VIEW.panY,
+          zoom: DEFAULT_VIEW.pxPerInch,
+        });
+      }
       return;
     }
     const spanX = Math.max(bounds.maxX - bounds.minX, 4);
@@ -1524,26 +1541,75 @@ export function DrawingView() {
     const cy = (bounds.minY + bounds.maxY) / 2;
     // Slight vertical shift down so bottom floating toolbar stays clear
     const toolbarWorldBias = 20 / pxPerInch;
-    setView({
+    const nextView: ViewTransform = {
       panX: cx,
       panY: cy - toolbarWorldBias,
       pxPerInch,
-    });
+    };
+    setView(nextView);
+    if (persist) {
+      useProjectStore.getState().setDrawingCamera({
+        panX: nextView.panX,
+        panY: nextView.panY,
+        zoom: nextView.pxPerInch,
+      });
+    }
   }, []);
 
-  // Fit drawing automatically on initial mount and whenever a new project is loaded
-  const lastFittedDrawingRef = useRef<DrawingDocument | null>(null);
+  // Persist current Drawing view into session store on unmount (unless a new project replaced it)
   useEffect(() => {
-    if (editRevision !== 0 || drawing === lastFittedDrawingRef.current) return;
+    activeLoadIdRef.current = useProjectStore.getState().projectLoadId;
+    return () => {
+      const currentState = useProjectStore.getState();
+      if (currentState.projectLoadId === activeLoadIdRef.current) {
+        const v = viewRef.current;
+        currentState.setDrawingCamera({
+          panX: v.panX,
+          panY: v.panY,
+          zoom: v.pxPerInch,
+        });
+      }
+    };
+  }, []);
+
+  // Fit drawing automatically on initial mount (when no saved session camera exists)
+  // and whenever a new/opened/gallery project is loaded
+  const lastFittedDrawingRef = useRef<DrawingDocument | null>(
+    useProjectStore.getState().drawingCamera ? drawing : null,
+  );
+  useEffect(() => {
+    const projectChanged = projectLoadId !== activeLoadIdRef.current;
+    const cameraCleared =
+      prevDrawingCameraRef.current !== null && drawingCamera === null;
+    prevDrawingCameraRef.current = drawingCamera;
+
+    if (projectChanged) {
+      activeLoadIdRef.current = projectLoadId;
+      lastFittedDrawingRef.current = null;
+    }
+    if (cameraCleared) {
+      lastFittedDrawingRef.current = null;
+    }
+    if (drawingCamera !== null && !projectChanged) {
+      lastFittedDrawingRef.current = drawing;
+      return;
+    }
+    if (
+      !projectChanged &&
+      !cameraCleared &&
+      (editRevision !== 0 || drawing === lastFittedDrawingRef.current)
+    ) {
+      return;
+    }
     lastFittedDrawingRef.current = drawing;
     const bounds = computeDrawingBounds(drawing);
     if (bounds) {
       // Wait a tick for ResizeObserver to measure real container width/height
-      requestAnimationFrame(() => handleHomeView());
+      requestAnimationFrame(() => handleHomeView(false));
     } else {
       setView(DEFAULT_VIEW);
     }
-  }, [drawing, editRevision, handleHomeView]);
+  }, [drawing, drawingCamera, editRevision, handleHomeView, projectLoadId]);
 
   // Expose deterministic read-only Playwright projection helper
   useEffect(() => {
@@ -2136,7 +2202,11 @@ export function DrawingView() {
         case 'delete':
         case 'backspace': {
           const st = useProjectStore.getState();
-          if (st.drawingSelectedIds.length > 0) {
+          if (st.selectedDrawingConstraintId !== null) {
+            event.preventDefault();
+            deleteDrawingConstraint(st.selectedDrawingConstraintId);
+            setSelectedDrawingConstraintId(null);
+          } else if (st.drawingSelectedIds.length > 0) {
             event.preventDefault();
             deleteSelectedDrawingEntities();
           }
@@ -2169,6 +2239,7 @@ export function DrawingView() {
     canvasBadgeEdit,
     circleDraft,
     commitSmartDim,
+    deleteDrawingConstraint,
     deleteSelectedDrawingEntities,
     dimCircleMode,
     dimTwoLineMode,
@@ -2403,18 +2474,24 @@ export function DrawingView() {
       const sy = event.clientY - rect.top;
       const factor = Math.exp(-event.deltaY * 0.0014);
 
-      setView((prev) => {
-        const nextPx = Math.max(
-          MIN_PX_PER_INCH,
-          Math.min(MAX_PX_PER_INCH, prev.pxPerInch * factor),
-        );
-        const wx = prev.panX + (sx - rect.width / 2) / prev.pxPerInch;
-        const wy = prev.panY - (sy - rect.height / 2) / prev.pxPerInch;
-        return {
-          pxPerInch: nextPx,
-          panX: wx - (sx - rect.width / 2) / nextPx,
-          panY: wy + (sy - rect.height / 2) / nextPx,
-        };
+      const prev = viewRef.current;
+      const nextPx = Math.max(
+        MIN_PX_PER_INCH,
+        Math.min(MAX_PX_PER_INCH, prev.pxPerInch * factor),
+      );
+      const wx = prev.panX + (sx - rect.width / 2) / prev.pxPerInch;
+      const wy = prev.panY - (sy - rect.height / 2) / prev.pxPerInch;
+      const nextView: ViewTransform = {
+        pxPerInch: nextPx,
+        panX: wx - (sx - rect.width / 2) / nextPx,
+        panY: wy + (sy - rect.height / 2) / nextPx,
+      };
+      viewRef.current = nextView;
+      setView(nextView);
+      useProjectStore.getState().setDrawingCamera({
+        panX: nextView.panX,
+        panY: nextView.panY,
+        zoom: nextView.pxPerInch,
       });
     };
 
@@ -3158,7 +3235,14 @@ export function DrawingView() {
         svgRef.current.releasePointerCapture(event.pointerId);
       }
 
-      if (drag.kind === 'pan' && !drag.moved && event.button === 0) {
+      if (drag.kind === 'pan' && drag.moved) {
+        const v = viewRef.current;
+        setDrawingCamera({
+          panX: v.panX,
+          panY: v.panY,
+          zoom: v.pxPerInch,
+        });
+      } else if (drag.kind === 'pan' && !drag.moved && event.button === 0) {
         // Click on empty canvas in Select mode clears selection
         if (drawingTool === 'select') {
           if (drawingSelectedIds.length > 0) {
@@ -3200,6 +3284,7 @@ export function DrawingView() {
       drawingSelectedIds.length,
       drawingTool,
       selectedDrawingConstraintId,
+      setDrawingCamera,
       setDrawingSelectedIds,
       setSelectedDrawingConstraintId,
       updateDrawingText,
@@ -6918,7 +7003,7 @@ export function DrawingView() {
           <button
             type="button"
             data-testid="drawing-home-button"
-            onClick={handleHomeView}
+            onClick={() => handleHomeView(true)}
             title="Fit drawing bounds / reset view (0)"
             className="flex cursor-pointer items-center gap-1 rounded-md border border-[#2E3440] bg-[#20242B]/95 px-2.5 py-1 text-xs font-medium text-[#E6E8EC] shadow-sm transition-colors hover:border-[#E08E45]"
           >

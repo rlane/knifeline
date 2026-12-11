@@ -19,6 +19,7 @@ import type {
   ConvexPart,
   CutPlaneMeta,
   EvaluationResult,
+  SavedCamera3DState,
   Vec3,
 } from '../types';
 import { computeCameraPresetFrame } from './cameraPresets';
@@ -50,6 +51,7 @@ export interface CutPreviewSceneOptions {
     partId: string | null,
     info: SelectedPartInfo | null,
   ) => void;
+  onCameraChange?: (state: SavedCamera3DState) => void;
 }
 
 export interface CutPreviewTestHelper {
@@ -157,6 +159,7 @@ export class CutPreviewScene {
     partId: string | null,
     info: SelectedPartInfo | null,
   ) => void;
+  private readonly onCameraChange?: (state: SavedCamera3DState) => void;
 
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
@@ -207,6 +210,7 @@ export class CutPreviewScene {
   constructor(options: CutPreviewSceneOptions) {
     this.container = options.container;
     this.onSelectPart = options.onSelectPart;
+    this.onCameraChange = options.onCameraChange;
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(STUDIO_BG_HEX);
@@ -389,6 +393,7 @@ export class CutPreviewScene {
     dom.addEventListener('pointermove', this.handlePointerMove);
     dom.addEventListener('wheel', this.cancelCameraTransition, { passive: true });
     this.controls.addEventListener('start', this.cancelCameraTransition);
+    this.controls.addEventListener('end', this.handleControlsEnd);
 
     this.testHelper = {
       getCameraState: () => {
@@ -430,6 +435,7 @@ export class CutPreviewScene {
         this.camera.position.copy(this.controls.target).add(offset);
         this.controls.update();
         this.updateOrbitPivot();
+        this.emitCameraChange();
       },
     };
     window.__knifelineCutPreviewTest = this.testHelper;
@@ -467,7 +473,7 @@ export class CutPreviewScene {
     if (evalChanged) {
       this.rebuildParts(evaluation, exploded, selectedPartId);
       if (!this.hasInitialFramed && evaluation.previewParts.length > 0) {
-        this.resetView({ animate: false });
+        this.resetView({ animate: false, silent: true });
         this.hasInitialFramed = true;
       }
     } else {
@@ -488,8 +494,67 @@ export class CutPreviewScene {
    * Frame all rendered stock boards cleanly in a top-down (+Y looking down at XZ)
    * view with board length running left-to-right (+X) and board width top-to-bottom (+Z).
    */
-  public resetView(options?: { animate?: boolean }): void {
+  public resetView(options?: { animate?: boolean; silent?: boolean }): void {
     this.setCameraPreset('top', options);
+  }
+
+  /**
+   * Captures the current camera position and OrbitControls target for session restoration.
+   */
+  public getCameraState(): SavedCamera3DState {
+    return {
+      position: [
+        this.camera.position.x,
+        this.camera.position.y,
+        this.camera.position.z,
+      ],
+      target: [
+        this.controls.target.x,
+        this.controls.target.y,
+        this.controls.target.z,
+      ],
+      projection: 'perspective',
+    };
+  }
+
+  /**
+   * Restores a previously saved camera position and target without animation,
+   * and marks the scene as framed so initial auto-framing does not overwrite it.
+   */
+  public restoreCameraState(state: SavedCamera3DState): void {
+    if (this.disposed) return;
+    this.cancelCameraTransition();
+
+    const prevDamping = this.controls.enableDamping;
+    this.controls.enableDamping = false;
+    this.controls.update();
+
+    this.camera.up.set(0, 1, 0);
+    this.camera.position.set(
+      state.position[0],
+      state.position[1],
+      state.position[2],
+    );
+    this.controls.target.set(
+      state.target[0],
+      state.target[1],
+      state.target[2],
+    );
+    this.controls.update();
+    this.controls.enableDamping = prevDamping;
+
+    this.camera.updateMatrixWorld(true);
+    this.updateOrbitPivot();
+    this.hasInitialFramed = true;
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  /**
+   * Resets initial auto-framing so the next evaluation (or immediate resetView)
+   * frames newly loaded project parts cleanly.
+   */
+  public clearInitialFramed(): void {
+    this.hasInitialFramed = false;
   }
 
   /**
@@ -499,7 +564,7 @@ export class CutPreviewScene {
    */
   public setCameraPreset(
     preset: CameraViewPreset,
-    options?: { animate?: boolean },
+    options?: { animate?: boolean; silent?: boolean },
   ): void {
     if (this.disposed) return;
 
@@ -541,6 +606,9 @@ export class CutPreviewScene {
       this.cancelCameraTransition();
       this.applyCameraPose(endPose);
       this.renderer.render(this.scene, this.camera);
+      if (!options.silent) {
+        this.emitCameraChange();
+      }
     } else {
       const startPose = this.captureCurrentCameraPose();
       this.cameraTransition = createCameraTransition(
@@ -555,6 +623,15 @@ export class CutPreviewScene {
   private readonly cancelCameraTransition = (): void => {
     this.cameraTransition = null;
   };
+
+  private readonly handleControlsEnd = (): void => {
+    this.emitCameraChange();
+  };
+
+  private emitCameraChange(): void {
+    if (this.disposed) return;
+    this.onCameraChange?.(this.getCameraState());
+  }
 
   private captureCurrentCameraPose(): CameraPose {
     const target = this.controls.target.clone();
@@ -644,6 +721,7 @@ export class CutPreviewScene {
     dom.removeEventListener('pointermove', this.handlePointerMove);
     dom.removeEventListener('wheel', this.cancelCameraTransition);
     this.controls.removeEventListener('start', this.cancelCameraTransition);
+    this.controls.removeEventListener('end', this.handleControlsEnd);
     this.cancelCameraTransition();
 
     this.clearPartsGroup();
@@ -937,6 +1015,7 @@ export class CutPreviewScene {
         this.applyCameraPose(sample);
         if (sample.done) {
           this.cameraTransition = null;
+          this.emitCameraChange();
         }
       } else {
         this.controls.update();

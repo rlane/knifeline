@@ -168,6 +168,7 @@ export interface ProjectStoreState {
   cutPreviewExploded: boolean;
 
   // Session-only camera persistence (not written to .knifeline.json)
+  projectLoadId: number;
   cutEditorCamera: SavedCamera3DState | null;
   assemblyCamera: SavedCamera3DState | null;
   drawingCamera: SavedDrawingCameraState | null;
@@ -383,6 +384,7 @@ export interface ProjectStoreState {
 const MAX_UNDO_HISTORY = 100;
 const NEW_PROJECT_DSL = `# New project\nstock 2x4 8'\n`;
 export const SHOP_PREFERENCES_STORAGE_KEY = 'knifeline:shop-preferences:v1';
+let nextProjectLoadId = 1;
 const EMPTY_ASSEMBLY_HEALTH: AssemblyHealthReport = {
   issues: [],
   errorCount: 0,
@@ -776,6 +778,7 @@ function buildInitialState() {
     mode: 'cut-editor' as AppMode,
     activeCursorLine: 1,
     cutPreviewExploded: true,
+    projectLoadId: nextProjectLoadId++,
     cutEditorCamera: null as SavedCamera3DState | null,
     assemblyCamera: null as SavedCamera3DState | null,
     drawingCamera: null as SavedDrawingCameraState | null,
@@ -929,6 +932,7 @@ function buildLoadedProjectPatch(
     },
     cutScript: project.cutScript,
     activeCursorLine: 1,
+    projectLoadId: nextProjectLoadId++,
     cutEditorCamera: null as SavedCamera3DState | null,
     assemblyCamera: null as SavedCamera3DState | null,
     drawingCamera: null as SavedDrawingCameraState | null,
@@ -1245,6 +1249,9 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
             position: [cam.position[0], cam.position[1], cam.position[2]],
             target: [cam.target[0], cam.target[1], cam.target[2]],
             ...(cam.projection ? { projection: cam.projection } : {}),
+            ...(cam.orthoHalfHeight !== undefined
+              ? { orthoHalfHeight: cam.orthoHalfHeight }
+              : {}),
           }
         : null,
     });
@@ -1257,6 +1264,9 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
             position: [cam.position[0], cam.position[1], cam.position[2]],
             target: [cam.target[0], cam.target[1], cam.target[2]],
             ...(cam.projection ? { projection: cam.projection } : {}),
+            ...(cam.orthoHalfHeight !== undefined
+              ? { orthoHalfHeight: cam.orthoHalfHeight }
+              : {}),
           }
         : null,
     });
@@ -3834,6 +3844,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       mode: 'cut-editor',
       activeCursorLine: 1,
       cutPreviewExploded: true,
+      projectLoadId: nextProjectLoadId++,
       cutEditorCamera: null,
       assemblyCamera: null,
       drawingCamera: null,

@@ -6439,7 +6439,8 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await expect(page.getByTestId('cut-diagnostics-banner')).toHaveCount(0);
     const warningsBar = page.getByTestId('cut-warnings-bar');
     await expect(warningsBar).toBeVisible();
-    await expect(warningsBar).toContainText(/Shop Warnings/i);
+    await expect(warningsBar).toContainText(/Warnings/i);
+    await expect(warningsBar).not.toContainText(/Shop Warnings/i);
 
     // Verify CodeMirror `lintGutter()` displays lint marker icons in the gutter
     const lintMarkers = page.locator('[data-testid="cut-dsl-editor"] .cm-gutter-lint .cm-lint-marker');
@@ -6834,6 +6835,304 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     );
     expect(await tipCards.count()).toBeGreaterThanOrEqual(1);
     await expect(tipCards.first()).toBeVisible();
+
+    await tracker.assertClean(page);
+  });
+
+  test('Journey 25: Preferences modal, Cut Editor cleanup, per-mode camera restoration, Drawing S1 labels & Delete constraint', async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const tracker = await attachErrorTrackers(page);
+    await page.goto('/');
+
+    // ------------------------------------------------------------------
+    // 1. Cut Editor UI Cleanup: no "Imperial" button, no "DSL" pill,
+    //    no offcuts list below Resulting Parts, and "Warning"/"Warnings" label
+    // ------------------------------------------------------------------
+    await expect(page.getByTestId('cut-dsl-editor')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineCutPreviewTest));
+
+    // Top bar replaces old Imperial/Kerf pill with Preferences gear button
+    const header = page.locator('header');
+    await expect(header.getByRole('button', { name: /Imperial/i })).toHaveCount(0);
+    const prefsBtn = page.getByTestId('preferences-button');
+    await expect(prefsBtn).toBeVisible();
+    await expect(prefsBtn).toHaveAttribute('aria-label', 'Preferences');
+
+    // No "DSL" badge next to the "Cut Script" heading
+    const cutEditorSection = page.locator('section[aria-label="Cut Editor"]');
+    await expect(
+      cutEditorSection.locator('span', { hasText: /^DSL$/ }),
+    ).toHaveCount(0);
+
+    // Default Sawhorse has discarded trim/stock offcuts in 3D preview,
+    // but the Resulting Parts tray shows ONLY the 3 kept parts (no offcuts list)
+    const tray = page.getByTestId('resulting-parts-tray');
+    await expect(tray).toContainText('Resulting Parts (3)');
+    await expect(tray.locator('button')).toHaveCount(3);
+    await expect(tray).not.toContainText(/offcut/i);
+
+    // Load a script with a kerf-sensitive remainder and a single 50° miter warning
+    const prefTestScript = [
+      'stock 2x3 36"',
+      'trim left 1/4"',
+      'crosscut 12" as rail_a',
+      'crosscut 12" as rail_b, tail_piece',
+      'stock 2x3 36"',
+      'trim left 1/4"',
+      'crosscut 14" miter 50 as steep_rail, steep_rem',
+    ].join('\n');
+    await replaceCodeMirrorContent(page, prefTestScript);
+
+    // tail_piece = 36 - 1/4 (trim) - 12 - 12 - 2 * kerf = 11 1/2" at 1/8" kerf
+    await expect(page.getByTestId('part-chip-tail_piece')).toContainText(
+      '11 1/2"',
+    );
+    const warningsBar = page.getByTestId('cut-warnings-bar');
+    await expect(warningsBar).toBeVisible();
+    await expect(warningsBar).toContainText('1 Warning');
+    await expect(warningsBar).not.toContainText(/Shop Warning/i);
+
+    // ------------------------------------------------------------------
+    // 2. Preferences Modal: kerf update, Max Miter Angle live clear, Reset to Defaults
+    // ------------------------------------------------------------------
+    await prefsBtn.click();
+    const prefsModal = page.getByTestId('preferences-modal');
+    await expect(prefsModal).toBeVisible();
+    await expect(prefsModal).toHaveAttribute('role', 'dialog');
+    await expect(prefsModal).toHaveAttribute('aria-modal', 'true');
+    await expect(prefsModal).toContainText('Project Settings');
+    await expect(prefsModal).toContainText('Saved with this project');
+    await expect(prefsModal).toContainText('Shop Tool Limits');
+    await expect(prefsModal).toContainText(
+      'Saved in this browser for all projects',
+    );
+
+    await maybeCaptureScreenshot(page, 'preferences-modal.png');
+
+    // Change project kerf to 1/4" -> tail_piece immediately drops from 11 1/2" to 11 1/4"
+    const kerfInput = page.getByTestId('pref-kerf-input');
+    await kerfInput.fill('1/4"');
+    await kerfInput.blur();
+    await expect(page.getByTestId('part-chip-tail_piece')).toContainText(
+      '11 1/4"',
+    );
+
+    // Restore 1/8" via preset pill inside Project Settings -> tail_piece returns to 11 1/2"
+    await prefsModal
+      .locator('section')
+      .first()
+      .getByRole('button', { name: '1/8"' })
+      .click();
+    await expect(page.getByTestId('part-chip-tail_piece')).toContainText(
+      '11 1/2"',
+    );
+
+    // Raise Max Miter Angle from 45 to 60 -> 50° miter warning clears live!
+    const miterMaxInput = page.getByTestId('pref-miter-max');
+    await expect(miterMaxInput).toHaveValue('45');
+    await miterMaxInput.fill('60');
+    await expect(warningsBar).toHaveCount(0);
+
+    // Click "Reset Shop Limits to Defaults" -> Max Miter Angle returns to 45 and 50° warning returns!
+    await page.getByTestId('pref-reset-defaults').click();
+    await expect(miterMaxInput).toHaveValue('45');
+    await expect(warningsBar).toBeVisible();
+    await expect(warningsBar).toContainText('1 Warning');
+
+    // Close Preferences modal with Escape
+    await page.keyboard.press('Escape');
+    await expect(prefsModal).toHaveCount(0);
+
+    // ------------------------------------------------------------------
+    // 3. Per-Mode Camera Restoration across Cut Editor -> Assembly -> Drawing -> Back
+    // ------------------------------------------------------------------
+    // 3a. Cut Editor: orbit to a distinct camera angle and record exact pose
+    await page.evaluate(() => {
+      window.__knifelineCutPreviewTest!.orbitBy(0.75, 0.45);
+    });
+    const cutCamBefore = await page.evaluate(() =>
+      window.__knifelineCutPreviewTest!.getCameraState(),
+    );
+
+    // 3b. Switch to Assembly: orbit to a distinct pose + switch to Orthographic projection
+    await page.getByTestId('mode-tab-assembly').click();
+    await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineAssemblyTest));
+    await waitForAssemblyCameraSettled(page);
+
+    await page.evaluate(() => {
+      window.__knifelineAssemblyTest!.orbitBy(0.85, -0.2);
+    });
+    await page.getByTestId('projection-ortho').click();
+    const asmCamBefore = await page.evaluate(() =>
+      window.__knifelineAssemblyTest!.getCameraState(),
+    );
+    expect(asmCamBefore.projection).toBe('orthographic');
+
+    // 3c. Switch to Drawing: zoom & pan to a non-default view and record exact pan/zoom
+    await page.getByTestId('mode-tab-drawing').click();
+    await expect(page.getByTestId('drawing-canvas')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineDrawingTest));
+
+    const drawingSvg = page.getByTestId('drawing-canvas');
+    const svgBox = await drawingSvg.boundingBox();
+    expect(svgBox).not.toBeNull();
+    // Cursor-centered wheel zoom at an off-center point changes both pxPerInch and panX/panY
+    await page.mouse.move(svgBox!.x + svgBox!.width * 0.72, svgBox!.y + svgBox!.height * 0.3);
+    await page.mouse.wheel(0, -320);
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    const drawViewBefore = await page.evaluate(
+      () => window.__knifelineDrawingTest!.getState().view,
+    );
+    expect(drawViewBefore.pxPerInch).toBeGreaterThan(22);
+    expect(Math.abs(drawViewBefore.panX)).toBeGreaterThan(0.5);
+
+    // 3d. Switch back to Cut Editor -> exact previous 3D camera restored!
+    await page.getByTestId('mode-tab-cut-editor').click();
+    await expect(page.getByTestId('cut-preview-viewport')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineCutPreviewTest));
+    const cutCamAfter = await page.evaluate(() =>
+      window.__knifelineCutPreviewTest!.getCameraState(),
+    );
+    expect(cutCamAfter.position.x).toBeCloseTo(cutCamBefore.position.x, 1);
+    expect(cutCamAfter.position.y).toBeCloseTo(cutCamBefore.position.y, 1);
+    expect(cutCamAfter.position.z).toBeCloseTo(cutCamBefore.position.z, 1);
+    expect(cutCamAfter.target.x).toBeCloseTo(cutCamBefore.target.x, 1);
+    expect(cutCamAfter.target.y).toBeCloseTo(cutCamBefore.target.y, 1);
+    expect(cutCamAfter.target.z).toBeCloseTo(cutCamBefore.target.z, 1);
+
+    // 3e. Switch back to Assembly -> exact previous 3D camera + Orthographic projection restored!
+    await page.getByTestId('mode-tab-assembly').click();
+    await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineAssemblyTest));
+    await expect(page.getByTestId('projection-ortho')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    const asmCamAfter = await page.evaluate(() =>
+      window.__knifelineAssemblyTest!.getCameraState(),
+    );
+    expect(asmCamAfter.projection).toBe('orthographic');
+    expect(asmCamAfter.position[0]).toBeCloseTo(asmCamBefore.position[0], 1);
+    expect(asmCamAfter.position[1]).toBeCloseTo(asmCamBefore.position[1], 1);
+    expect(asmCamAfter.position[2]).toBeCloseTo(asmCamBefore.position[2], 1);
+    expect(asmCamAfter.target[0]).toBeCloseTo(asmCamBefore.target[0], 1);
+    expect(asmCamAfter.target[1]).toBeCloseTo(asmCamBefore.target[1], 1);
+    expect(asmCamAfter.target[2]).toBeCloseTo(asmCamBefore.target[2], 1);
+
+    // 3f. Switch back to Drawing -> exact previous pan/zoom restored!
+    await page.getByTestId('mode-tab-drawing').click();
+    await expect(page.getByTestId('drawing-canvas')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineDrawingTest));
+    const drawViewAfter = await page.evaluate(
+      () => window.__knifelineDrawingTest!.getState().view,
+    );
+    expect(drawViewAfter.panX).toBeCloseTo(drawViewBefore.panX, 1);
+    expect(drawViewAfter.panY).toBeCloseTo(drawViewBefore.panY, 1);
+    expect(drawViewAfter.pxPerInch).toBeCloseTo(drawViewBefore.pxPerInch, 1);
+
+    // ------------------------------------------------------------------
+    // 4. Drawing Mode: S1/S2 line labels (never L1) + Delete/Backspace constraint deletion
+    // ------------------------------------------------------------------
+    // Reset Drawing view to Home so the rectangle sits cleanly in the canvas center
+    await page.keyboard.press('0');
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+
+    const toScreen = (wx: number, wy: number) =>
+      page.evaluate(
+        ({ x, y }) => window.__knifelineDrawingTest!.worldToScreen(x, y),
+        { x: wx, y: wy },
+      );
+
+    // Draw a rectangle (`R`) -> creates 4 lines S1..S4 with Horizontal/Vertical constraints
+    await page.keyboard.press('r');
+    const r1 = await toScreen(-8, -5);
+    const r2 = await toScreen(8, 5);
+    await page.mouse.click(r1.x, r1.y);
+    await page.mouse.click(r2.x, r2.y);
+
+    const drawState = await page.evaluate(() =>
+      window.__knifelineDrawingTest!.getState(),
+    );
+    expect(drawState.lines.length).toBe(4);
+    expect(drawState.constraints.length).toBeGreaterThanOrEqual(4);
+
+    // Sidebar constraint rows label segments as S1, S2, S3, S4 — never L1
+    const sidebar = page.locator('aside');
+    await expect(sidebar).toContainText('S1');
+    await expect(sidebar).toContainText('S2');
+    await expect(sidebar).not.toContainText(/\bL1\b/);
+    await expect(sidebar).not.toContainText(/\bL2\b/);
+
+    // Clear the 4-line rectangle selection (`Escape`), then click S1 in Select mode
+    // -> inspector displays "Line S1" (never "Line L1")
+    await page.keyboard.press('v');
+    await page.keyboard.press('Escape');
+    const s1Pick = await page.evaluate(() => {
+      const st = window.__knifelineDrawingTest!.getState();
+      const ln = st.lines[0];
+      const p1 = st.points.find((p) => p.id === ln.p1Id)!;
+      const p2 = st.points.find((p) => p.id === ln.p2Id)!;
+      return window.__knifelineDrawingTest!.worldToScreen(
+        p1.x + (p2.x - p1.x) * 0.25,
+        p1.y + (p2.y - p1.y) * 0.25,
+      );
+    });
+    await page.mouse.click(s1Pick.x, s1Pick.y);
+    await expect(sidebar).toContainText('Line S1');
+    await expect(sidebar).not.toContainText('Line L1');
+
+    await maybeCaptureScreenshot(page, 'drawing-s1-labels.png');
+
+    // Select a constraint in the sidebar and press `Delete` -> deletes that constraint
+    const countBeforeDelete = drawState.constraints.length;
+    const firstConstraintId = drawState.constraints[0].id;
+    const secondConstraintId = drawState.constraints[1].id;
+
+    await page
+      .getByTestId(`drawing-constraint-row-${firstConstraintId}`)
+      .click();
+    await expect(
+      page.getByTestId(`drawing-constraint-row-${firstConstraintId}`),
+    ).toHaveAttribute('data-selected', 'true');
+    await page.keyboard.press('Delete');
+    await expect(
+      page.getByTestId(`drawing-constraint-row-${firstConstraintId}`),
+    ).toHaveCount(0);
+
+    const afterDeleteCount = await page.evaluate(
+      () => window.__knifelineDrawingTest!.getState().constraints.length,
+    );
+    expect(afterDeleteCount).toBe(countBeforeDelete - 1);
+
+    // Select another constraint and press `Backspace` -> deletes it too!
+    await page
+      .getByTestId(`drawing-constraint-row-${secondConstraintId}`)
+      .click();
+    await expect(
+      page.getByTestId(`drawing-constraint-row-${secondConstraintId}`),
+    ).toHaveAttribute('data-selected', 'true');
+    await page.keyboard.press('Backspace');
+    await expect(
+      page.getByTestId(`drawing-constraint-row-${secondConstraintId}`),
+    ).toHaveCount(0);
+
+    const afterBackspaceCount = await page.evaluate(
+      () => window.__knifelineDrawingTest!.getState().constraints.length,
+    );
+    expect(afterBackspaceCount).toBe(countBeforeDelete - 2);
 
     await tracker.assertClean(page);
   });

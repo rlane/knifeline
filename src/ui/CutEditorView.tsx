@@ -523,9 +523,12 @@ export function CutEditorView() {
   const drawingSolveStatus = useProjectStore((s) => s.drawingSolve.status);
   const activeCursorLine = useProjectStore((s) => s.activeCursorLine);
   const cutPreviewExploded = useProjectStore((s) => s.cutPreviewExploded);
+  const projectLoadId = useProjectStore((s) => s.projectLoadId);
+  const cutEditorCamera = useProjectStore((s) => s.cutEditorCamera);
 
   const setActiveCursorLine = useProjectStore((s) => s.setActiveCursorLine);
   const setCutPreviewExploded = useProjectStore((s) => s.setCutPreviewExploded);
+  const setCutEditorCamera = useProjectStore((s) => s.setCutEditorCamera);
   const muteLintRule = useProjectStore((s) => s.muteLintRule);
   const unmuteAllLintRules = useProjectStore((s) => s.unmuteAllLintRules);
 
@@ -539,6 +542,8 @@ export function CutEditorView() {
   const viewportHostRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<CutPreviewScene | null>(null);
   const lastCursorLineRef = useRef<number>(activeCursorLine);
+  const activeLoadIdRef = useRef<number>(projectLoadId);
+  const prevCutEditorCameraRef = useRef(cutEditorCamera);
 
   const jumpToLine = useCallback((lineNumber: number, focusEditor: boolean) => {
     const view = editorViewRef.current;
@@ -690,6 +695,9 @@ export function CutEditorView() {
     const host = viewportHostRef.current;
     if (!host) return;
 
+    const initialState = useProjectStore.getState();
+    activeLoadIdRef.current = initialState.projectLoadId;
+
     const scene = new CutPreviewScene({
       container: host,
       onSelectPart: (partId: string | null, info: SelectedPartInfo | null) => {
@@ -698,34 +706,52 @@ export function CutEditorView() {
           jumpToLine(info.cutLine, false);
         }
       },
+      onCameraChange: (cam) => {
+        setCutEditorCamera(cam);
+      },
     });
     sceneRef.current = scene;
 
-    const {
-      evaluation: initialEval,
-      activeCursorLine: initialLine,
-      cutPreviewExploded: initialExploded,
-    } = useProjectStore.getState();
-    scene.update(initialEval, initialLine, initialExploded, null);
+    if (initialState.cutEditorCamera) {
+      scene.restoreCameraState(initialState.cutEditorCamera);
+    }
+
+    scene.update(
+      initialState.evaluation,
+      initialState.activeCursorLine,
+      initialState.cutPreviewExploded,
+      null,
+    );
 
     return () => {
+      const currentState = useProjectStore.getState();
+      if (currentState.projectLoadId === activeLoadIdRef.current) {
+        currentState.setCutEditorCamera(scene.getCameraState());
+      }
       scene.dispose();
       sceneRef.current = null;
     };
-  }, [jumpToLine]);
+  }, [jumpToLine, setCutEditorCamera]);
 
-  // Partition preview parts into kept named parts and discarded/offcut pieces
-  const { keptParts, offcutParts } = useMemo(() => {
-    const kept: ConvexPart[] = [];
-    const offcuts: ConvexPart[] = [];
-    for (const part of evaluation.previewParts) {
-      if (part.discarded) {
-        offcuts.push(part);
-      } else {
-        kept.push(part);
+  // Re-frame cleanly when a new/opened/gallery project loads or camera is explicitly cleared
+  useEffect(() => {
+    const projectChanged = projectLoadId !== activeLoadIdRef.current;
+    const cameraCleared =
+      prevCutEditorCameraRef.current !== null && cutEditorCamera === null;
+    prevCutEditorCameraRef.current = cutEditorCamera;
+    if (projectChanged || cameraCleared) {
+      activeLoadIdRef.current = projectLoadId;
+      const scene = sceneRef.current;
+      if (scene) {
+        scene.clearInitialFramed();
+        scene.resetView({ animate: false, silent: true });
       }
     }
-    return { keptParts: kept, offcutParts: offcuts };
+  }, [projectLoadId, cutEditorCamera]);
+
+  // Partition preview parts into kept named parts
+  const keptParts = useMemo(() => {
+    return evaluation.previewParts.filter((part) => !part.discarded);
   }, [evaluation.previewParts]);
 
   // Resolve currently selected part against the latest evaluation
@@ -846,9 +872,6 @@ export function CutEditorView() {
             <h2 className="text-xs font-semibold tracking-tight text-[#E6E8EC]">
               Cut Script
             </h2>
-            <span className="rounded border border-[#2E3440] bg-[#181B20] px-1.5 py-0.5 font-mono text-[10px] text-[#9AA2B1]">
-              DSL
-            </span>
           </div>
           <button
             type="button"
@@ -967,7 +990,7 @@ export function CutEditorView() {
           </div>
         )}
 
-        {/* Collapsible Shop Warnings & Tips Bar */}
+        {/* Collapsible Warnings & Tips Bar */}
         {(advisoryDiagnostics.length > 0 || mutedCount > 0) && (
           <div
             data-testid="cut-warnings-bar"
@@ -996,7 +1019,7 @@ export function CutEditorView() {
                     >
                       {[
                         warningCount > 0
-                          ? `${warningCount} ${warningCount === 1 ? 'Shop Warning' : 'Shop Warnings'}`
+                          ? `${warningCount} ${warningCount === 1 ? 'Warning' : 'Warnings'}`
                           : null,
                         infoCount > 0
                           ? `${infoCount} ${infoCount === 1 ? 'Tip' : 'Tips'}`
@@ -1008,7 +1031,7 @@ export function CutEditorView() {
                   </>
                 ) : (
                   <span className="truncate text-[#9AA2B1]">
-                    Shop checks
+                    Warnings
                   </span>
                 )}
               </div>
@@ -1164,34 +1187,6 @@ export function CutEditorView() {
                   </button>
                 );
               })}
-            </div>
-          )}
-
-          {/* Muted Discarded / Offcut Pieces */}
-          {offcutParts.length > 0 && (
-            <div className="mt-2.5 border-t border-[#2E3440]/60 pt-2">
-              <div className="flex flex-wrap gap-1.5">
-                {offcutParts.map((part) => {
-                  const isSelected = effectiveSelectedId === part.id;
-                  const label = formatOffcutDisplayName(part);
-                  const lengthLabel = formatInches(part.dimensions.length);
-                  return (
-                    <button
-                      key={part.id}
-                      type="button"
-                      onClick={() => handleSelectChip(part)}
-                      title="Discarded offcut (excluded from Assembly Parts Library)"
-                      className={`cursor-pointer rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors ${
-                        isSelected
-                          ? 'border-[#E08E45]/80 bg-[#E08E45]/12 text-[#D9B07E]'
-                          : 'border-[#2E3440]/70 bg-[#181B20]/80 text-[#7B8494] hover:border-[#3E4656] hover:text-[#9AA2B1]'
-                      }`}
-                    >
-                      {label} ({lengthLabel})
-                    </button>
-                  );
-                })}
-              </div>
             </div>
           )}
         </div>

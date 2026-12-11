@@ -175,6 +175,8 @@ export interface SavedCamera3DState {
   position: [number, number, number];
   target: [number, number, number];
   projection?: 'perspective' | 'orthographic';
+  /** Effective orthographic frustum half-height in world inches (preserved across Ortho zoom) */
+  orthoHalfHeight?: number;
 }
 
 export interface SavedDrawingCameraState {

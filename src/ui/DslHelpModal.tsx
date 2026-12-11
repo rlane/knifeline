@@ -445,7 +445,7 @@ export function DslHelpModal({ open, onClose }: DslHelpModalProps) {
               </p>
               <p>
                 <strong className="font-semibold text-[#E6E8EC]">
-                  Comments (<code className="font-mono text-[#6A7485]">#</code>) &amp; Shop Warnings:
+                  Comments (<code className="font-mono text-[#6A7485]">#</code>) &amp; Warnings:
                 </strong>{' '}
                 Everything from <code className="font-mono text-[#6A7485]">#</code> to the end of
                 the line is ignored, as are blank lines. The Cut Editor also runs live safety,
@@ -454,7 +454,7 @@ export function DslHelpModal({ open, onClose }: DslHelpModalProps) {
                 <code className="rounded bg-[#181B20] px-1.5 py-0.5 font-mono text-[#E6E8EC]">
                   # knifeline-ignore
                 </code>{' '}
-                to mute all shop warnings on a line, or{' '}
+                to mute all warnings on a line, or{' '}
                 <code className="rounded bg-[#181B20] px-1.5 py-0.5 font-mono text-[#E6E8EC]">
                   # knifeline-ignore &lt;rule-code&gt;
                 </code>{' '}

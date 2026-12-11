@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
-import { formatInches, tryParseLength } from '../dsl/units';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useProjectStore } from '../store/projectStore';
 import type { AppMode } from '../types';
+import { PreferencesModal } from './PreferencesModal';
 
 interface ModeTab {
   id: AppMode;
@@ -16,12 +16,6 @@ const MODE_TABS: ModeTab[] = [
   { id: 'cut-list', label: 'Cut List & PDF', shortcut: 'L' },
 ];
 
-const KERF_PRESETS: Array<{ label: string; value: number }> = [
-  { label: '1/8"', value: 0.125 },
-  { label: '3/32"', value: 0.09375 },
-  { label: '1/16"', value: 0.0625 },
-];
-
 export interface TopBarProps {
   onOpenGallery?: () => void;
 }
@@ -33,11 +27,9 @@ export function TopBar({ onOpenGallery }: TopBarProps = {}) {
   const autosaveStatus = useProjectStore((s) => s.autosaveStatus);
   const pendingReconnect = useProjectStore((s) => s.pendingReconnect);
   const mode = useProjectStore((s) => s.mode);
-  const kerf = useProjectStore((s) => s.settings.kerf);
 
   const setProjectName = useProjectStore((s) => s.setProjectName);
   const setMode = useProjectStore((s) => s.setMode);
-  const setKerf = useProjectStore((s) => s.setKerf);
   const openProject = useProjectStore((s) => s.openProject);
   const saveProject = useProjectStore((s) => s.saveProject);
   const newProject = useProjectStore((s) => s.newProject);
@@ -51,11 +43,8 @@ export function TopBar({ onOpenGallery }: TopBarProps = {}) {
   const titleInputRef = useRef<HTMLInputElement | null>(null);
 
   const [confirmNewOpen, setConfirmNewOpen] = useState(false);
-
-  const [kerfOpen, setKerfOpen] = useState(false);
-  const [customKerfInput, setCustomKerfInput] = useState('');
-  const [customKerfError, setCustomKerfError] = useState<string | null>(null);
-  const kerfPopoverRef = useRef<HTMLDivElement | null>(null);
+  const [prefsOpen, setPrefsOpen] = useState(false);
+  const closePrefs = useCallback(() => setPrefsOpen(false), []);
 
   useEffect(() => {
     setTitleDraft(name);
@@ -67,31 +56,6 @@ export function TopBar({ onOpenGallery }: TopBarProps = {}) {
       titleInputRef.current?.select();
     }
   }, [editingTitle]);
-
-  useEffect(() => {
-    if (!kerfOpen) return;
-    const handlePointerDown = (event: MouseEvent) => {
-      if (
-        kerfPopoverRef.current &&
-        !kerfPopoverRef.current.contains(event.target as Node)
-      ) {
-        setKerfOpen(false);
-      }
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        setKerfOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [kerfOpen]);
 
   useEffect(() => {
     if (!confirmNewOpen) return;
@@ -129,34 +93,6 @@ export function TopBar({ onOpenGallery }: TopBarProps = {}) {
       setTitleDraft(name);
     }
     setEditingTitle(false);
-  };
-
-  const handleOpenKerfPopover = () => {
-    setCustomKerfInput(formatInches(kerf, 32));
-    setCustomKerfError(null);
-    setKerfOpen((prev) => !prev);
-  };
-
-  const handleSelectKerfPreset = (value: number) => {
-    setKerf(value);
-    setCustomKerfInput(formatInches(value, 32));
-    setCustomKerfError(null);
-    setKerfOpen(false);
-  };
-
-  const handleApplyCustomKerf = () => {
-    const parsed = tryParseLength(customKerfInput);
-    if (!parsed.ok) {
-      setCustomKerfError(parsed.error);
-      return;
-    }
-    if (!Number.isFinite(parsed.value) || parsed.value <= 0 || parsed.value >= 1) {
-      setCustomKerfError('Kerf must be between 0" and 1".');
-      return;
-    }
-    setKerf(parsed.value);
-    setCustomKerfError(null);
-    setKerfOpen(false);
   };
 
   return (
@@ -402,94 +338,40 @@ export function TopBar({ onOpenGallery }: TopBarProps = {}) {
         })}
       </nav>
 
-      {/* Right: Units & Kerf settings pill + popover */}
-      <div className="relative flex shrink-0 items-center gap-2" ref={kerfPopoverRef}>
+      {/* Right: Preferences gear button */}
+      <div className="relative flex shrink-0 items-center gap-2">
         <button
           type="button"
-          onClick={handleOpenKerfPopover}
-          aria-expanded={kerfOpen}
+          data-testid="preferences-button"
+          aria-label="Preferences"
+          title="Preferences"
+          aria-expanded={prefsOpen}
           aria-haspopup="dialog"
-          className="cursor-pointer rounded-md bg-[#181B20] px-3 py-1 text-xs font-medium text-[#E6E8EC] ring-1 ring-[#2E3440] transition-colors hover:ring-[#E08E45]"
+          onClick={() => setPrefsOpen(true)}
+          className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md bg-[#181B20] text-[#9AA2B1] ring-1 ring-[#2E3440] transition-colors hover:bg-[#262B34] hover:text-[#E6E8EC] hover:ring-[#E08E45]"
         >
-          Imperial (in) · Kerf {formatInches(kerf, 32)}
-        </button>
-
-        {kerfOpen && (
-          <div
-            role="dialog"
-            aria-label="Project Kerf Settings"
-            className="absolute top-10 right-0 z-50 w-64 rounded-lg border border-[#2E3440] bg-[#20242B] p-3 shadow-xl"
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 20 20"
+            className="h-4 w-4"
+            fill="none"
           >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-[#E6E8EC]">
-                Saw Blade Kerf
-              </span>
-              <span className="font-mono text-[11px] text-[#9AA2B1]">
-                {kerf.toFixed(4)}&quot;
-              </span>
-            </div>
-
-            <div className="mt-2 grid grid-cols-3 gap-1.5">
-              {KERF_PRESETS.map((preset) => {
-                const selected = Math.abs(kerf - preset.value) < 1e-5;
-                return (
-                  <button
-                    key={preset.label}
-                    type="button"
-                    onClick={() => handleSelectKerfPreset(preset.value)}
-                    className={`cursor-pointer rounded px-2 py-1 font-mono text-xs font-medium transition-colors ${
-                      selected
-                        ? 'bg-[#E08E45] text-[#181B20]'
-                        : 'bg-[#181B20] text-[#E6E8EC] ring-1 ring-[#2E3440] hover:ring-[#E08E45]'
-                    }`}
-                  >
-                    {preset.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="mt-3">
-              <label
-                htmlFor="custom-kerf-input"
-                className="block text-[11px] text-[#9AA2B1]"
-              >
-                Custom kerf (fraction or decimal)
-              </label>
-              <div className="mt-1 flex gap-1.5">
-                <input
-                  id="custom-kerf-input"
-                  type="text"
-                  value={customKerfInput}
-                  onChange={(e) => {
-                    setCustomKerfInput(e.target.value);
-                    setCustomKerfError(null);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      handleApplyCustomKerf();
-                    }
-                  }}
-                  placeholder='e.g. 3/32" or 0.125'
-                  className="w-full rounded bg-[#181B20] px-2 py-1 font-mono text-xs text-[#E6E8EC] ring-1 ring-[#2E3440] focus:ring-[#E08E45] focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={handleApplyCustomKerf}
-                  className="cursor-pointer rounded bg-[#E08E45] px-2.5 py-1 text-xs font-medium text-[#181B20] hover:bg-[#EA9E59]"
-                >
-                  Apply
-                </button>
-              </div>
-              {customKerfError && (
-                <p className="mt-1 text-[11px] text-rose-400">
-                  {customKerfError}
-                </p>
-              )}
-            </div>
-          </div>
-        )}
+            <path
+              d="M10 12.6a2.6 2.6 0 1 0 0-5.2 2.6 2.6 0 0 0 0 5.2Z"
+              stroke="currentColor"
+              strokeWidth="1.5"
+            />
+            <path
+              d="M16.2 10c0-.4-.03-.8-.1-1.18l1.6-1.24-1.5-2.6-1.9.76a6.4 6.4 0 0 0-2.04-1.18L11.96 2.5h-3.9l-.3 2.06a6.4 6.4 0 0 0-2.04 1.18l-1.9-.76-1.5 2.6 1.6 1.24c-.07.38-.1.78-.1 1.18s.03.8.1 1.18l-1.6 1.24 1.5 2.6 1.9-.76c.6.5 1.3.9 2.04 1.18l.3 2.06h3.9l.3-2.06c.74-.28 1.44-.68 2.04-1.18l1.9.76 1.5-2.6-1.6-1.24c.07-.38.1-.78.1-1.18Z"
+              stroke="currentColor"
+              strokeWidth="1.4"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </button>
       </div>
+
+      <PreferencesModal open={prefsOpen} onClose={closePrefs} />
 
       {confirmNewOpen && (
         <div

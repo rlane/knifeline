@@ -7200,4 +7200,363 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
 
     await tracker.assertClean(page);
   });
+
+  test('Journey 26: Assembly Fix constraint & Right-Click Picking Menu with 3D normal arrow preview', async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const tracker = await attachErrorTrackers(page);
+    await page.goto('/');
+
+    // Enter Assembly View on default Sawhorse
+    await page.getByTestId('mode-tab-assembly').click();
+    await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineAssemblyTest));
+    const assemblyCanvas = page.locator(
+      '[data-testid="assembly-viewport"] canvas',
+    );
+    await assertCanvasHasRenderedPixels(page, assemblyCanvas);
+    await waitForAssemblyCameraSettled(page);
+
+    const pickBestFace = async (
+      instanceId: string,
+      prefer: 'top' | 'front' | 'right',
+    ) => {
+      const result = await page.evaluate(
+        ({ id, pref }) => {
+          const helper = window.__knifelineAssemblyTest!;
+          const faces = helper.listFaces(id);
+          let best = faces[0];
+          let bestScore = -Infinity;
+          for (const f of faces) {
+            const score =
+              pref === 'top'
+                ? f.normal.y * 2 + f.normal.z * 0.2
+                : pref === 'front'
+                  ? f.normal.z * 2 + f.normal.y * 0.2
+                  : f.normal.x * 2 + f.normal.z * 0.3;
+            if (score > bestScore) {
+              bestScore = score;
+              best = f;
+            }
+          }
+          const pt = best ? helper.projectFaceToScreen(id, best.id) : null;
+          return best && pt ? { face: best, pt } : null;
+        },
+        { id: instanceId, pref: prefer },
+      );
+      expect(result).not.toBeNull();
+      return result!;
+    };
+
+    // ------------------------------------------------------------------
+    // 1. Fix Constraint: Inspector toggle, K -> I tool, 3D hover highlight,
+    //    and anchor replay semantics (stationary on constraint replay, yet
+    //    manually movable with dependent constrained parts following!)
+    // ------------------------------------------------------------------
+    const beamTop = await pickBestFace(TOP_CROSSMEMBER_ID, 'top');
+    await page.mouse.click(beamTop.pt.x, beamTop.pt.y);
+    const selectedId = await page.evaluate(() =>
+      window.__knifelineAssemblyTest!.getSelectedInstanceId(),
+    );
+    expect(selectedId).toBe(TOP_CROSSMEMBER_ID);
+
+    const fixToggle = page.getByTestId('inspector-fix-toggle');
+    await expect(fixToggle).toBeVisible();
+    await expect(fixToggle).toHaveAttribute('aria-pressed', 'false');
+    await expect(fixToggle).toContainText('Fix Position');
+
+    await fixToggle.click();
+    await expect(fixToggle).toHaveAttribute('aria-pressed', 'true');
+    await expect(fixToggle).toHaveAttribute('data-fixed', 'true');
+    await expect(fixToggle).toContainText('Fixed');
+
+    // Constraints sidebar displays the Fix row without a Swap Direction button
+    const constraintRows = page.getByTestId('assembly-constraint-row');
+    await expect(constraintRows).toHaveCount(1);
+    await expect(constraintRows.first()).toHaveAttribute(
+      'data-constraint-kind',
+      'fix',
+    );
+    await expect(constraintRows.first()).toContainText('Fix');
+    await expect(
+      constraintRows
+        .first()
+        .getByRole('button', { name: 'Swap constraint direction' }),
+    ).toHaveCount(0);
+
+    // Hovering the Fix row highlights the anchored part in 3D
+    await constraintRows.first().hover();
+    const fixHighlightCount = await page.evaluate(() =>
+      window.__knifelineAssemblyTest!.getConstraintHighlightCount(),
+    );
+    expect(fixHighlightCount).toBeGreaterThan(0);
+    await page.mouse.move(10, 10);
+
+    // Test K -> I keyboard shortcut to toggle Fix on leg #4 and back off
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('k');
+    const fixToolBtn = page.getByTestId('tool-fix');
+    await expect(fixToolBtn).toBeVisible();
+    await page.keyboard.press('i');
+    await expect(fixToolBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('assembly-tool-hint')).toContainText(
+      'Fix: click a part to toggle anchor lock',
+    );
+
+    const leg4Front = await pickBestFace(LEG_B2_ID, 'front');
+    await page.mouse.click(leg4Front.pt.x, leg4Front.pt.y);
+    await expect(constraintRows).toHaveCount(2);
+
+    // Re-trigger K -> I and click leg #4 again to unfix it
+    await page.keyboard.press('k');
+    await page.keyboard.press('i');
+    await page.mouse.click(leg4Front.pt.x, leg4Front.pt.y);
+    await expect(constraintRows).toHaveCount(1);
+
+    // Add a permanent Flush constraint picking FIXED crossmember #2 FIRST (source)
+    // and unfixed crossmember #3 (web) SECOND (target): fixed part MUST remain stationary!
+    const WEB_CROSSMEMBER_ID = '41786fce-ead8-4879-8a7c-bcf0b78103f3';
+    const beamPosBefore = await page.evaluate(
+      (id: string) =>
+        window.__knifelineAssemblyTest!.getDisplayedPosition(id)!,
+      TOP_CROSSMEMBER_ID,
+    );
+
+    const beamRight = await pickBestFace(TOP_CROSSMEMBER_ID, 'right');
+    const webRight = await pickBestFace(WEB_CROSSMEMBER_ID, 'right');
+    await page.keyboard.press('k');
+    await page.keyboard.press('f');
+    await page.mouse.click(beamRight.pt.x, beamRight.pt.y);
+    await page.mouse.click(webRight.pt.x, webRight.pt.y);
+    await expect(constraintRows).toHaveCount(2);
+
+    const beamPosAfterConstraint = await page.evaluate(
+      (id: string) =>
+        window.__knifelineAssemblyTest!.getDisplayedPosition(id)!,
+      TOP_CROSSMEMBER_ID,
+    );
+    const webPosAfterConstraint = await page.evaluate(
+      (id: string) =>
+        window.__knifelineAssemblyTest!.getDisplayedPosition(id)!,
+      WEB_CROSSMEMBER_ID,
+    );
+    expect(beamPosAfterConstraint.x).toBeCloseTo(beamPosBefore.x, 3);
+    expect(beamPosAfterConstraint.y).toBeCloseTo(beamPosBefore.y, 3);
+    expect(beamPosAfterConstraint.z).toBeCloseTo(beamPosBefore.z, 3);
+
+    // Re-select fixed crossmember #2 so Inspector displays Fixed state, then capture screenshot
+    await page.mouse.click(beamTop.pt.x, beamTop.pt.y);
+    await expect(fixToggle).toHaveAttribute('aria-pressed', 'true');
+    await constraintRows.first().hover();
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    await maybeCaptureScreenshot(page, 'assembly-fix-constraint.png');
+    await page.mouse.move(10, 10);
+
+    // Manually move fixed crossmember #2 by +3" in X in Inspector -> BOTH fixed anchor
+    // AND dependent constrained crossmember #3 move by +3" in X on replay!
+    const posXInput = page.getByLabel('Position X');
+    const targetX = beamPosAfterConstraint.x + 3;
+    await posXInput.click();
+    await posXInput.fill(`${targetX.toFixed(3)}"`);
+    await posXInput.press('Enter');
+
+    const afterManualMove = await page.evaluate(
+      ({ beamId, webId }) => ({
+        beam: window.__knifelineAssemblyTest!.getDisplayedPosition(beamId)!,
+        web: window.__knifelineAssemblyTest!.getDisplayedPosition(webId)!,
+      }),
+      { beamId: TOP_CROSSMEMBER_ID, webId: WEB_CROSSMEMBER_ID },
+    );
+    expect(afterManualMove.beam.x).toBeCloseTo(beamPosAfterConstraint.x + 3, 2);
+    expect(afterManualMove.web.x).toBeCloseTo(webPosAfterConstraint.x + 3, 2);
+
+    // Undo back to the initial clean Sawhorse assembly state
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    const undoBtn = page.getByRole('button', { name: 'Undo', exact: true });
+    while (await undoBtn.isEnabled()) {
+      await undoBtn.click();
+    }
+    await expect(constraintRows).toHaveCount(0);
+
+    // ------------------------------------------------------------------
+    // 2. Right-Click Picking Menu: Face Mode, Offset Position, 3D Normal
+    //    Arrow Hover Preview, Right-Click Dismiss, Left-Click Pick,
+    //    Shift+Right-Click Edge Mode, and Right-Drag Orbit Preservation
+    // ------------------------------------------------------------------
+    await page.getByTestId('camera-view-home').click();
+    await waitForAssemblyCameraSettled(page);
+
+    // Activate Mate [M] tool
+    await page.getByTestId('tool-mate').click();
+    await expect(page.getByTestId('tool-mate')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+
+    // Pick a point on Sawhorse overlapping geometry (leg #4 front face pierces front + back + deeper geometry)
+    const overlapTarget = await pickBestFace(LEG_B2_ID, 'front');
+    const clickX = overlapTarget.pt.x;
+    const clickY = overlapTarget.pt.y;
+
+    // Clean right-click (no drag) opens assembly-pick-menu
+    await page.mouse.click(clickX, clickY, { button: 'right' });
+    const pickMenu = page.getByTestId('assembly-pick-menu');
+    await expect(pickMenu).toBeVisible();
+    await expect(pickMenu).toHaveAttribute('data-mode', 'face');
+
+    // Menu must be visibly offset so it does NOT cover the clicked cursor point
+    const menuBox = await pickMenu.boundingBox();
+    expect(menuBox).not.toBeNull();
+    const cursorInsideMenu =
+      clickX >= menuBox!.x &&
+      clickX <= menuBox!.x + menuBox!.width &&
+      clickY >= menuBox!.y &&
+      clickY <= menuBox!.y + menuBox!.height;
+    expect(cursorInsideMenu).toBe(false);
+
+    // Menu lists multiple faces including both front-facing and back/occluded faces
+    const menuItems = pickMenu.getByTestId('assembly-pick-menu-item');
+    const itemCount = await menuItems.count();
+    expect(itemCount).toBeGreaterThanOrEqual(2);
+    expect(
+      await pickMenu
+        .locator('[data-testid="assembly-pick-menu-item"][data-facing="front"]')
+        .count(),
+    ).toBeGreaterThanOrEqual(1);
+    expect(
+      await pickMenu
+        .locator(
+          '[data-testid="assembly-pick-menu-item"][data-occluded="true"]',
+        )
+        .count(),
+    ).toBeGreaterThanOrEqual(1);
+
+    // Hover an occluded/back face entry -> renders 3D x-ray highlight + outward normal arrow!
+    const occludedItem = pickMenu
+      .locator('[data-testid="assembly-pick-menu-item"][data-occluded="true"]')
+      .first();
+    await occludedItem.hover();
+    const previewCountHover = await page.evaluate(() =>
+      window.__knifelineAssemblyTest!.getPickMenuPreviewCount(),
+    );
+    expect(previewCountHover).toBeGreaterThan(0);
+
+    // Wait two frames so WebGL renders the x-ray face + amber normal arrow, then capture screenshot
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    await maybeCaptureScreenshot(page, 'assembly-pick-menu.png');
+
+    // Right-click ON assembly-pick-menu dismisses WITHOUT selecting any face and clears preview
+    await pickMenu.click({ button: 'right' });
+    await expect(pickMenu).toHaveCount(0);
+    const previewAfterDismiss = await page.evaluate(() =>
+      window.__knifelineAssemblyTest!.getPickMenuPreviewCount(),
+    );
+    expect(previewAfterDismiss).toBe(0);
+    await expect(page.locator('text=Face A selected on')).toHaveCount(0);
+    await expect(page.getByTestId('tool-mate')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+
+    // Re-open menu with right-click and left-click a face entry -> picks Face A into Mate tool!
+    await page.mouse.click(clickX, clickY, { button: 'right' });
+    await expect(pickMenu).toBeVisible();
+    await menuItems.first().click();
+    await expect(pickMenu).toHaveCount(0);
+    expect(
+      await page.evaluate(() =>
+        window.__knifelineAssemblyTest!.getPickMenuPreviewCount(),
+      ),
+    ).toBe(0);
+    await expect(page.locator('text=Face A')).toBeVisible();
+
+    // Reset Mate tool for Shift+Right-Click edge mode test
+    await page.keyboard.press('Escape');
+    await page.getByTestId('tool-mate').click();
+    await expect(page.getByTestId('tool-mate')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+
+    // Project a visible crease edge on crossmember #2 and Shift+Right-click it
+    const edgePoint = await page.evaluate((id: string) => {
+      const helper = window.__knifelineAssemblyTest!;
+      const edges = helper.listEdges(id);
+      for (const e of edges) {
+        const pt = helper.projectEdgeToScreen(id, e.id);
+        if (pt) {
+          const cands = helper.queryPickMenuCandidatesAtClient(pt.x, pt.y, true);
+          if (cands.length > 0) return pt;
+        }
+      }
+      return null;
+    }, TOP_CROSSMEMBER_ID);
+    expect(edgePoint).not.toBeNull();
+
+    await page.keyboard.down('Shift');
+    await page.mouse.click(edgePoint!.x, edgePoint!.y, { button: 'right' });
+    await page.keyboard.up('Shift');
+
+    await expect(pickMenu).toBeVisible();
+    await expect(pickMenu).toHaveAttribute('data-mode', 'edge');
+    const edgeItems = pickMenu.locator(
+      '[data-testid="assembly-pick-menu-item"][data-kind="edge"]',
+    );
+    expect(await edgeItems.count()).toBeGreaterThanOrEqual(1);
+
+    await edgeItems.first().hover();
+    expect(
+      await page.evaluate(() =>
+        window.__knifelineAssemblyTest!.getPickMenuPreviewCount(),
+      ),
+    ).toBeGreaterThan(0);
+
+    // Left-click edge item -> picks Edge A into Mate tool!
+    await edgeItems.first().click();
+    await expect(pickMenu).toHaveCount(0);
+    await expect(page.getByTestId('edge-pick-prompt')).toBeVisible();
+
+    // Cancel Mate tool, then verify right-click + drag (60px) orbits camera WITHOUT opening menu!
+    await page.keyboard.press('Escape');
+    const canvasBox = await assemblyCanvas.boundingBox();
+    expect(canvasBox).not.toBeNull();
+    const dragStartX = canvasBox!.x + canvasBox!.width * 0.5;
+    const dragStartY = canvasBox!.y + canvasBox!.height * 0.5;
+
+    const camDirBefore = await page.evaluate(() =>
+      window.__knifelineAssemblyTest!.getCameraDirection(),
+    );
+    await page.mouse.move(dragStartX, dragStartY);
+    await page.mouse.down({ button: 'right' });
+    await page.mouse.move(dragStartX + 60, dragStartY + 25, { steps: 6 });
+    await page.mouse.up({ button: 'right' });
+
+    await expect(pickMenu).toHaveCount(0);
+    const camDirAfter = await page.evaluate(() =>
+      window.__knifelineAssemblyTest!.getCameraDirection(),
+    );
+    const dirDelta = Math.hypot(
+      camDirAfter.x - camDirBefore.x,
+      camDirAfter.y - camDirBefore.y,
+      camDirAfter.z - camDirBefore.z,
+    );
+    expect(dirDelta).toBeGreaterThan(0.05);
+
+    await tracker.assertClean(page);
+  });
 });

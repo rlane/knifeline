@@ -8,6 +8,7 @@ import {
   resolveEdgeSignature,
   resolveFaceSignature,
 } from '../assembly/constraints';
+import { formatInches } from '../dsl/units';
 import {
   computeAssemblyExplodeOffsets,
   extractPartEdges,
@@ -33,6 +34,7 @@ import type {
   GridSnapSettings,
   PartEdge,
   PartInstance,
+  PickMenuCandidate,
   ProjectionMode,
   SavedCamera3DState,
   Vec3,
@@ -111,11 +113,21 @@ export interface FaceBadgePositions {
   edgeB: { x: number; y: number } | null;
 }
 
+export interface PickMenuRequest {
+  clientX: number;
+  clientY: number;
+  shiftKey: boolean;
+  candidates: PickMenuCandidate[];
+}
+
 export interface AssemblySceneCallbacks {
   onSelectInstance: (instanceId: string | null) => void;
   onCancelCommand: () => void;
   onPickFace: (instanceId: string, faceId: string) => void;
   onPickEdge: (instanceId: string, edgeId: string) => void;
+  onPartFixPick?: (instanceId: string) => void;
+  onPickMenuRequest?: (req: PickMenuRequest) => void;
+  onPickMenuDismiss?: () => void;
   onTransformStart: () => void;
   onTransformUpdate: (
     instanceId: string,
@@ -171,6 +183,12 @@ export interface AssemblyTestHelper {
   getOverallDimensionsHelperCount: () => number;
   getConstraintHighlightCount: () => number;
   getHealthHighlightCount: () => number;
+  getPickMenuPreviewCount: () => number;
+  queryPickMenuCandidatesAtClient: (
+    clientX: number,
+    clientY: number,
+    shiftKey: boolean,
+  ) => PickMenuCandidate[];
   getRenderedEdgeSegments: (
     instanceId: string,
   ) => Array<{ start: Vec3; end: Vec3 }>;
@@ -236,6 +254,9 @@ interface HoverEdgeState {
 const EDGE_SNAP_PX = 14;
 const EDGE_MATCH_EPS = 1e-4;
 const EDGE_OVERLAY_LINEWIDTH_PX = 4;
+const PICK_MENU_FACE_NEARBY_PX = 12;
+const PICK_MENU_EDGE_NEARBY_PX = 14;
+const PICK_MENU_MAX_CANDIDATES = 24;
 
 const BG_COLOR = 0x14171c;
 const PINE_COLOR = 0xd9b07e;
@@ -245,6 +266,10 @@ const EDGE_SELECTED_COLOR = 0xe08e45;
 const EDGE_ORPHAN_COLOR = 0xf59e0b;
 const AMBER_HEX = 0xe08e45;
 const CYAN_HEX = 0x38bdf8;
+const PICK_MENU_FACE_FILL_HEX = 0x38bdf8;
+const PICK_MENU_FACE_EDGE_HEX = 0x7dd3fc;
+const PICK_MENU_ARROW_HEX = 0xfbbf24;
+const FIX_HIGHLIGHT_HEX = 0x10b981;
 const INTERFERENCE_RED_HEX = 0xef4444;
 const HEALTH_ERROR_HEX = 0xef4444;
 const HEALTH_WARNING_HEX = 0xf59e0b;
@@ -409,6 +434,128 @@ function isFacePickTool(tool: AssemblyTool | null): boolean {
   );
 }
 
+function formatCutDegrees(deg: number): string {
+  const rounded = Math.round(Math.abs(deg) * 10) / 10;
+  return `${rounded}°`;
+}
+
+function describeWorldNormalOrientation(
+  normal: Vec3,
+): 'Top' | 'Bottom' | 'Front' | 'Back' | 'Left' | 'Right' | 'Angled' {
+  const ax = Math.abs(normal.x);
+  const ay = Math.abs(normal.y);
+  const az = Math.abs(normal.z);
+  const threshold = 0.88;
+  if (ay >= ax && ay >= az && ay >= threshold) {
+    return normal.y >= 0 ? 'Top' : 'Bottom';
+  }
+  if (az >= ax && az >= ay && az >= threshold) {
+    return normal.z >= 0 ? 'Front' : 'Back';
+  }
+  if (ax >= ay && ax >= az && ax >= threshold) {
+    return normal.x >= 0 ? 'Right' : 'Left';
+  }
+  return 'Angled';
+}
+
+function buildPickMenuFaceLabel(face: Face, worldNormal: Vec3): string {
+  const orient = describeWorldNormalOrientation(worldNormal);
+  if (face.origin === 'cut' && face.cutMeta) {
+    const meta = face.cutMeta;
+    let cutDesc: string;
+    if (meta.kind === 'dado' || meta.kind === 'groove' || meta.kind === 'cutout') {
+      const roll = (((meta.rollDeg ?? 0) % 360) + 360) % 360;
+      const depthAxisIsZ = roll === 90 || roll === 270;
+      const isFloor = depthAxisIsZ
+        ? Math.abs(face.normal.z) > 0.75
+        : Math.abs(face.normal.y) > 0.75;
+      const prefix =
+        meta.kind === 'dado'
+          ? 'Dado'
+          : meta.kind === 'groove'
+            ? 'Groove'
+            : 'Cutout';
+      cutDesc = `${prefix} ${isFloor ? 'floor' : 'wall'}`;
+    } else if (meta.kind === 'rip') {
+      cutDesc =
+        Math.abs(meta.bevelDeg) > 0.05
+          ? `Bevel ${formatCutDegrees(meta.bevelDeg)} rip`
+          : 'Rip cut';
+    } else {
+      const hasMiter = Math.abs(meta.miterDeg) > 0.05;
+      const hasBevel = Math.abs(meta.bevelDeg) > 0.05;
+      if (hasMiter && hasBevel) {
+        cutDesc = `Compound ${formatCutDegrees(meta.miterDeg)}/${formatCutDegrees(meta.bevelDeg)} cut`;
+      } else if (hasMiter) {
+        cutDesc = `Miter ${formatCutDegrees(meta.miterDeg)} cut`;
+      } else if (hasBevel) {
+        cutDesc = `Bevel ${formatCutDegrees(meta.bevelDeg)} cut`;
+      } else {
+        cutDesc = 'End cut';
+      }
+    }
+    return orient === 'Angled' ? cutDesc : `${cutDesc} (${orient})`;
+  }
+  return `${orient} face`;
+}
+
+function buildPickMenuEdgeLabel(worldDir: Vec3, length: number): string {
+  const lenLabel = formatInches(length, 16);
+  const ax = Math.abs(worldDir.x);
+  const ay = Math.abs(worldDir.y);
+  const az = Math.abs(worldDir.z);
+  const threshold = 0.94;
+  if (ay >= ax && ay >= az && ay >= threshold) {
+    return `Vertical edge · ${lenLabel}`;
+  }
+  if (ax >= ay && ax >= az && ax >= threshold) {
+    return `Horizontal X · ${lenLabel}`;
+  }
+  if (az >= ax && az >= ay && az >= threshold) {
+    return `Horizontal Z · ${lenLabel}`;
+  }
+  return `Angled edge · ${lenLabel}`;
+}
+
+function pointToSegment2D(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): { distPx: number; t: number } {
+  const abx = bx - ax;
+  const aby = by - ay;
+  const lenSq = abx * abx + aby * aby;
+  const t =
+    lenSq > 1e-6
+      ? clamp(((px - ax) * abx + (py - ay) * aby) / lenSq, 0, 1)
+      : 0;
+  const cx = ax + t * abx;
+  const cy = ay + t * aby;
+  return { distPx: Math.hypot(px - cx, py - cy), t };
+}
+
+function isPointInPolygon2D(
+  px: number,
+  py: number,
+  poly: ReadonlyArray<{ x: number; y: number }>,
+): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i].x;
+    const yi = poly[i].y;
+    const xj = poly[j].x;
+    const yj = poly[j].y;
+    const intersect =
+      yi > py !== yj > py &&
+      px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
 export class AssemblyScene {
   private container: HTMLElement;
   private callbacks: AssemblySceneCallbacks;
@@ -427,6 +574,7 @@ export class AssemblyScene {
   private overlaysGroup: THREE.Group;
   private constraintHighlightGroup: THREE.Group;
   private healthHighlightGroup: THREE.Group;
+  private pickMenuPreviewGroup: THREE.Group;
   private interferenceGroup: THREE.Group;
   private measurementGroup: THREE.Group;
   private overallDimensionsGroup: THREE.Group;
@@ -454,8 +602,16 @@ export class AssemblyScene {
   private dragState: DragState | null = null;
   private hoverFace: HoverFaceState | null = null;
   private hoverEdge: HoverEdgeState | null = null;
+  private hoverFixInstanceId: string | null = null;
   private hoveredConstraint: AssemblyConstraint | null = null;
   private hoveredHealthIssue: AssemblyHealthIssue | null = null;
+  private pickMenuPreviewCandidate: PickMenuCandidate | null = null;
+  private rightClickDown: {
+    x: number;
+    y: number;
+    shiftKey: boolean;
+    active: boolean;
+  } | null = null;
   private shiftHeld = false;
   private lastPointerPos: { x: number; y: number } | null = null;
   private emptyPointerDown: { x: number; y: number } | null = null;
@@ -606,6 +762,11 @@ export class AssemblyScene {
     this.healthHighlightGroup.renderOrder = 7;
     this.scene.add(this.healthHighlightGroup);
 
+    this.pickMenuPreviewGroup = new THREE.Group();
+    this.pickMenuPreviewGroup.name = 'PickMenuPreview';
+    this.pickMenuPreviewGroup.renderOrder = 8;
+    this.scene.add(this.pickMenuPreviewGroup);
+
     this.interferenceGroup = new THREE.Group();
     this.interferenceGroup.name = 'InterferenceOverlays';
     this.scene.add(this.interferenceGroup);
@@ -661,7 +822,7 @@ export class AssemblyScene {
     const dom = this.renderer.domElement;
     dom.addEventListener('pointerdown', this.handlePointerDown, { capture: true });
     dom.addEventListener('contextmenu', this.handleContextMenu, { capture: true });
-    dom.addEventListener('wheel', this.cancelCameraTransition, { passive: true });
+    dom.addEventListener('wheel', this.handleViewportWheel, { passive: true });
     window.addEventListener('pointermove', this.handlePointerMove);
     window.addEventListener('pointerup', this.handlePointerUp);
     window.addEventListener('pointercancel', this.handlePointerUp);
@@ -688,7 +849,7 @@ export class AssemblyScene {
     };
     this.orbitControls.target.set(0, 14, 0);
     this.orbitControls.update();
-    this.orbitControls.addEventListener('start', this.cancelCameraTransition);
+    this.orbitControls.addEventListener('start', this.handleOrbitControlsStart);
     this.orbitControls.addEventListener('end', this.handleOrbitControlsEnd);
 
     // Subtle non-raycastable translucent sphere at OrbitControls.target
@@ -771,6 +932,12 @@ export class AssemblyScene {
       getConstraintHighlightCount: () =>
         this.constraintHighlightGroup.children.length,
       getHealthHighlightCount: () => this.healthHighlightGroup.children.length,
+      getPickMenuPreviewCount: () => this.getPickMenuPreviewCount(),
+      queryPickMenuCandidatesAtClient: (
+        clientX: number,
+        clientY: number,
+        shiftKey: boolean,
+      ) => this.queryPickMenuCandidatesAtClient(clientX, clientY, shiftKey),
       getRenderedEdgeSegments: (instanceId: string) => {
         const entry = this.entries.get(instanceId);
         if (!entry) return [];
@@ -875,7 +1042,10 @@ export class AssemblyScene {
     // Sync rotate gizmo attachment & angle snap
     this.syncTransformControls(nextState);
 
-    // Clear hover if leaving face/edge-picking tools
+    // Clear hover if leaving face/edge-picking tools or fix tool
+    if (nextState.activeTool !== 'fix') {
+      this.hoverFixInstanceId = null;
+    }
     if (!isFacePickTool(nextState.activeTool)) {
       this.hoverFace = null;
       this.hoverEdge = null;
@@ -897,10 +1067,13 @@ export class AssemblyScene {
       this.hoverFace = null;
     }
 
-    // Sync Face A / Face B / hover overlays, constraint hover highlight, health hover highlight, always-on interference overlay, 3D measurement line, and overall dimensions
+    // Sync Face A / Face B / hover overlays, constraint hover highlight, health hover highlight, pick-menu preview, always-on interference overlay, 3D measurement line, and overall dimensions
     this.rebuildFaceOverlays();
     this.rebuildConstraintHighlight();
     this.rebuildHealthHighlight();
+    if (this.pickMenuPreviewCandidate) {
+      this.rebuildPickMenuPreview();
+    }
     this.rebuildInterferenceOverlays();
     this.rebuildMeasurementVisuals();
     this.rebuildOverallDimensions();
@@ -938,6 +1111,16 @@ export class AssemblyScene {
     if (this.disposed) return;
     this.hoveredHealthIssue = issue;
     this.rebuildHealthHighlight();
+  }
+
+  public setPickMenuPreview(candidate: PickMenuCandidate | null): void {
+    if (this.disposed) return;
+    this.pickMenuPreviewCandidate = candidate;
+    this.rebuildPickMenuPreview();
+  }
+
+  public getPickMenuPreviewCount(): number {
+    return this.pickMenuPreviewGroup.children.length;
   }
 
   public getProjectionMode(): ProjectionMode {
@@ -1262,6 +1445,16 @@ export class AssemblyScene {
     this.cameraTransition = null;
   };
 
+  private readonly handleViewportWheel = (): void => {
+    this.cancelCameraTransition();
+    this.callbacks.onPickMenuDismiss?.();
+  };
+
+  private readonly handleOrbitControlsStart = (): void => {
+    this.cancelCameraTransition();
+    this.callbacks.onPickMenuDismiss?.();
+  };
+
   private readonly handleOrbitControlsEnd = (): void => {
     this.emitCameraChange();
   };
@@ -1435,6 +1628,11 @@ export class AssemblyScene {
         node.material.resolution.set(width, height);
       }
     });
+    this.pickMenuPreviewGroup.traverse((node) => {
+      if (node instanceof LineSegments2 && node.material instanceof LineMaterial) {
+        node.material.resolution.set(width, height);
+      }
+    });
     this.emitFaceBadges(true);
     this.emitOverallDimensions(true);
   }
@@ -1457,8 +1655,8 @@ export class AssemblyScene {
     dom.removeEventListener('contextmenu', this.handleContextMenu, {
       capture: true,
     });
-    dom.removeEventListener('wheel', this.cancelCameraTransition);
-    this.orbitControls.removeEventListener('start', this.cancelCameraTransition);
+    dom.removeEventListener('wheel', this.handleViewportWheel);
+    this.orbitControls.removeEventListener('start', this.handleOrbitControlsStart);
     this.orbitControls.removeEventListener('end', this.handleOrbitControlsEnd);
     this.cancelCameraTransition();
     window.removeEventListener('pointermove', this.handlePointerMove);
@@ -1493,6 +1691,7 @@ export class AssemblyScene {
     this.clearOverlayGroup();
     this.clearConstraintHighlightGroup();
     this.clearHealthHighlightGroup();
+    this.clearPickMenuPreviewGroup();
     this.clearInterferenceGroup();
     this.clearMeasurementGroup();
     this.clearOverallDimensionsGroup();
@@ -1720,6 +1919,14 @@ export class AssemblyScene {
     }
   }
 
+  private clearPickMenuPreviewGroup(): void {
+    while (this.pickMenuPreviewGroup.children.length > 0) {
+      const child = this.pickMenuPreviewGroup.children[0];
+      this.pickMenuPreviewGroup.remove(child);
+      this.disposeObject3D(child);
+    }
+  }
+
   private clearMeasurementGroup(): void {
     while (this.measurementGroup.children.length > 0) {
       const child = this.measurementGroup.children[0];
@@ -1800,6 +2007,9 @@ export class AssemblyScene {
     this.rebuildFaceOverlays();
     this.rebuildConstraintHighlight();
     this.rebuildHealthHighlight();
+    if (this.pickMenuPreviewCandidate) {
+      this.rebuildPickMenuPreview();
+    }
     this.rebuildMeasurementVisuals();
     this.rebuildOverallDimensions();
     this.isSyncingFromStore = false;
@@ -1883,6 +2093,20 @@ export class AssemblyScene {
     if (!this.state) return;
 
     const { facePickA, facePickB, edgePickA, activeTool } = this.state;
+
+    // Hover highlight when Fix tool (`K` -> `I`) is active
+    if (activeTool === 'fix' && this.hoverFixInstanceId) {
+      const entry = this.entries.get(this.hoverFixInstanceId);
+      if (entry) {
+        this.addPartShellOverlay(
+          this.overlaysGroup,
+          entry,
+          FIX_HIGHLIGHT_HEX,
+          0.18,
+          10,
+        );
+      }
+    }
 
     // Hover highlight when a face-picking tool (alignment or measure) is active
     if (
@@ -2124,12 +2348,63 @@ export class AssemblyScene {
     }
   }
 
+  private addPartShellOverlay(
+    targetGroup: THREE.Group,
+    entry: InstanceRenderEntry,
+    colorHex: number,
+    shellOpacity: number,
+    renderOrder: number,
+  ): void {
+    const shellGeom = entry.mesh.geometry.clone();
+    const shellMat = new THREE.MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: shellOpacity,
+      side: THREE.FrontSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const shell = new THREE.Mesh(shellGeom, shellMat);
+    shell.position.copy(entry.mesh.position);
+    shell.quaternion.copy(entry.mesh.quaternion);
+    shell.raycast = NOOP_RAYCAST;
+    shell.renderOrder = renderOrder;
+    targetGroup.add(shell);
+
+    const edgeGeom = buildPartEdgesGeometry(entry.partRef, 15);
+    const edgeMat = new THREE.LineBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: 0.96,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const outline = new THREE.LineSegments(edgeGeom, edgeMat);
+    outline.position.copy(entry.mesh.position);
+    outline.quaternion.copy(entry.mesh.quaternion);
+    outline.raycast = NOOP_RAYCAST;
+    outline.renderOrder = renderOrder;
+    targetGroup.add(outline);
+  }
+
   private rebuildConstraintHighlight(): void {
     this.clearConstraintHighlightGroup();
     if (!this.hoveredConstraint || !this.state) return;
 
     const constraint = this.hoveredConstraint;
     if (constraint.kind === 'fix') {
+      const entry = this.entries.get(constraint.instanceId);
+      if (entry) {
+        this.addPartShellOverlay(
+          this.constraintHighlightGroup,
+          entry,
+          FIX_HIGHLIGHT_HEX,
+          0.18,
+          6,
+        );
+      }
       return;
     }
 
@@ -2516,6 +2791,540 @@ export class AssemblyScene {
     dot.raycast = NOOP_RAYCAST;
     dot.renderOrder = 7;
     this.healthHighlightGroup.add(dot);
+  }
+
+  private rebuildPickMenuPreview(): void {
+    this.clearPickMenuPreviewGroup();
+    const candidate = this.pickMenuPreviewCandidate;
+    if (!candidate || !this.state) return;
+
+    const inst = this.state.instances.find((i) => i.id === candidate.instanceId);
+    if (!inst) return;
+    const entry = this.entries.get(candidate.instanceId);
+    const part = entry?.partRef ?? this.state.resolvePart(inst.partId);
+    if (!part) return;
+
+    const displayInst = this.getDisplayedInstance(inst);
+
+    if (candidate.kind === 'face') {
+      const face = part.faces.find((f) => f.id === candidate.faceId);
+      if (!face) return;
+
+      // 1. Translucent x-ray face fill (visible through front occluding boards)
+      const fillGeom = buildFaceOverlayGeometry(face, 0.018);
+      const fillMat = new THREE.MeshBasicMaterial({
+        color: PICK_MENU_FACE_FILL_HEX,
+        transparent: true,
+        opacity: 0.34,
+        side: THREE.DoubleSide,
+        depthTest: false,
+        depthWrite: false,
+      });
+      const fillMesh = new THREE.Mesh(fillGeom, fillMat);
+      fillMesh.position.set(
+        displayInst.position[0],
+        displayInst.position[1],
+        displayInst.position[2],
+      );
+      fillMesh.quaternion.set(
+        displayInst.quaternion[0],
+        displayInst.quaternion[1],
+        displayInst.quaternion[2],
+        displayInst.quaternion[3],
+      );
+      fillMesh.raycast = NOOP_RAYCAST;
+      fillMesh.renderOrder = 8;
+      this.pickMenuPreviewGroup.add(fillMesh);
+
+      // 2. Bright x-ray perimeter LineLoop
+      if (face.vertices.length >= 3) {
+        const loopPts = face.vertices.map(
+          (v) =>
+            new THREE.Vector3(
+              v.x + face.normal.x * 0.022,
+              v.y + face.normal.y * 0.022,
+              v.z + face.normal.z * 0.022,
+            ),
+        );
+        const loopGeom = new THREE.BufferGeometry().setFromPoints(loopPts);
+        const loopMat = new THREE.LineBasicMaterial({
+          color: PICK_MENU_FACE_EDGE_HEX,
+          transparent: true,
+          opacity: 0.98,
+          depthTest: false,
+          depthWrite: false,
+        });
+        const loop = new THREE.LineLoop(loopGeom, loopMat);
+        loop.position.copy(fillMesh.position);
+        loop.quaternion.copy(fillMesh.quaternion);
+        loop.raycast = NOOP_RAYCAST;
+        loop.renderOrder = 8;
+        this.pickMenuPreviewGroup.add(loop);
+      }
+
+      // 3. Outward-normal 3D Orientation Arrow (amber-gold, camera-distance scaled)
+      const frame = getWorldFaceFrame(face, displayInst);
+      const origin = new THREE.Vector3(
+        frame.centroid.x,
+        frame.centroid.y,
+        frame.centroid.z,
+      );
+      const dir = new THREE.Vector3(
+        frame.normal.x,
+        frame.normal.y,
+        frame.normal.z,
+      ).normalize();
+
+      let arrowLen: number;
+      if (this.activeCamera instanceof THREE.OrthographicCamera) {
+        const orthoHalfH =
+          (this.orthoCamera.top - this.orthoCamera.bottom) /
+          (2 * Math.max(this.orthoCamera.zoom, 1e-4));
+        arrowLen = clamp(orthoHalfH * 0.25, 1.8, 7.0);
+      } else {
+        const distToCam = origin.distanceTo(this.activeCamera.position);
+        arrowLen = clamp(distToCam * 0.1, 1.8, 7.0);
+      }
+
+      const coneLen = arrowLen * 0.28;
+      const shaftLen = Math.max(0.2, arrowLen - coneLen);
+      const shaftRadius = arrowLen * 0.032;
+      const coneRadius = arrowLen * 0.105;
+      const baseRadius = arrowLen * 0.06;
+      const upVec = new THREE.Vector3(0, 1, 0);
+      const alignQuat = new THREE.Quaternion().setFromUnitVectors(upVec, dir);
+
+      const arrowGroup = new THREE.Group();
+      arrowGroup.name = 'PickMenuNormalArrow';
+      arrowGroup.raycast = NOOP_RAYCAST;
+      arrowGroup.renderOrder = 9;
+
+      const baseGeom = new THREE.SphereGeometry(baseRadius, 14, 14);
+      const baseMat = new THREE.MeshBasicMaterial({
+        color: PICK_MENU_ARROW_HEX,
+        transparent: true,
+        opacity: 0.98,
+        depthTest: false,
+        depthWrite: false,
+      });
+      const baseSphere = new THREE.Mesh(baseGeom, baseMat);
+      baseSphere.position.copy(origin);
+      baseSphere.raycast = NOOP_RAYCAST;
+      baseSphere.renderOrder = 9;
+      arrowGroup.add(baseSphere);
+
+      const shaftGeom = new THREE.CylinderGeometry(
+        shaftRadius,
+        shaftRadius,
+        shaftLen,
+        12,
+      );
+      const shaftMat = new THREE.MeshBasicMaterial({
+        color: PICK_MENU_ARROW_HEX,
+        transparent: true,
+        opacity: 0.98,
+        depthTest: false,
+        depthWrite: false,
+      });
+      const shaft = new THREE.Mesh(shaftGeom, shaftMat);
+      shaft.quaternion.copy(alignQuat);
+      shaft.position.copy(origin).addScaledVector(dir, shaftLen * 0.5);
+      shaft.raycast = NOOP_RAYCAST;
+      shaft.renderOrder = 9;
+      arrowGroup.add(shaft);
+
+      const coneGeom = new THREE.ConeGeometry(coneRadius, coneLen, 16);
+      const coneMat = new THREE.MeshBasicMaterial({
+        color: PICK_MENU_ARROW_HEX,
+        transparent: true,
+        opacity: 0.98,
+        depthTest: false,
+        depthWrite: false,
+      });
+      const cone = new THREE.Mesh(coneGeom, coneMat);
+      cone.quaternion.copy(alignQuat);
+      cone.position
+        .copy(origin)
+        .addScaledVector(dir, shaftLen + coneLen * 0.5);
+      cone.raycast = NOOP_RAYCAST;
+      cone.renderOrder = 9;
+      arrowGroup.add(cone);
+
+      this.pickMenuPreviewGroup.add(arrowGroup);
+      return;
+    }
+
+    // Edge preview: thick x-ray LineSegments2 + endpoint spheres
+    const edges = entry?.partEdges ?? extractPartEdges(part);
+    const edge = edges.find((e) => e.id === candidate.edgeId);
+    if (!edge) return;
+
+    const frame = getWorldEdgeFrame(edge, displayInst);
+    const width = Math.max(this.container.clientWidth, 1);
+    const height = Math.max(this.container.clientHeight, 1);
+
+    const lineGeom = new LineSegmentsGeometry();
+    lineGeom.setPositions([
+      frame.start.x,
+      frame.start.y,
+      frame.start.z,
+      frame.end.x,
+      frame.end.y,
+      frame.end.z,
+    ]);
+    const lineMat = new LineMaterial({
+      color: PICK_MENU_ARROW_HEX,
+      linewidth: EDGE_OVERLAY_LINEWIDTH_PX,
+      worldUnits: false,
+      resolution: new THREE.Vector2(width, height),
+      transparent: true,
+      opacity: 0.98,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const line = new LineSegments2(lineGeom, lineMat);
+    line.raycast = NOOP_RAYCAST;
+    line.renderOrder = 9;
+    this.pickMenuPreviewGroup.add(line);
+
+    const dotRadius = clamp(frame.length * 0.04, 0.2, 0.34);
+    for (const pt of [frame.start, frame.end]) {
+      const dotGeom = new THREE.SphereGeometry(dotRadius, 14, 14);
+      const dotMat = new THREE.MeshBasicMaterial({
+        color: PICK_MENU_ARROW_HEX,
+        transparent: true,
+        opacity: 0.98,
+        depthTest: false,
+        depthWrite: false,
+      });
+      const dot = new THREE.Mesh(dotGeom, dotMat);
+      dot.position.set(pt.x, pt.y, pt.z);
+      dot.raycast = NOOP_RAYCAST;
+      dot.renderOrder = 9;
+      this.pickMenuPreviewGroup.add(dot);
+    }
+  }
+
+  public queryPickMenuCandidatesAtClient(
+    clientX: number,
+    clientY: number,
+    shiftKey: boolean,
+  ): PickMenuCandidate[] {
+    if (this.disposed || !this.state) return [];
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return [];
+
+    this.activeCamera.updateMatrixWorld(true);
+    this.activeCamera.updateProjectionMatrix();
+
+    const ray = this.buildRayFromClient(clientX, clientY);
+    if (!ray) return [];
+
+    // Ensure every rendered part mesh has up-to-date displayed world matrix (assembled or Exploded)
+    for (const entry of this.entries.values()) {
+      entry.mesh.updateMatrixWorld(true);
+    }
+
+    if (shiftKey) {
+      // Edge mode: collect crease edges within PICK_MENU_EDGE_NEARBY_PX
+      const frontHit = this.raycastParts(clientX, clientY);
+      const frontmostFaceDepth = frontHit
+        ? frontHit.point.clone().sub(ray.origin).dot(ray.direction)
+        : Infinity;
+
+      const byKey = new Map<
+        string,
+        Extract<PickMenuCandidate, { kind: 'edge' }>
+      >();
+
+      for (const inst of this.state.instances) {
+        const entry = this.entries.get(inst.id);
+        if (!entry) continue;
+        const partLabel = inst.label || inst.partId;
+        const displayInst = this.getDisplayedInstance(inst);
+
+        for (const edge of entry.partEdges) {
+          const m = this.measureEdgeScreenDistance(
+            edge,
+            inst,
+            clientX,
+            clientY,
+          );
+          if (!m || m.distPx > PICK_MENU_EDGE_NEARBY_PX) continue;
+
+          const depth = m.worldPoint
+            .clone()
+            .sub(ray.origin)
+            .dot(ray.direction);
+          if (!Number.isFinite(depth) || depth < 0) continue;
+
+          const backFacing = !this.isEdgeVisibleFromCamera(
+            entry,
+            edge.id,
+            inst,
+            m.worldPoint,
+          );
+          const behindSurface =
+            Number.isFinite(frontmostFaceDepth) &&
+            depth > frontmostFaceDepth + 0.25;
+          const occluded = backFacing || behindSurface;
+
+          const frame = getWorldEdgeFrame(edge, displayInst);
+          const candidate: Extract<PickMenuCandidate, { kind: 'edge' }> = {
+            kind: 'edge',
+            instanceId: inst.id,
+            edgeId: edge.id,
+            partLabel,
+            edgeLabel: buildPickMenuEdgeLabel(frame.direction, frame.length),
+            occluded,
+            distance: cleanZero(depth),
+            screenDistancePx: cleanZero(m.distPx),
+          };
+
+          const key = `${inst.id}::${edge.id}`;
+          const prev = byKey.get(key);
+          if (
+            !prev ||
+            candidate.screenDistancePx < prev.screenDistancePx ||
+            (candidate.screenDistancePx === prev.screenDistancePx &&
+              candidate.distance < prev.distance)
+          ) {
+            byKey.set(key, candidate);
+          }
+        }
+      }
+
+      const edgeList = Array.from(byKey.values());
+      edgeList.sort((a, b) => {
+        const bucketA = Math.floor(a.screenDistancePx / 3);
+        const bucketB = Math.floor(b.screenDistancePx / 3);
+        if (bucketA !== bucketB) return bucketA - bucketB;
+        if (Math.abs(a.distance - b.distance) > 1e-4) {
+          return a.distance - b.distance;
+        }
+        return a.screenDistancePx - b.screenDistancePx;
+      });
+      return edgeList.slice(0, PICK_MENU_MAX_CANDIDATES);
+    }
+
+    // Face mode: collect BOTH front-facing AND back/occluded faces along ray + nearby faces within ~12px
+    const byKey = new Map<
+      string,
+      Extract<PickMenuCandidate, { kind: 'face' }>
+    >();
+
+    const isPersp = this.activeCamera instanceof THREE.PerspectiveCamera;
+    const invCamMat = this.activeCamera.matrixWorldInverse;
+    const nearZ = isPersp ? -(this.activeCamera.near + 1e-3) : Infinity;
+
+    const hitTarget = new THREE.Vector3();
+    const tmpDiff = new THREE.Vector3();
+    const tmpA = new THREE.Vector3();
+    const tmpB = new THREE.Vector3();
+    const tmpPA = new THREE.Vector3();
+    const tmpPB = new THREE.Vector3();
+
+    for (const inst of this.state.instances) {
+      const entry = this.entries.get(inst.id);
+      if (!entry) continue;
+      const mat = entry.mesh.matrixWorld;
+      const partLabel = inst.label || inst.partId;
+      const displayInst = this.getDisplayedInstance(inst);
+
+      for (const face of entry.partRef.faces) {
+        const verts = face.vertices;
+        if (verts.length < 3) continue;
+
+        const worldVerts = verts.map((v) =>
+          new THREE.Vector3(v.x, v.y, v.z).applyMatrix4(mat),
+        );
+        const frame = getWorldFaceFrame(face, displayInst);
+
+        // 1. Exact ray-triangle intersection (backfaceCulling = false)
+        let exactDist = Infinity;
+        const v0 = worldVerts[0];
+        for (let i = 1; i < worldVerts.length - 1; i++) {
+          const hit = ray.intersectTriangle(
+            v0,
+            worldVerts[i],
+            worldVerts[i + 1],
+            false,
+            hitTarget,
+          );
+          if (hit) {
+            const d = tmpDiff.subVectors(hit, ray.origin).dot(ray.direction);
+            if (Number.isFinite(d) && d >= 0 && d < exactDist) {
+              exactDist = d;
+            }
+          }
+        }
+
+        let screenDistancePx = Infinity;
+        let depth = exactDist;
+
+        if (Number.isFinite(exactDist)) {
+          screenDistancePx = 0;
+        } else {
+          // 2. Nearby screen-space check against projected polygon edges & interior
+          let bestPx = Infinity;
+          let bestDepth = Infinity;
+          const projectedPoly: Array<{ x: number; y: number }> = [];
+          let allVertsInFront = true;
+
+          for (let i = 0; i < worldVerts.length; i++) {
+            const wA = worldVerts[i];
+            const wB = worldVerts[(i + 1) % worldVerts.length];
+            tmpA.copy(wA);
+            tmpB.copy(wB);
+
+            if (isPersp) {
+              const vA = tmpPA.copy(wA).applyMatrix4(invCamMat);
+              const vB = tmpPB.copy(wB).applyMatrix4(invCamMat);
+              if (vA.z > nearZ) allVertsInFront = false;
+              if (vA.z > nearZ && vB.z > nearZ) continue;
+              if (vA.z > nearZ) {
+                const t = (nearZ - vA.z) / (vB.z - vA.z);
+                tmpA.lerp(tmpB, t);
+              } else if (vB.z > nearZ) {
+                const t = (nearZ - vB.z) / (vA.z - vB.z);
+                tmpB.lerp(tmpA, t);
+              }
+            }
+
+            const pA = tmpPA.copy(tmpA).project(this.activeCamera);
+            const pB = tmpPB.copy(tmpB).project(this.activeCamera);
+            if (
+              !Number.isFinite(pA.x) ||
+              !Number.isFinite(pA.y) ||
+              !Number.isFinite(pB.x) ||
+              !Number.isFinite(pB.y)
+            ) {
+              allVertsInFront = false;
+              continue;
+            }
+
+            const ax = rect.left + (pA.x * 0.5 + 0.5) * rect.width;
+            const ay = rect.top + (-pA.y * 0.5 + 0.5) * rect.height;
+            const bx = rect.left + (pB.x * 0.5 + 0.5) * rect.width;
+            const by = rect.top + (-pB.y * 0.5 + 0.5) * rect.height;
+
+            if (allVertsInFront) {
+              projectedPoly.push({ x: ax, y: ay });
+            }
+
+            const seg = pointToSegment2D(clientX, clientY, ax, ay, bx, by);
+            if (seg.distPx < bestPx) {
+              const worldPt = tmpA.lerp(tmpB, seg.t);
+              const d = tmpDiff
+                .subVectors(worldPt, ray.origin)
+                .dot(ray.direction);
+              if (Number.isFinite(d) && d >= 0) {
+                bestPx = seg.distPx;
+                bestDepth = d;
+              }
+            }
+          }
+
+          if (
+            allVertsInFront &&
+            projectedPoly.length >= 3 &&
+            isPointInPolygon2D(clientX, clientY, projectedPoly)
+          ) {
+            const centroidDepth = tmpDiff
+              .set(
+                frame.centroid.x - ray.origin.x,
+                frame.centroid.y - ray.origin.y,
+                frame.centroid.z - ray.origin.z,
+              )
+              .dot(ray.direction);
+            if (Number.isFinite(centroidDepth) && centroidDepth >= 0) {
+              bestPx = 0;
+              bestDepth = centroidDepth;
+            }
+          }
+
+          if (bestPx <= PICK_MENU_FACE_NEARBY_PX && Number.isFinite(bestDepth)) {
+            screenDistancePx = bestPx;
+            depth = bestDepth;
+          }
+        }
+
+        if (!Number.isFinite(screenDistancePx) || !Number.isFinite(depth)) {
+          continue;
+        }
+
+        const normalDotRay =
+          frame.normal.x * ray.direction.x +
+          frame.normal.y * ray.direction.y +
+          frame.normal.z * ray.direction.z;
+        const facing: 'front' | 'back' = normalDotRay < 0 ? 'front' : 'back';
+
+        const candidate: Extract<PickMenuCandidate, { kind: 'face' }> = {
+          kind: 'face',
+          instanceId: inst.id,
+          faceId: face.id,
+          partLabel,
+          faceLabel: buildPickMenuFaceLabel(face, frame.normal),
+          facing,
+          occluded: false,
+          distance: cleanZero(depth),
+          screenDistancePx: cleanZero(screenDistancePx),
+        };
+
+        const key = `${inst.id}::${face.id}`;
+        const prev = byKey.get(key);
+        if (
+          !prev ||
+          (candidate.screenDistancePx === 0 && prev.screenDistancePx > 0) ||
+          candidate.screenDistancePx < prev.screenDistancePx ||
+          (candidate.screenDistancePx === prev.screenDistancePx &&
+            candidate.distance < prev.distance)
+        ) {
+          byKey.set(key, candidate);
+        }
+      }
+    }
+
+    const faceList = Array.from(byKey.values());
+    if (faceList.length === 0) return [];
+
+    // Compute frontmost exact hit depth to flag deeper/back-facing faces as occluded
+    let frontmostExactDist = Infinity;
+    for (const c of faceList) {
+      if (c.screenDistancePx === 0 && c.distance < frontmostExactDist) {
+        frontmostExactDist = c.distance;
+      }
+    }
+
+    for (const c of faceList) {
+      if (c.screenDistancePx === 0) {
+        c.occluded =
+          c.facing === 'back' || c.distance > frontmostExactDist + 0.15;
+      } else {
+        c.occluded =
+          c.facing === 'back' ||
+          (Number.isFinite(frontmostExactDist) &&
+            c.distance > frontmostExactDist + 0.25);
+      }
+    }
+
+    faceList.sort((a, b) => {
+      const aExact = a.screenDistancePx === 0 ? 0 : 1;
+      const bExact = b.screenDistancePx === 0 ? 0 : 1;
+      if (aExact !== bExact) return aExact - bExact;
+      if (aExact === 0) {
+        if (Math.abs(a.distance - b.distance) > 1e-4) {
+          return a.distance - b.distance;
+        }
+        return (a.facing === 'front' ? 0 : 1) - (b.facing === 'front' ? 0 : 1);
+      }
+      if (Math.abs(a.screenDistancePx - b.screenDistancePx) > 1e-3) {
+        return a.screenDistancePx - b.screenDistancePx;
+      }
+      return a.distance - b.distance;
+    });
+
+    return faceList.slice(0, PICK_MENU_MAX_CANDIDATES);
   }
 
   private rebuildMeasurementVisuals(): void {
@@ -3401,12 +4210,9 @@ export class AssemblyScene {
 
   private handleContextMenu = (event: MouseEvent): void => {
     if (this.disposed) return;
-    if (
-      this.dragState ||
-      (this.state?.activeTool === 'move' && event.ctrlKey)
-    ) {
-      event.preventDefault();
-    }
+    // Always suppress native browser context menu over the 3D viewport so
+    // clean right-click opens our picking menu and right-drag orbits smoothly.
+    event.preventDefault();
   };
 
   private updateDropLine(pos: THREE.Vector3): void {
@@ -3437,10 +4243,24 @@ export class AssemblyScene {
     // Immediately cancel any running camera transition when user interacts with viewport
     this.cancelCameraTransition();
 
+    // Track clean right-click without breaking OrbitControls right-drag orbit
+    if (event.button === 2) {
+      this.rightClickDown = {
+        x: event.clientX,
+        y: event.clientY,
+        shiftKey: event.shiftKey,
+        active: true,
+      };
+      return;
+    }
+
     // Only intercept primary left-click without Alt (Alt+Left & Right-drag orbit normally)
     if (event.button !== 0 || event.altKey) {
       return;
     }
+
+    // Dismiss any open right-click picking menu on canvas left-click
+    this.callbacks.onPickMenuDismiss?.();
 
     // If TransformControls is active and pointer is over a gizmo handle, let TransformControls handle it
     if (
@@ -3503,6 +4323,16 @@ export class AssemblyScene {
         return;
       }
       // Clicked empty space in face-pick mode: allow orbit drag; cancel on click (< 5px)
+      this.emptyPointerDown = { x: event.clientX, y: event.clientY };
+      return;
+    }
+
+    if (this.state.activeTool === 'fix') {
+      if (hit) {
+        event.stopImmediatePropagation();
+        this.callbacks.onPartFixPick?.(hit.instanceId);
+        return;
+      }
       this.emptyPointerDown = { x: event.clientX, y: event.clientY };
       return;
     }
@@ -3604,6 +4434,38 @@ export class AssemblyScene {
   private updateHoverAtClientPoint(clientX: number, clientY: number): void {
     if (this.disposed || !this.state) return;
 
+    // Hover highlight when Fix tool (`K` -> `I`) is active
+    if (this.state.activeTool === 'fix') {
+      const rect = this.renderer.domElement.getBoundingClientRect();
+      const insideCanvas =
+        clientX >= rect.left &&
+        clientX <= rect.right &&
+        clientY >= rect.top &&
+        clientY <= rect.bottom;
+      const hit = insideCanvas ? this.raycastParts(clientX, clientY) : null;
+      const nextFixId = hit ? hit.instanceId : null;
+      if (
+        nextFixId !== this.hoverFixInstanceId ||
+        this.hoverFace !== null ||
+        this.hoverEdge !== null
+      ) {
+        this.hoverFixInstanceId = nextFixId;
+        this.hoverFace = null;
+        this.hoverEdge = null;
+        this.renderer.domElement.style.cursor = nextFixId
+          ? 'pointer'
+          : 'default';
+        this.rebuildFaceOverlays();
+        this.emitFaceBadges(true);
+      }
+      return;
+    }
+
+    if (this.hoverFixInstanceId !== null) {
+      this.hoverFixInstanceId = null;
+      this.rebuildFaceOverlays();
+    }
+
     // Hover logical face/edge preview when a face-picking tool (alignment or measure) is active
     if (isFacePickTool(this.state.activeTool)) {
       const rect = this.renderer.domElement.getBoundingClientRect();
@@ -3688,6 +4550,14 @@ export class AssemblyScene {
 
     this.shiftHeld = event.shiftKey;
     this.lastPointerPos = { x: event.clientX, y: event.clientY };
+
+    if (this.rightClickDown?.active) {
+      const dx = event.clientX - this.rightClickDown.x;
+      const dy = event.clientY - this.rightClickDown.y;
+      if (Math.hypot(dx, dy) >= CLICK_DRAG_THRESHOLD_PX) {
+        this.rightClickDown.active = false;
+      }
+    }
 
     // Active direct drag
     if (this.dragState) {
@@ -3815,6 +4685,40 @@ export class AssemblyScene {
   private handlePointerUp = (event: PointerEvent): void => {
     if (this.disposed) return;
 
+    if (
+      this.rightClickDown &&
+      (event.button === 2 || event.type === 'pointercancel')
+    ) {
+      const down = this.rightClickDown;
+      this.rightClickDown = null;
+      if (event.type === 'pointerup' && down.active) {
+        const dist = Math.hypot(
+          event.clientX - down.x,
+          event.clientY - down.y,
+        );
+        if (dist < CLICK_DRAG_THRESHOLD_PX) {
+          const useShift =
+            event.shiftKey || down.shiftKey || this.shiftHeld;
+          const candidates = this.queryPickMenuCandidatesAtClient(
+            event.clientX,
+            event.clientY,
+            useShift,
+          );
+          if (candidates.length > 0) {
+            this.callbacks.onPickMenuRequest?.({
+              clientX: event.clientX,
+              clientY: event.clientY,
+              shiftKey: useShift,
+              candidates,
+            });
+          } else {
+            this.callbacks.onPickMenuDismiss?.();
+          }
+        }
+      }
+      return;
+    }
+
     if (this.dragState) {
       this.endActiveDrag(true);
     }
@@ -3883,6 +4787,7 @@ export class AssemblyScene {
 
   private handleWindowBlur = (): void => {
     if (this.disposed) return;
+    this.rightClickDown = null;
     if (this.shiftHeld) {
       this.shiftHeld = false;
       if (this.state?.activeTool === 'mate') {

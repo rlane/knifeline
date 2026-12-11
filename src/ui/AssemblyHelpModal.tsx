@@ -48,7 +48,17 @@ const SHORTCUT_SECTIONS: ReadonlyArray<ShortcutSection> = [
       {
         keys: ['K'],
         label: 'Permanent Constraint Submode',
-        detail: 'Press K then P (Parallel), M (Mate / Shift+Edge Mate), or F (Flush) to record a live parametric constraint (Esc / Space to cancel). Hover rows in the Constraints sidebar to highlight faces/edges in 3D, or reorder, swap direction, and delete.',
+        detail: 'Press K then P (Parallel), M (Mate / Shift+Edge Mate), F (Flush), or I (Fix) to record a live parametric constraint (Esc / Space to cancel). Hover rows in the Constraints sidebar to highlight faces/edges/parts in 3D, or reorder, swap direction, and delete.',
+      },
+      {
+        keys: ['K → I'],
+        label: 'Fix Part Anchor',
+        detail: 'Anchor a part so constraint replay never moves it (still movable manually; also toggleable in the Inspector)',
+      },
+      {
+        keys: ['Right-Click', 'Shift+Right-Click'],
+        label: 'Face / Edge Picking Menu',
+        detail: 'Open floating menu of overlapping & occluded faces (or Shift for edges) with x-ray 3D normal arrow preview; right-click menu to dismiss',
       },
       {
         keys: ['D'],

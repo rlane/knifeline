@@ -15,12 +15,14 @@ import type {
   AssemblyTool,
   ConvexPart,
   PartInstance,
+  PickMenuCandidate,
   ProjectionMode,
 } from '../types';
 import {
   AssemblyScene,
   type FaceBadgePositions,
   type OverallDimensionsOverlay,
+  type PickMenuRequest,
   type ScreenDragReadout,
   type VerticalDragReadout,
 } from '../viewport/AssemblyScene';
@@ -36,13 +38,25 @@ const TOOL_ITEMS: Array<{ id: AssemblyTool; label: string; shortcut: string }> =
 ];
 
 const PERMANENT_CONSTRAINT_TOOLS: Array<{
-  id: 'parallel' | 'mate' | 'flush';
+  id: 'parallel' | 'mate' | 'flush' | 'fix';
   label: string;
   shortcut: string;
+  testId: string;
 }> = [
-  { id: 'parallel', label: 'Parallel', shortcut: 'P' },
-  { id: 'mate', label: 'Mate', shortcut: 'M' },
-  { id: 'flush', label: 'Flush', shortcut: 'F' },
+  {
+    id: 'parallel',
+    label: 'Parallel',
+    shortcut: 'P',
+    testId: 'tool-permanent-parallel',
+  },
+  { id: 'mate', label: 'Mate', shortcut: 'M', testId: 'tool-permanent-mate' },
+  {
+    id: 'flush',
+    label: 'Flush',
+    shortcut: 'F',
+    testId: 'tool-permanent-flush',
+  },
+  { id: 'fix', label: 'Fix', shortcut: 'I', testId: 'tool-fix' },
 ];
 
 function formatAssemblyConstraintKind(kind: AssemblyConstraintKind): string {
@@ -463,6 +477,7 @@ export function AssemblyView() {
   const swapAssemblyConstraintDirection = useProjectStore(
     (s) => s.swapAssemblyConstraintDirection,
   );
+  const toggleInstanceFixed = useProjectStore((s) => s.toggleInstanceFixed);
   const setHoveredAssemblyConstraintId = useProjectStore(
     (s) => s.setHoveredAssemblyConstraintId,
   );
@@ -493,8 +508,15 @@ export function AssemblyView() {
 
   const viewportContainerRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<AssemblyScene | null>(null);
+  const pickMenuRef = useRef<HTMLDivElement | null>(null);
   const activeLoadIdRef = useRef<number>(projectLoadId);
   const prevAssemblyCameraRef = useRef(assemblyCamera);
+
+  const [pickMenu, setPickMenu] = useState<PickMenuRequest | null>(null);
+  const closePickMenu = useCallback(() => {
+    setPickMenu(null);
+    sceneRef.current?.setPickMenuPreview(null);
+  }, []);
 
   const [projectionMode, setProjectionMode] = useState<ProjectionMode>(
     () => useProjectStore.getState().assemblyCamera?.projection ?? 'perspective',
@@ -646,10 +668,51 @@ export function AssemblyView() {
   }, []);
 
   const handleSelectPermanentTool = useCallback(
-    (tool: 'parallel' | 'mate' | 'flush') => {
+    (tool: 'parallel' | 'mate' | 'flush' | 'fix') => {
       toggleTool(tool, { permanent: true });
     },
     [toggleTool],
+  );
+
+  const handlePickMenuSelect = useCallback(
+    (candidate: PickMenuCandidate) => {
+      closePickMenu();
+      const st = useProjectStore.getState();
+      const tool = st.activeTool;
+
+      if (
+        tool === 'parallel' ||
+        tool === 'mate' ||
+        tool === 'flush' ||
+        tool === 'measure'
+      ) {
+        if (candidate.kind === 'face') {
+          st.pickFace(candidate.instanceId, candidate.faceId);
+        } else if (tool === 'mate') {
+          st.pickEdge(candidate.instanceId, candidate.edgeId);
+        } else {
+          st.selectInstance(candidate.instanceId);
+        }
+        return;
+      }
+
+      if (tool === 'look-normal' && candidate.kind === 'face') {
+        sceneRef.current?.lookNormalToFace(
+          candidate.instanceId,
+          candidate.faceId,
+        );
+        st.pickFace(candidate.instanceId, candidate.faceId);
+        return;
+      }
+
+      if (tool === 'fix') {
+        st.applyFixToolToInstance(candidate.instanceId);
+        return;
+      }
+
+      st.selectInstance(candidate.instanceId);
+    },
+    [closePickMenu],
   );
 
   const faceAInstance = useMemo(
@@ -693,6 +756,17 @@ export function AssemblyView() {
       },
       onPickEdge: (instanceId, edgeId) => {
         useProjectStore.getState().pickEdge(instanceId, edgeId);
+      },
+      onPartFixPick: (instanceId) => {
+        useProjectStore.getState().applyFixToolToInstance(instanceId);
+      },
+      onPickMenuRequest: (req) => {
+        sceneRef.current?.setPickMenuPreview(null);
+        setPickMenu(req);
+      },
+      onPickMenuDismiss: () => {
+        setPickMenu(null);
+        sceneRef.current?.setPickMenuPreview(null);
       },
       onTransformStart: () => {
         useProjectStore.getState().pushAssemblySnapshot();
@@ -826,14 +900,38 @@ export function AssemblyView() {
     sceneRef.current?.setHealthHighlight(hoveredAssemblyHealthIssue);
   }, [hoveredAssemblyHealthIssue]);
 
-  // Clear hovered constraint & health overlays when unmounting AssemblyView
+  // Clear hovered constraint, health overlays & pick menu preview when unmounting AssemblyView
   useEffect(() => {
     return () => {
       const st = useProjectStore.getState();
       st.setHoveredAssemblyConstraintId(null);
       st.setHoveredAssemblyHealthId(null);
+      sceneRef.current?.setPickMenuPreview(null);
     };
   }, []);
+
+  // Dismiss right-click pick menu when active tool changes
+  useEffect(() => {
+    closePickMenu();
+  }, [activeTool, closePickMenu]);
+
+  // Dismiss right-click pick menu on left-click outside the menu
+  useEffect(() => {
+    if (!pickMenu) return;
+    const handleOutsidePointerDown = (event: PointerEvent) => {
+      if (event.button !== 0) return;
+      if (
+        pickMenuRef.current &&
+        !pickMenuRef.current.contains(event.target as Node)
+      ) {
+        closePickMenu();
+      }
+    };
+    window.addEventListener('pointerdown', handleOutsidePointerDown, true);
+    return () => {
+      window.removeEventListener('pointerdown', handleOutsidePointerDown, true);
+    };
+  }, [pickMenu, closePickMenu]);
 
   // Auto-dismiss non-blocking Parallel flip toast after 4 seconds
   useEffect(() => {
@@ -941,6 +1039,11 @@ export function AssemblyView() {
       }
 
       if (key === 'escape') {
+        if (pickMenu) {
+          event.preventDefault();
+          closePickMenu();
+          return;
+        }
         const st = useProjectStore.getState();
         if (
           st.assemblyConstraintSubmode ||
@@ -961,7 +1064,7 @@ export function AssemblyView() {
         return;
       }
 
-      // Vim-style Permanent Constraint submode shortcuts (`k` + P/M/F)
+      // Vim-style Permanent Constraint submode shortcuts (`k` + P/M/F/I)
       const currentState = useProjectStore.getState();
       if (
         currentState.assemblyConstraintSubmode ||
@@ -980,6 +1083,11 @@ export function AssemblyView() {
         if (key === 'f') {
           event.preventDefault();
           setActiveTool('flush', { permanent: true });
+          return;
+        }
+        if (key === 'i') {
+          event.preventDefault();
+          setActiveTool('fix', { permanent: true });
           return;
         }
         if (key === 'k') {
@@ -1094,9 +1202,11 @@ export function AssemblyView() {
     };
   }, [
     closeHealthPopover,
+    closePickMenu,
     duplicateSelectedInstance,
     handleEnterConstraintSubmode,
     healthOpen,
+    pickMenu,
     redoAssembly,
     setActiveTool,
     toggleAssemblyDimensions,
@@ -1190,6 +1300,16 @@ export function AssemblyView() {
   const selectedIsOrphaned = selectedInstance
     ? isPartOrphaned(selectedInstance.partId)
     : false;
+
+  const selectedIsFixed = useMemo(
+    () =>
+      selectedInstance
+        ? assemblyConstraints.some(
+            (c) => c.kind === 'fix' && c.instanceId === selectedInstance.id,
+          )
+        : false,
+    [assemblyConstraints, selectedInstance],
+  );
 
   const isAlignMode =
     activeTool === 'parallel' ||
@@ -1404,7 +1524,7 @@ export function AssemblyView() {
                 <kbd className="inline-flex translate-y-[1px] items-center justify-center rounded bg-[#262B34] px-1 py-[2px] font-mono text-[10px] leading-none font-semibold text-[#F2C97D]">
                   K
                 </kbd>{' '}
-                for permanent constraints (Parallel, Mate, Flush)
+                for permanent constraints (Parallel, Mate, Flush, Fix)
               </div>
             ) : (
               <ul className="space-y-1.5">
@@ -1446,7 +1566,9 @@ export function AssemblyView() {
                       ? 'border-[#EF4444]/50 bg-[#EF4444]/15 text-red-300'
                       : res.status === 'broken'
                         ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
-                        : 'border-[#E08E45]/45 bg-[#E08E45]/12 text-[#F2C97D]';
+                        : c.kind === 'fix'
+                          ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
+                          : 'border-[#E08E45]/45 bg-[#E08E45]/12 text-[#F2C97D]';
 
                   return (
                     <li
@@ -1695,20 +1817,22 @@ export function AssemblyView() {
               className="rounded-lg border border-[#E08E45]/60 bg-[#20242B]/95 px-3 py-1.5 text-xs font-medium text-[#F2C97D] shadow-lg backdrop-blur-sm"
             >
               {!assemblyToolIsPermanent || activeTool === null
-                ? 'Permanent Constraint Mode (K): Press Parallel (P), Mate (M), or Flush (F) · Esc / Space to cancel'
-                : activeTool === 'mate'
-                  ? edgePickA
-                    ? 'Permanent Mate: Shift+Click anchor edge (2/2) · Esc / Space to cancel'
-                    : facePickA
-                      ? 'Permanent Mate: Click anchor face (2/2) · Esc / Space to cancel'
-                      : 'Permanent Mate: Click moving face (1/2) · Shift for edge · Esc / Space to cancel'
-                  : activeTool === 'parallel'
-                    ? facePickA
-                      ? 'Permanent Parallel: Click anchor face (2/2) · Esc / Space to cancel'
-                      : 'Permanent Parallel: Click moving face (1/2) · Esc / Space to cancel'
-                    : facePickA
-                      ? 'Permanent Flush: Click anchor face (2/2) · Esc / Space to cancel'
-                      : 'Permanent Flush: Click moving face (1/2) · Esc / Space to cancel'}
+                ? 'Permanent Constraint Mode (K): Press Parallel (P), Mate (M), Flush (F), or Fix (I) · Esc / Space to cancel'
+                : activeTool === 'fix'
+                  ? 'Fix: click a part to toggle anchor lock (right-click for pick menu) · Esc / Space to cancel'
+                  : activeTool === 'mate'
+                    ? edgePickA
+                      ? 'Permanent Mate: Shift+Click anchor edge (2/2) · Esc / Space to cancel'
+                      : facePickA
+                        ? 'Permanent Mate: Click anchor face (2/2) · Esc / Space to cancel'
+                        : 'Permanent Mate: Click moving face (1/2) · Shift for edge · Esc / Space to cancel'
+                    : activeTool === 'parallel'
+                      ? facePickA
+                        ? 'Permanent Parallel: Click anchor face (2/2) · Esc / Space to cancel'
+                        : 'Permanent Parallel: Click moving face (1/2) · Esc / Space to cancel'
+                      : facePickA
+                        ? 'Permanent Flush: Click anchor face (2/2) · Esc / Space to cancel'
+                        : 'Permanent Flush: Click moving face (1/2) · Esc / Space to cancel'}
             </div>
           </div>
         )}
@@ -2722,8 +2846,12 @@ export function AssemblyView() {
                       type="button"
                       onClick={() => handleSelectPermanentTool(tool.id)}
                       aria-pressed={active}
-                      data-testid={`tool-permanent-${tool.id}`}
-                      title={`Permanent ${tool.label} (${tool.shortcut})`}
+                      data-testid={tool.testId}
+                      title={
+                        tool.id === 'fix'
+                          ? 'Fix part anchor (I)'
+                          : `Permanent ${tool.label} (${tool.shortcut})`
+                      }
                       className={`flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                         active
                           ? 'bg-[#E08E45] text-[#181B20] shadow-xs'
@@ -2815,6 +2943,75 @@ export function AssemblyView() {
                   <span>Part missing in Cut Editor</span>
                 </div>
               )}
+              <div className="mt-2.5">
+                <button
+                  type="button"
+                  data-testid="inspector-fix-toggle"
+                  data-fixed={selectedIsFixed ? 'true' : 'false'}
+                  aria-pressed={selectedIsFixed}
+                  onClick={() => toggleInstanceFixed(selectedInstance.id)}
+                  title="Anchor this part during constraint replay while still allowing manual movement"
+                  className={`flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                    selectedIsFixed
+                      ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/25'
+                      : 'border-[#2E3440] bg-[#20242B] text-[#CBD5E1] hover:border-[#454E5E] hover:bg-[#262B34] hover:text-[#E6E8EC]'
+                  }`}
+                >
+                  <svg
+                    width="13"
+                    height="13"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    aria-hidden="true"
+                    className="shrink-0"
+                  >
+                    {selectedIsFixed ? (
+                      <>
+                        <rect
+                          x="3.25"
+                          y="7.25"
+                          width="9.5"
+                          height="6.5"
+                          rx="1.5"
+                          stroke="currentColor"
+                          strokeWidth="1.4"
+                        />
+                        <path
+                          d="M5.5 7.25V5.25C5.5 3.86929 6.61929 2.75 8 2.75C9.38071 2.75 10.5 3.86929 10.5 5.25V7.25"
+                          stroke="currentColor"
+                          strokeWidth="1.4"
+                          strokeLinecap="round"
+                        />
+                        <circle cx="8" cy="10.5" r="1" fill="currentColor" />
+                      </>
+                    ) : (
+                      <>
+                        <rect
+                          x="3.25"
+                          y="7.25"
+                          width="9.5"
+                          height="6.5"
+                          rx="1.5"
+                          stroke="currentColor"
+                          strokeWidth="1.4"
+                        />
+                        <path
+                          d="M5.5 7.25V5.25C5.5 3.86929 6.61929 2.75 8 2.75C9.12 2.75 10.07 3.49 10.39 4.5"
+                          stroke="currentColor"
+                          strokeWidth="1.4"
+                          strokeLinecap="round"
+                        />
+                      </>
+                    )}
+                  </svg>
+                  <span>{selectedIsFixed ? 'Fixed' : 'Fix Position'}</span>
+                </button>
+                <p className="mt-1 px-0.5 text-[10px] leading-snug text-[#7B8494]">
+                  {selectedIsFixed
+                    ? 'Anchored during constraint replay; still movable manually.'
+                    : 'Anchor part during constraint replay (movable manually).'}
+                </p>
+              </div>
             </div>
           ) : (
             <div>
@@ -3020,6 +3217,136 @@ export function AssemblyView() {
           </div>
         )}
       </aside>
+
+      {/* Floating Right-Click Face/Edge Picking Menu (offset from cursor so 3D normal arrow stays clear) */}
+      {pickMenu &&
+        (() => {
+          const OFFSET_X = 28;
+          const OFFSET_Y = 18;
+          const MENU_WIDTH = 284;
+          const estimatedHeight = Math.min(
+            340,
+            46 + pickMenu.candidates.length * 46,
+          );
+          const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+          const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+
+          let left = pickMenu.clientX + OFFSET_X;
+          if (left + MENU_WIDTH > vw - 8) {
+            left = pickMenu.clientX - MENU_WIDTH - OFFSET_X;
+          }
+          left = Math.max(8, Math.min(left, vw - MENU_WIDTH - 8));
+
+          let top = pickMenu.clientY + OFFSET_Y;
+          if (top + estimatedHeight > vh - 8) {
+            top = pickMenu.clientY - estimatedHeight - OFFSET_Y;
+          }
+          top = Math.max(8, Math.min(top, vh - estimatedHeight - 8));
+
+          return (
+            <div
+              ref={pickMenuRef}
+              role="menu"
+              aria-label={pickMenu.shiftKey ? 'Pick Edge' : 'Pick Face'}
+              data-testid="assembly-pick-menu"
+              data-mode={pickMenu.shiftKey ? 'edge' : 'face'}
+              style={{
+                left: `${Math.round(left)}px`,
+                top: `${Math.round(top)}px`,
+                width: `${MENU_WIDTH}px`,
+              }}
+              onPointerDown={(e) => {
+                if (e.button === 2) {
+                  e.stopPropagation();
+                }
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                closePickMenu();
+              }}
+              className="fixed z-50 flex max-h-[340px] flex-col overflow-hidden rounded-xl border border-[#3B4454] bg-[#1C2028]/96 text-[#E6E8EC] shadow-2xl backdrop-blur-md"
+            >
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#2E3440] bg-[#20242B]/95 px-3 py-2">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] font-semibold tracking-tight text-[#E6E8EC]">
+                    {pickMenu.shiftKey ? 'Pick Edge (Shift)' : 'Pick Face'}
+                  </span>
+                  <span className="rounded bg-[#181B20] px-1.5 py-0.25 font-mono text-[10px] text-[#9AA2B1] ring-1 ring-[#2E3440]">
+                    {pickMenu.candidates.length}
+                  </span>
+                </div>
+                <span className="text-[10px] text-[#7B8494]">
+                  Right-click to dismiss
+                </span>
+              </div>
+
+              <div
+                onMouseLeave={() => sceneRef.current?.setPickMenuPreview(null)}
+                className="min-h-0 flex-1 divide-y divide-[#2E3440]/60 overflow-y-auto py-1"
+              >
+                {pickMenu.candidates.map((c) => {
+                  const itemKey =
+                    c.kind === 'face'
+                      ? `face:${c.instanceId}:${c.faceId}`
+                      : `edge:${c.instanceId}:${c.edgeId}`;
+                  return (
+                    <button
+                      key={itemKey}
+                      type="button"
+                      role="menuitem"
+                      data-testid="assembly-pick-menu-item"
+                      data-kind={c.kind}
+                      data-instance-id={c.instanceId}
+                      data-face-id={c.kind === 'face' ? c.faceId : undefined}
+                      data-edge-id={c.kind === 'edge' ? c.edgeId : undefined}
+                      data-facing={c.kind === 'face' ? c.facing : undefined}
+                      data-occluded={c.occluded ? 'true' : 'false'}
+                      onMouseEnter={() =>
+                        sceneRef.current?.setPickMenuPreview(c)
+                      }
+                      onFocus={() => sceneRef.current?.setPickMenuPreview(c)}
+                      onClick={() => handlePickMenuSelect(c)}
+                      className="flex w-full cursor-pointer flex-col gap-0.5 px-3 py-1.5 text-left transition-colors hover:bg-[#38BDF8]/15 focus:bg-[#38BDF8]/15 focus:outline-none"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate text-xs font-medium text-[#E6E8EC]">
+                          {c.partLabel}
+                        </span>
+                        <div className="flex shrink-0 items-center gap-1">
+                          {c.kind === 'face' && (
+                            <span
+                              className={`rounded px-1 py-0.25 text-[9.5px] font-semibold ${
+                                c.facing === 'front'
+                                  ? 'bg-sky-500/15 text-sky-300'
+                                  : 'bg-amber-500/15 text-amber-300'
+                              }`}
+                            >
+                              {c.facing === 'front' ? 'Front' : 'Back'}
+                            </span>
+                          )}
+                          {c.occluded && (
+                            <span className="rounded bg-[#262B34] px-1 py-0.25 text-[9.5px] font-medium text-[#9AA2B1] ring-1 ring-[#3B4454]">
+                              Behind
+                            </span>
+                          )}
+                          {c.screenDistancePx > 0 && (
+                            <span className="rounded bg-[#262B34] px-1 py-0.25 text-[9.5px] font-medium text-[#9AA2B1]">
+                              Near
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="truncate font-mono text-[10.5px] text-[#9AA2B1]">
+                        {c.kind === 'face' ? c.faceLabel : c.edgeLabel}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
 
       <AssemblyHelpModal open={helpOpen} onClose={closeHelp} />
     </section>

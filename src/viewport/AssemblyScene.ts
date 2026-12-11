@@ -169,6 +169,15 @@ export interface AssemblyTestHelper {
   getSelectedInstanceId: () => string | null;
   getHoveredInstanceId: () => string | null;
   getVisibleInstanceIds: () => string[];
+  getInstanceRenderState: (instanceId: string) => {
+    visible: boolean;
+    transparent: boolean;
+    opacity: number;
+    depthWrite: boolean;
+    castShadow: boolean;
+    receiveShadow: boolean;
+    edgeOpacity: number;
+  } | null;
   getMeasurementHelperCount: () => number;
   getInterferenceCount: () => number;
   getProjectionMode: () => ProjectionMode;
@@ -266,6 +275,7 @@ const ORPHAN_COLOR = 0xe08e45;
 const EDGE_NORMAL_COLOR = 0x1e1a16;
 const EDGE_SELECTED_COLOR = 0xe08e45;
 const EDGE_ORPHAN_COLOR = 0xf59e0b;
+const EDGE_HIDDEN_COLOR = 0xb0b8c8;
 const AMBER_HEX = 0xe08e45;
 const CYAN_HEX = 0x38bdf8;
 const PICK_MENU_FACE_FILL_HEX = 0x38bdf8;
@@ -593,6 +603,8 @@ export class AssemblyScene {
   private normalEdgeMaterial: THREE.LineBasicMaterial;
   private orphanEdgeMaterial: THREE.LineBasicMaterial;
   private selectedEdgeMaterial: THREE.LineBasicMaterial;
+  private hiddenWoodMaterial: THREE.MeshStandardMaterial;
+  private hiddenEdgeMaterial: THREE.LineBasicMaterial;
   private interferenceCount = 0;
   private entries = new Map<string, InstanceRenderEntry>();
   private hiddenInstanceIds = new Set<string>();
@@ -729,6 +741,27 @@ export class AssemblyScene {
     };
     this.selectedEdgeMaterial.customProgramCacheKey = () =>
       'knifeline-selected-edge-depth-bias';
+
+    // Dedicated shared 10% opacity translucent click-through ghost materials for hidden parts (`Y` / `Shift+Y`)
+    this.hiddenWoodMaterial = new THREE.MeshStandardMaterial({
+      color: PINE_COLOR,
+      map: this.woodTexture ?? null,
+      roughness: 0.82,
+      metalness: 0.04,
+      transparent: true,
+      opacity: 0.1,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: 1,
+      polygonOffsetUnits: 1,
+    });
+    this.hiddenEdgeMaterial = new THREE.LineBasicMaterial({
+      color: EDGE_HIDDEN_COLOR,
+      transparent: true,
+      opacity: 0.1,
+      depthTest: true,
+      depthWrite: false,
+    });
 
     // Non-raycastable floor grid at Y = 0 so users can orbit below Y = 0 to pick underside faces
     const floorGrid = new THREE.GridHelper(160, 40, 0x3b4454, 0x222732);
@@ -890,6 +923,25 @@ export class AssemblyScene {
       getSelectedInstanceId: () => this.state?.selectedInstanceId ?? null,
       getHoveredInstanceId: () => this.getHoveredInstanceId(),
       getVisibleInstanceIds: () => this.getVisibleInstanceIds(),
+      getInstanceRenderState: (instanceId: string) => {
+        const entry = this.entries.get(instanceId);
+        if (!entry) return null;
+        const meshMat = Array.isArray(entry.mesh.material)
+          ? entry.mesh.material[0]
+          : entry.mesh.material;
+        const edgeMat = Array.isArray(entry.edges.material)
+          ? entry.edges.material[0]
+          : entry.edges.material;
+        return {
+          visible: entry.mesh.visible,
+          transparent: Boolean(meshMat?.transparent),
+          opacity: typeof meshMat?.opacity === 'number' ? meshMat.opacity : 1,
+          depthWrite: Boolean(meshMat?.depthWrite),
+          castShadow: entry.mesh.castShadow,
+          receiveShadow: entry.mesh.receiveShadow,
+          edgeOpacity: typeof edgeMat?.opacity === 'number' ? edgeMat.opacity : 1,
+        };
+      },
       getMeasurementHelperCount: () => this.measurementGroup.children.length,
       getInterferenceCount: () => this.interferenceCount,
       getProjectionMode: () => this.projectionMode,
@@ -1005,6 +1057,7 @@ export class AssemblyScene {
 
       const isSelected = nextState.selectedInstanceId === inst.id;
       const isOrphaned = nextState.isPartOrphaned(inst.partId);
+      const isHidden = this.hiddenInstanceIds.has(inst.id);
 
       let entry = this.entries.get(inst.id);
       if (!entry || entry.partRef !== part) {
@@ -1029,11 +1082,12 @@ export class AssemblyScene {
         inst.quaternion[2],
         inst.quaternion[3],
       );
-      entry.mesh.visible = !this.hiddenInstanceIds.has(inst.id);
+      // Hidden parts stay visible as 10% opacity click-through ghosts
+      entry.mesh.visible = true;
       entry.mesh.updateMatrixWorld(true);
 
-      // Sync visual state (normal / selected / orphaned)
-      this.applyEntryAppearance(entry, isSelected, isOrphaned);
+      // Sync visual state (normal / selected / orphaned / hidden ghost)
+      this.applyEntryAppearance(entry, isSelected, isOrphaned, isHidden);
     }
 
     // Remove deleted instances
@@ -1118,16 +1172,22 @@ export class AssemblyScene {
     }
     this.hiddenInstanceIds = nextSet;
 
-    let visibilityChanged = false;
+    let appearanceChanged = false;
     for (const [id, entry] of this.entries.entries()) {
-      const shouldBeVisible = !this.hiddenInstanceIds.has(id);
-      if (entry.mesh.visible !== shouldBeVisible) {
-        entry.mesh.visible = shouldBeVisible;
-        visibilityChanged = true;
+      const isHidden = this.hiddenInstanceIds.has(id);
+      entry.mesh.visible = true;
+      const isCurrentlyHidden = entry.mesh.material === this.hiddenWoodMaterial;
+      if (isCurrentlyHidden !== isHidden) {
+        appearanceChanged = true;
       }
+      const isSelected = this.state?.selectedInstanceId === id;
+      const partId = entry.mesh.userData.partId as string | undefined;
+      const isOrphaned =
+        partId && this.state ? this.state.isPartOrphaned(partId) : false;
+      this.applyEntryAppearance(entry, isSelected, isOrphaned, isHidden);
     }
 
-    if (!changed && !visibilityChanged) return;
+    if (!changed && !appearanceChanged) return;
 
     if (
       this.dragState &&
@@ -1819,6 +1879,8 @@ export class AssemblyScene {
     this.normalEdgeMaterial.dispose();
     this.orphanEdgeMaterial.dispose();
     this.selectedEdgeMaterial.dispose();
+    this.hiddenWoodMaterial.dispose();
+    this.hiddenEdgeMaterial.dispose();
 
     if (this.woodTexture) {
       this.woodTexture.dispose();
@@ -1860,6 +1922,8 @@ export class AssemblyScene {
     });
 
     const mesh = new THREE.Mesh(geometry, material);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
     mesh.userData.instanceId = inst.id;
     mesh.userData.partId = part.id;
     mesh.userData.triangleToFaceId = triangleToFaceId;
@@ -1943,7 +2007,23 @@ export class AssemblyScene {
     entry: InstanceRenderEntry,
     isSelected: boolean,
     isOrphaned: boolean,
+    isHidden: boolean,
   ): void {
+    if (isHidden) {
+      entry.mesh.material = this.hiddenWoodMaterial;
+      entry.mesh.castShadow = false;
+      entry.mesh.receiveShadow = false;
+      entry.mesh.renderOrder = 2;
+      entry.edges.material = this.hiddenEdgeMaterial;
+      entry.edges.renderOrder = 3;
+      return;
+    }
+
+    entry.mesh.material = entry.material;
+    entry.mesh.castShadow = true;
+    entry.mesh.receiveShadow = true;
+    entry.mesh.renderOrder = 0;
+
     if (isOrphaned) {
       entry.material.color.setHex(ORPHAN_COLOR);
       entry.material.emissive.setHex(isSelected ? 0x6b3a0c : 0x3b1f06);

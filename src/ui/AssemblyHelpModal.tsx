@@ -92,7 +92,7 @@ const SHORTCUT_SECTIONS: ReadonlyArray<ShortcutSection> = [
       {
         keys: ['Y'],
         label: 'Hide hovered part temporarily',
-        detail: 'Hide the part under the mouse pointer (tap repeatedly to peel overlapping boards; works in active tools & K submode)',
+        detail: 'Fade the part under the mouse pointer to a 10% opacity click-through ghost (tap repeatedly to peel overlapping boards; works in active tools & K submode)',
       },
       {
         keys: ['Shift+Y'],

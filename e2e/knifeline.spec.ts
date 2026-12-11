@@ -7625,7 +7625,7 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     );
     expect(firstHoveredId).not.toBeNull();
 
-    // 1. Press `Y` -> hides hovered part, shows `Hidden 1`, and immediately re-raycasts to part behind it
+    // 1. Press `Y` -> hides hovered part as a 10% opacity click-through ghost, shows `Hidden 1`, and immediately re-raycasts to part behind it
     await page.keyboard.press('y');
     await expect(hiddenPill).toBeVisible();
     await expect(hiddenPill).toContainText('Hidden 1');
@@ -7640,6 +7640,21 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     expect(visibleAfterFirstY.length).toBe(initialVisibleIds.length - 1);
     expect(visibleAfterFirstY).not.toContain(firstHoveredId);
 
+    // Hidden part stays rendered as a 10% translucent ghost with depthWrite & shadows disabled
+    const firstGhostState = await page.evaluate(
+      (id) => window.__knifelineAssemblyTest!.getInstanceRenderState(id),
+      firstHoveredId!,
+    );
+    expect(firstGhostState).toEqual({
+      visible: true,
+      transparent: true,
+      opacity: 0.1,
+      depthWrite: false,
+      castShadow: false,
+      receiveShadow: false,
+      edgeOpacity: 0.1,
+    });
+
     // Overall Dimensions HUD readout stays completely unaltered
     await expect(page.getByTestId('assembly-overall-dims')).toHaveText(
       overallDimsTextBefore,
@@ -7651,6 +7666,14 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     expect(secondHoveredId).not.toBeNull();
     expect(secondHoveredId).not.toBe(firstHoveredId);
 
+    // Clicking through the 10% ghost selects the solid board behind it (never the hidden ghost)
+    await page.mouse.click(overlapPoint!.x, overlapPoint!.y);
+    const selectedThroughGhost = await page.evaluate(() =>
+      window.__knifelineAssemblyTest!.getSelectedInstanceId(),
+    );
+    expect(selectedThroughGhost).toBe(secondHoveredId);
+    await page.keyboard.press('Escape');
+
     // 2. Without moving the mouse, press `Y` a second time -> peels away the part behind it (`Hidden 2`)
     await page.keyboard.press('y');
     await expect(hiddenPill).toContainText('Hidden 2');
@@ -7661,6 +7684,20 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     expect(visibleAfterSecondY.length).toBe(initialVisibleIds.length - 2);
     expect(visibleAfterSecondY).not.toContain(firstHoveredId);
     expect(visibleAfterSecondY).not.toContain(secondHoveredId);
+
+    const secondGhostState = await page.evaluate(
+      (id) => window.__knifelineAssemblyTest!.getInstanceRenderState(id),
+      secondHoveredId!,
+    );
+    expect(secondGhostState).toEqual({
+      visible: true,
+      transparent: true,
+      opacity: 0.1,
+      depthWrite: false,
+      castShadow: false,
+      receiveShadow: false,
+      edgeOpacity: 0.1,
+    });
 
     // Hidden parts are also skipped by right-click pick menu candidate queries
     const pickCandsWhileHidden = await page.evaluate(
@@ -7727,6 +7764,20 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     expect(visibleAfterAllRestored.length).toBe(initialVisibleIds.length);
     expect(visibleAfterAllRestored).toContain(firstHoveredId);
     expect(visibleAfterAllRestored).toContain(secondHoveredId);
+
+    // Restored parts return to full solid opacity with shadow flags restored
+    const firstRestoredState = await page.evaluate(
+      (id) => window.__knifelineAssemblyTest!.getInstanceRenderState(id),
+      firstHoveredId!,
+    );
+    expect(firstRestoredState).toMatchObject({
+      visible: true,
+      transparent: false,
+      opacity: 1,
+      depthWrite: true,
+      castShadow: true,
+      receiveShadow: true,
+    });
 
     // Hide a part inside `K` permanent Mate submode via `Y`, then restore via `Shift+Y`
     await page.mouse.move(overlapPoint!.x, overlapPoint!.y);

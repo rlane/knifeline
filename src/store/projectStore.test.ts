@@ -11,6 +11,7 @@ import {
 } from '../drawing/exportToCutDsl';
 import { createEmptyDrawing, createParametricRectangle } from '../drawing/geometry';
 import { solveDrawing } from '../drawing/solver';
+import { DEFAULT_SHOP_PREFERENCES } from '../dsl/cutLint';
 import { extractPartEdges, getWorldEdgeFrame, getWorldFaceFrame } from '../geometry/alignment';
 import { computeAssemblyInterferences } from '../geometry/interference';
 import {
@@ -29,6 +30,7 @@ import {
   createDefaultSawhorseInstances,
   DEFAULT_SPAWN_CLEARANCE,
   findClearFloorSpawnPosition,
+  SHOP_PREFERENCES_STORAGE_KEY,
   useProjectStore,
 } from './projectStore';
 
@@ -2799,6 +2801,241 @@ crosscut L1 as collided_part
       useProjectStore
         .getState()
         .assemblyHealth.issues.some((i) => i.code === 'interference'),
+    ).toBe(true);
+  });
+
+  it('persists app-wide shopPreferences in localStorage, live-reevaluates warnings, and seeds newProject kerf', () => {
+    const storageMap = new Map<string, string>();
+    const prevStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      writable: true,
+      value: {
+        getItem: (k: string) => storageMap.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          storageMap.set(k, v);
+        },
+        removeItem: (k: string) => {
+          storageMap.delete(k);
+        },
+        clear: () => {
+          storageMap.clear();
+        },
+      },
+    });
+
+    try {
+      useProjectStore.getState().resetProject();
+      expect(useProjectStore.getState().shopPreferences).toEqual(
+        DEFAULT_SHOP_PREFERENCES,
+      );
+
+      // Script with 52° miter triggers miter-exceeds-saw-stop under default 45° stop
+      useProjectStore
+        .getState()
+        .setCutScript(`stock 2x4 8'\ncrosscut 24" miter 52 as brace\n`);
+      expect(
+        useProjectStore
+          .getState()
+          .evaluation.diagnostics.some((d) => d.code === 'miter-exceeds-saw-stop'),
+      ).toBe(true);
+
+      // Mark clean via loadProjectFile so we can verify updateShopPreferences does NOT dirty project
+      const savedFile = useProjectStore.getState().getProjectFile();
+      useProjectStore
+        .getState()
+        .loadProjectFile(savedFile, 'test.knifeline.json', null);
+      expect(useProjectStore.getState().isDirty).toBe(false);
+
+      // Updating shopPreferences persists to localStorage and live-reevaluates warnings without dirtying
+      useProjectStore.getState().updateShopPreferences({
+        miterStopMaxDeg: 60,
+        defaultKerf: 0.09375,
+      });
+      expect(useProjectStore.getState().isDirty).toBe(false);
+      expect(useProjectStore.getState().shopPreferences.miterStopMaxDeg).toBe(60);
+      expect(useProjectStore.getState().shopPreferences.defaultKerf).toBeCloseTo(
+        0.09375,
+        6,
+      );
+      expect(
+        useProjectStore
+          .getState()
+          .evaluation.diagnostics.some((d) => d.code === 'miter-exceeds-saw-stop'),
+      ).toBe(false);
+
+      // Stored in localStorage under canonical key
+      const raw = storageMap.get(SHOP_PREFERENCES_STORAGE_KEY);
+      expect(raw).toBeTruthy();
+      expect(JSON.parse(raw!).miterStopMaxDeg).toBe(60);
+
+      // Per-project settings.kerf stays unchanged on current project, while newProject() uses defaultKerf
+      expect(useProjectStore.getState().settings.kerf).toBeCloseTo(0.125, 6);
+      useProjectStore.getState().newProject();
+      expect(useProjectStore.getState().settings.kerf).toBeCloseTo(0.09375, 6);
+
+      // Reloading a project file with custom kerf preserves that project's kerf
+      useProjectStore
+        .getState()
+        .loadProjectFile(savedFile, 'test.knifeline.json', null);
+      expect(useProjectStore.getState().settings.kerf).toBeCloseTo(0.125, 6);
+
+      // Corrupt localStorage falls back safely on fresh initialization
+      storageMap.set(SHOP_PREFERENCES_STORAGE_KEY, '{not-valid-json');
+      useProjectStore.getState().resetProject();
+      expect(useProjectStore.getState().shopPreferences).toEqual(
+        DEFAULT_SHOP_PREFERENCES,
+      );
+
+      // resetShopPreferences restores defaults and re-triggers warning live
+      useProjectStore
+        .getState()
+        .setCutScript(`stock 2x4 8'\ncrosscut 24" miter 52 as brace\n`);
+      useProjectStore.getState().updateShopPreferences({ miterStopMaxDeg: 60 });
+      expect(
+        useProjectStore
+          .getState()
+          .evaluation.diagnostics.some((d) => d.code === 'miter-exceeds-saw-stop'),
+      ).toBe(false);
+      useProjectStore.getState().resetShopPreferences();
+      expect(useProjectStore.getState().shopPreferences).toEqual(
+        DEFAULT_SHOP_PREFERENCES,
+      );
+      expect(
+        useProjectStore
+          .getState()
+          .evaluation.diagnostics.some((d) => d.code === 'miter-exceeds-saw-stop'),
+      ).toBe(true);
+    } finally {
+      if (prevStorage) {
+        Object.defineProperty(globalThis, 'localStorage', prevStorage);
+      } else {
+        delete (globalThis as Record<string, unknown>).localStorage;
+      }
+      useProjectStore.getState().resetProject();
+    }
+  });
+
+  it('tracks session-only camera states across mode switches without persisting to ProjectFile and resets on project transitions', () => {
+    useProjectStore.getState().resetProject();
+    expect(useProjectStore.getState().cutEditorCamera).toBeNull();
+    expect(useProjectStore.getState().assemblyCamera).toBeNull();
+    expect(useProjectStore.getState().drawingCamera).toBeNull();
+
+    useProjectStore.getState().setCutEditorCamera({
+      position: [12, 24, 36],
+      target: [1, 2, 3],
+      projection: 'perspective',
+    });
+    useProjectStore.getState().setAssemblyCamera({
+      position: [-40, 30, 50],
+      target: [0, 10, 0],
+      projection: 'orthographic',
+    });
+    useProjectStore.getState().setDrawingCamera({
+      panX: 120,
+      panY: -45,
+      zoom: 1.75,
+    });
+
+    // Preserved across mode switches
+    useProjectStore.getState().setMode('assembly');
+    useProjectStore.getState().setMode('drawing');
+    useProjectStore.getState().setMode('cut-editor');
+    expect(useProjectStore.getState().cutEditorCamera).toEqual({
+      position: [12, 24, 36],
+      target: [1, 2, 3],
+      projection: 'perspective',
+    });
+    expect(useProjectStore.getState().assemblyCamera).toEqual({
+      position: [-40, 30, 50],
+      target: [0, 10, 0],
+      projection: 'orthographic',
+    });
+    expect(useProjectStore.getState().drawingCamera).toEqual({
+      panX: 120,
+      panY: -45,
+      zoom: 1.75,
+    });
+
+    // NOT written to ProjectFile
+    const file = useProjectStore.getState().getProjectFile();
+    expect('cutEditorCamera' in file).toBe(false);
+    expect('assemblyCamera' in file).toBe(false);
+    expect('drawingCamera' in file).toBe(false);
+
+    // Reset to null on loadProjectFile
+    useProjectStore
+      .getState()
+      .loadProjectFile(file, 'reloaded.knifeline.json', null);
+    expect(useProjectStore.getState().cutEditorCamera).toBeNull();
+    expect(useProjectStore.getState().assemblyCamera).toBeNull();
+    expect(useProjectStore.getState().drawingCamera).toBeNull();
+
+    // Reset to null on newProject
+    useProjectStore.getState().setCutEditorCamera({
+      position: [5, 5, 5],
+      target: [0, 0, 0],
+    });
+    useProjectStore.getState().setAssemblyCamera({
+      position: [6, 6, 6],
+      target: [0, 0, 0],
+    });
+    useProjectStore.getState().setDrawingCamera({ panX: 1, panY: 2, zoom: 3 });
+    useProjectStore.getState().newProject();
+    expect(useProjectStore.getState().cutEditorCamera).toBeNull();
+    expect(useProjectStore.getState().assemblyCamera).toBeNull();
+    expect(useProjectStore.getState().drawingCamera).toBeNull();
+  });
+
+  it('uses nearest parallel mode (storing resolved parallelMode) and lockedNormals when adding a second constraint', () => {
+    useProjectStore.getState().newProject();
+    useProjectStore
+      .getState()
+      .setCutScript(`stock 2x4 8'\ncrosscut 24" as board\n`);
+    const board = useProjectStore.getState().evaluation.parts.get('board')!;
+    const topFace = board.faces.find((f) => f.normal.y > 0.99)!;
+    const frontFace = board.faces.find((f) => f.normal.z > 0.99)!;
+    const rightFace = board.faces.find((f) => f.normal.x > 0.99)!;
+
+    const target = useProjectStore.getState().spawnInstance('board', [0, 0.75, 0])!;
+    const moving = useProjectStore.getState().spawnInstance('board', [30, 0.75, 0])!;
+
+    // 1. Permanent parallel on already co-directional top faces -> stores parallelMode: 'codirectional' and never flips!
+    useProjectStore.getState().setActiveTool('parallel', { permanent: true });
+    useProjectStore.getState().pickFace(moving.id, topFace.id);
+    useProjectStore.getState().pickFace(target.id, topFace.id);
+
+    const stateAfterPar = useProjectStore.getState();
+    expect(stateAfterPar.assemblyConstraints).toHaveLength(1);
+    const parC = stateAfterPar.assemblyConstraints[0];
+    expect(parC.kind).toBe('parallel');
+    if (parC.kind === 'parallel') {
+      expect(parC.parallelMode).toBe('codirectional');
+    }
+    const movingAfterPar = stateAfterPar.instances.find((i) => i.id === moving.id)!;
+    expect(getWorldFaceFrame(topFace, movingAfterPar).normal.y).toBeCloseTo(1, 5);
+
+    // 2. Now constrain front face flush (+Z), then apply one-shot mate on rightFace -> rightFace (180° flip).
+    // Because frontFace (+Z) is locked by permanent constraint, the 180° flip rotates around +Z
+    // instead of world Y, keeping frontFace flush (+Z)!
+    useProjectStore.getState().deleteAssemblyConstraint(parC.id);
+    useProjectStore.getState().setActiveTool('flush', { permanent: true });
+    useProjectStore.getState().pickFace(moving.id, frontFace.id);
+    useProjectStore.getState().pickFace(target.id, frontFace.id);
+
+    useProjectStore.getState().setActiveTool('mate', { permanent: true });
+    useProjectStore.getState().pickFace(moving.id, rightFace.id);
+    useProjectStore.getState().pickFace(target.id, rightFace.id);
+
+    const finalState = useProjectStore.getState();
+    const finalMoving = finalState.instances.find((i) => i.id === moving.id)!;
+    expect(getWorldFaceFrame(frontFace, finalMoving).normal.z).toBeCloseTo(1, 5);
+    expect(getWorldFaceFrame(rightFace, finalMoving).normal.x).toBeCloseTo(-1, 5);
+    expect(
+      Object.values(finalState.assemblyConstraintResults).every(
+        (r) => r.status === 'ok',
+      ),
     ).toBe(true);
   });
 });

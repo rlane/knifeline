@@ -20,6 +20,11 @@ const MIN_CIRCLE_RADIUS = 1e-4;
 const CONFLICT_TOLERANCE = 1e-3;
 const DEFAULT_DRAG_WEIGHT = 0.05;
 const SOLVER_CONVERGE_TOL = 1e-9;
+const COMPONENT_SATISFIED_TOL = 1e-7;
+const STAY_ANCHOR_WEIGHT = 0.003;
+const STAY_ANCHOR_REFINE_WEIGHT = 1e-5;
+const PROJ_ANCHOR_WEIGHT = 1e-4;
+const POLISH_RESIDUAL_TOL = 1e-9;
 
 type CompiledConstraint =
   | {
@@ -130,6 +135,12 @@ interface CompiledDrag {
   pt: number;
   tx: number;
   ty: number;
+  weight: number;
+}
+
+interface CompiledAnchor {
+  varIdx: number;
+  target: number;
   weight: number;
 }
 
@@ -620,10 +631,12 @@ function compileDragTargets(
 function countRows(
   constraints: CompiledConstraint[],
   drags: CompiledDrag[],
+  anchors: CompiledAnchor[] = [],
 ): number {
   let total = 0;
   for (const c of constraints) total += c.rows;
   total += drags.length * 2;
+  total += anchors.length;
   return total;
 }
 
@@ -638,6 +651,7 @@ function evaluateSystem(
   drags: CompiledDrag[],
   r: Float64Array,
   J: Float64Array | null,
+  anchors: CompiledAnchor[] = [],
 ): number {
   if (J) J.fill(0);
 
@@ -899,6 +913,14 @@ function evaluateSystem(
     row += 2;
   }
 
+  for (const anchor of anchors) {
+    r[row] = anchor.weight * (x[anchor.varIdx] - anchor.target);
+    if (J) {
+      addJ(row, anchor.varIdx, anchor.weight);
+    }
+    row += 1;
+  }
+
   let cost = 0;
   for (let i = 0; i < row; i++) {
     cost += r[i] * r[i];
@@ -982,10 +1004,12 @@ function runLevenbergMarquardt(
   numPoints: number,
   constraints: CompiledConstraint[],
   drags: CompiledDrag[],
+  anchors: CompiledAnchor[],
   maxIterations: number,
+  initialLambda = 1e-3,
 ): void {
   const numVars = x.length;
-  const numRows = countRows(constraints, drags);
+  const numRows = countRows(constraints, drags, anchors);
   if (numVars === 0 || numRows === 0) return;
 
   const r = new Float64Array(numRows);
@@ -997,8 +1021,8 @@ function runLevenbergMarquardt(
   const delta = new Float64Array(numVars);
   const xTrial = new Float64Array(numVars);
 
-  let cost = evaluateSystem(x, numVars, constraints, drags, r, J);
-  let lambda = 1e-3;
+  let cost = evaluateSystem(x, numVars, constraints, drags, r, J, anchors);
+  let lambda = initialLambda;
 
   const circleStart = numPoints * 2;
 
@@ -1044,7 +1068,7 @@ function runLevenbergMarquardt(
       const ag = Math.abs(g[i]);
       if (ag > gradMax) gradMax = ag;
     }
-    if (gradMax < 1e-11) {
+    if (gradMax < 1e-13) {
       break;
     }
 
@@ -1090,12 +1114,13 @@ function runLevenbergMarquardt(
         drags,
         rTrial,
         null,
+        anchors,
       );
 
       if (Number.isFinite(trialCost) && trialCost < cost) {
         const improvement = cost - trialCost;
         x.set(xTrial);
-        cost = evaluateSystem(x, numVars, constraints, drags, r, J);
+        cost = evaluateSystem(x, numVars, constraints, drags, r, J, anchors);
         lambda = Math.max(lambda * 0.3, 1e-10);
         accepted = true;
         if (Math.sqrt(stepNormSq) < 1e-11 && improvement < 1e-14) {
@@ -1201,13 +1226,229 @@ export function evaluateDrawingSolveStatus(
   return buildSolveResult(doc, layout, compiled);
 }
 
+function evaluateMaxConstraintResidual(
+  x: Float64Array,
+  numVars: number,
+  constraints: CompiledConstraint[],
+): number {
+  if (constraints.length === 0) return 0;
+  const numRows = countRows(constraints, []);
+  const r = new Float64Array(numRows);
+  evaluateSystem(x, numVars, constraints, [], r, null);
+
+  let maxRes = 0;
+  let row = 0;
+  for (const c of constraints) {
+    const res =
+      c.rows === 2 ? Math.hypot(r[row], r[row + 1]) : Math.abs(r[row]);
+    row += c.rows;
+    if (Number.isFinite(res) && res > maxRes) {
+      maxRes = res;
+    }
+  }
+  return maxRes;
+}
+
+function getConstraintEntityIndices(
+  c: CompiledConstraint,
+  numPoints: number,
+): number[] {
+  const circleStart = numPoints * 2;
+  const circleEntity = (rVar: number) => numPoints + (rVar - circleStart);
+  switch (c.kind) {
+    case 'length':
+    case 'coincident':
+    case 'horizontal':
+    case 'vertical':
+      return [c.p1 >> 1, c.p2 >> 1];
+    case 'point-line-distance':
+    case 'midpoint':
+      return [c.pt >> 1, c.p1 >> 1, c.p2 >> 1];
+    case 'angle-delta':
+    case 'equal-lines':
+      return [c.a1 >> 1, c.b1 >> 1, c.a2 >> 1, c.b2 >> 1];
+    case 'fix':
+      return [c.pt >> 1];
+    case 'radius':
+    case 'diameter':
+      return [circleEntity(c.rVar)];
+    case 'equal-circles':
+      return [circleEntity(c.r1Var), circleEntity(c.r2Var)];
+    case 'point-on-circle':
+      return [c.pt >> 1, c.center >> 1, circleEntity(c.rVar)];
+  }
+}
+
+function remapConstraintToLocal(
+  c: CompiledConstraint,
+  pointToLocal: ReadonlyMap<number, number>,
+  circleToLocal: ReadonlyMap<number, number>,
+  numPointsGlobal: number,
+  numPointsLocal: number,
+): CompiledConstraint {
+  const mapPt = (ptVar: number): number => pointToLocal.get(ptVar >> 1)! * 2;
+  const mapCircle = (rVar: number): number =>
+    numPointsLocal * 2 + circleToLocal.get(rVar - numPointsGlobal * 2)!;
+
+  switch (c.kind) {
+    case 'length':
+      return { ...c, p1: mapPt(c.p1), p2: mapPt(c.p2) };
+    case 'coincident':
+      return { ...c, p1: mapPt(c.p1), p2: mapPt(c.p2) };
+    case 'point-line-distance':
+      return { ...c, pt: mapPt(c.pt), p1: mapPt(c.p1), p2: mapPt(c.p2) };
+    case 'angle-delta':
+      return {
+        ...c,
+        a1: mapPt(c.a1),
+        b1: mapPt(c.b1),
+        a2: mapPt(c.a2),
+        b2: mapPt(c.b2),
+      };
+    case 'horizontal':
+      return { ...c, p1: mapPt(c.p1), p2: mapPt(c.p2) };
+    case 'vertical':
+      return { ...c, p1: mapPt(c.p1), p2: mapPt(c.p2) };
+    case 'fix':
+      return { ...c, pt: mapPt(c.pt) };
+    case 'radius':
+      return { ...c, rVar: mapCircle(c.rVar) };
+    case 'diameter':
+      return { ...c, rVar: mapCircle(c.rVar) };
+    case 'equal-lines':
+      return {
+        ...c,
+        a1: mapPt(c.a1),
+        b1: mapPt(c.b1),
+        a2: mapPt(c.a2),
+        b2: mapPt(c.b2),
+      };
+    case 'equal-circles':
+      return {
+        ...c,
+        r1Var: mapCircle(c.r1Var),
+        r2Var: mapCircle(c.r2Var),
+      };
+    case 'point-on-circle':
+      return {
+        ...c,
+        pt: mapPt(c.pt),
+        center: mapPt(c.center),
+        rVar: mapCircle(c.rVar),
+      };
+    case 'midpoint':
+      return { ...c, pt: mapPt(c.pt), p1: mapPt(c.p1), p2: mapPt(c.p2) };
+  }
+}
+
+interface SolverComponent {
+  pointIndices: number[];
+  circleIndices: number[];
+  constraints: CompiledConstraint[];
+  drags: CompiledDrag[];
+}
+
+function buildConnectedComponents(
+  layout: VariableLayout,
+  compiled: CompiledConstraint[],
+  compiledDrags: CompiledDrag[],
+): SolverComponent[] {
+  const numEntities = layout.numPoints + layout.numCircles;
+  if (numEntities === 0) return [];
+
+  const parent = new Int32Array(numEntities);
+  for (let i = 0; i < numEntities; i++) {
+    parent[i] = i;
+  }
+
+  const find = (idx: number): number => {
+    let root = idx;
+    while (parent[root] !== root) {
+      root = parent[root];
+    }
+    let cur = idx;
+    while (parent[cur] !== root) {
+      const next = parent[cur];
+      parent[cur] = root;
+      cur = next;
+    }
+    return root;
+  };
+
+  const union = (a: number, b: number): void => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) {
+      parent[rb] = ra;
+    }
+  };
+
+  for (const c of compiled) {
+    const entities = getConstraintEntityIndices(c, layout.numPoints);
+    for (let i = 1; i < entities.length; i++) {
+      union(entities[0], entities[i]);
+    }
+  }
+
+  const byRoot = new Map<number, SolverComponent>();
+  const getOrCreate = (root: number): SolverComponent => {
+    let comp = byRoot.get(root);
+    if (!comp) {
+      comp = {
+        pointIndices: [],
+        circleIndices: [],
+        constraints: [],
+        drags: [],
+      };
+      byRoot.set(root, comp);
+    }
+    return comp;
+  };
+
+  for (let i = 0; i < layout.numPoints; i++) {
+    getOrCreate(find(i)).pointIndices.push(i);
+  }
+  for (let j = 0; j < layout.numCircles; j++) {
+    getOrCreate(find(layout.numPoints + j)).circleIndices.push(j);
+  }
+
+  for (const c of compiled) {
+    const entities = getConstraintEntityIndices(c, layout.numPoints);
+    if (entities.length === 0) continue;
+    getOrCreate(find(entities[0])).constraints.push(c);
+  }
+
+  for (const dt of compiledDrags) {
+    getOrCreate(find(dt.pt >> 1)).drags.push(dt);
+  }
+
+  return Array.from(byRoot.values());
+}
+
+function buildAnchorTerms(
+  ref: Float64Array,
+  weight: number,
+  skipVars?: ReadonlySet<number>,
+): CompiledAnchor[] {
+  const anchors: CompiledAnchor[] = [];
+  for (let i = 0; i < ref.length; i++) {
+    if (skipVars?.has(i)) continue;
+    anchors.push({ varIdx: i, target: ref[i], weight });
+  }
+  return anchors;
+}
+
 /**
  * Solves all driving (`!c.driven`) 2D parametric constraints in `doc` using a
- * zero-dependency damped Levenberg-Marquardt nonlinear least-squares solver.
+ * component-isolated, minimal-deviation damped Levenberg-Marquardt solver.
  *
- * When `dragTargets` are provided, performs a soft-weighted drag pass followed
- * by an exact constraint-manifold projection pass so dragged points move smoothly
- * along remaining degrees of freedom while strictly honoring driving constraints.
+ * - Decomposes constraints & dragged variables into connected components.
+ * - Unrelated components with no drag targets and satisfied constraints
+ *   (`maxResidual <= 1e-7`) are skipped completely (exact zero movement).
+ * - Unconstrained dragged points snap directly to their drag targets.
+ * - Active components apply light minimum-displacement anchoring on non-dragged
+ *   variables during Pass 1 and null-space-preserving projection + tight polish
+ *   during Pass 2 so constraints converge cleanly with minimal deviation.
  *
  * Never mutates the input `doc`, never solves `driven === true` measurements,
  * and never explodes or emits `NaN` on over-constrained/conflicting sketches.
@@ -1220,15 +1461,207 @@ export function solveDrawing(
   const compiled = compileDrivingConstraints(doc, layout);
   const compiledDrags = compileDragTargets(dragTargets, layout);
 
-  if (compiledDrags.length > 0) {
-    // Pass 1: move free degrees of freedom toward drag targets while respecting constraints
-    runLevenbergMarquardt(layout.x, layout.numPoints, compiled, compiledDrags, 80);
-    // Pass 2: project back strictly onto the driving constraint manifold (if any)
-    if (compiled.length > 0) {
-      runLevenbergMarquardt(layout.x, layout.numPoints, compiled, [], 60);
+  const components = buildConnectedComponents(layout, compiled, compiledDrags);
+  const globalCircleStart = layout.numPoints * 2;
+
+  for (const comp of components) {
+    if (comp.constraints.length === 0 && comp.drags.length === 0) {
+      continue;
     }
-  } else if (compiled.length > 0) {
-    runLevenbergMarquardt(layout.x, layout.numPoints, compiled, [], 120);
+
+    // Fast path: dragging unconstrained point(s) snaps directly with zero impact elsewhere
+    if (comp.constraints.length === 0) {
+      const accum = new Map<
+        number,
+        { tx: number; ty: number; wx: number; wy: number; wSum: number; count: number }
+      >();
+      for (const dt of comp.drags) {
+        const w2 = dt.weight * dt.weight;
+        const prev = accum.get(dt.pt);
+        if (prev) {
+          prev.wx += w2 * dt.tx;
+          prev.wy += w2 * dt.ty;
+          prev.wSum += w2;
+          prev.count += 1;
+        } else {
+          accum.set(dt.pt, {
+            tx: dt.tx,
+            ty: dt.ty,
+            wx: w2 * dt.tx,
+            wy: w2 * dt.ty,
+            wSum: w2,
+            count: 1,
+          });
+        }
+      }
+      for (const [pt, a] of accum.entries()) {
+        if (a.count === 1) {
+          layout.x[pt] = a.tx;
+          layout.x[pt + 1] = a.ty;
+        } else if (a.wSum > 0) {
+          layout.x[pt] = a.wx / a.wSum;
+          layout.x[pt + 1] = a.wy / a.wSum;
+        }
+      }
+      continue;
+    }
+
+    // Build local variable subspace for this connected component
+    const numLocalPoints = comp.pointIndices.length;
+    const numLocalCircles = comp.circleIndices.length;
+    const numLocalVars = numLocalPoints * 2 + numLocalCircles;
+    const pointToLocal = new Map<number, number>();
+    const circleToLocal = new Map<number, number>();
+    const localX = new Float64Array(numLocalVars);
+
+    for (let i = 0; i < numLocalPoints; i++) {
+      const gIdx = comp.pointIndices[i];
+      pointToLocal.set(gIdx, i);
+      localX[i * 2] = layout.x[gIdx * 2];
+      localX[i * 2 + 1] = layout.x[gIdx * 2 + 1];
+    }
+    const localCircleStart = numLocalPoints * 2;
+    for (let j = 0; j < numLocalCircles; j++) {
+      const gIdx = comp.circleIndices[j];
+      circleToLocal.set(gIdx, j);
+      localX[localCircleStart + j] = layout.x[globalCircleStart + gIdx];
+    }
+
+    const localConstraints = comp.constraints.map((c) =>
+      remapConstraintToLocal(
+        c,
+        pointToLocal,
+        circleToLocal,
+        layout.numPoints,
+        numLocalPoints,
+      ),
+    );
+    const localDrags: CompiledDrag[] = comp.drags.map((dt) => ({
+      ...dt,
+      pt: pointToLocal.get(dt.pt >> 1)! * 2,
+    }));
+
+    if (localDrags.length === 0) {
+      // Skip already-satisfied components completely (bit-for-bit zero drift)
+      const initialResidual = evaluateMaxConstraintResidual(
+        localX,
+        numLocalVars,
+        localConstraints,
+      );
+      if (initialResidual <= COMPONENT_SATISFIED_TOL) {
+        continue;
+      }
+
+      const x0 = new Float64Array(localX);
+      const projAnchors = buildAnchorTerms(x0, PROJ_ANCHOR_WEIGHT);
+      runLevenbergMarquardt(
+        localX,
+        numLocalPoints,
+        localConstraints,
+        [],
+        projAnchors,
+        120,
+        1e-3,
+      );
+
+      const postResidual = evaluateMaxConstraintResidual(
+        localX,
+        numLocalVars,
+        localConstraints,
+      );
+      if (postResidual > POLISH_RESIDUAL_TOL) {
+        runLevenbergMarquardt(
+          localX,
+          numLocalPoints,
+          localConstraints,
+          [],
+          [],
+          60,
+          1e-1,
+        );
+      }
+    } else {
+      const x0 = new Float64Array(localX);
+      const draggedVars = new Set<number>();
+      for (const dt of localDrags) {
+        draggedVars.add(dt.pt);
+        draggedVars.add(dt.pt + 1);
+      }
+      const stayAnchors = buildAnchorTerms(
+        x0,
+        STAY_ANCHOR_WEIGHT,
+        draggedVars,
+      );
+
+      // Pass 1A: move toward drag targets while firmly anchoring untouched non-dragged DOFs
+      runLevenbergMarquardt(
+        localX,
+        numLocalPoints,
+        localConstraints,
+        localDrags,
+        stayAnchors,
+        60,
+        1e-3,
+      );
+
+      // Pass 1B: relax stay-anchor weight so dragged points reach exact cursor targets
+      // while keeping all non-dragged free DOFs pinned at the minimal-deviation pose
+      const stayRefineAnchors = buildAnchorTerms(
+        x0,
+        STAY_ANCHOR_REFINE_WEIGHT,
+        draggedVars,
+      );
+      runLevenbergMarquardt(
+        localX,
+        numLocalPoints,
+        localConstraints,
+        localDrags,
+        stayRefineAnchors,
+        30,
+        1e-3,
+      );
+
+      // Pass 2: project strictly onto the constraint manifold with minimal deviation from Pass 1
+      const xRef = new Float64Array(localX);
+      const projAnchors = buildAnchorTerms(xRef, PROJ_ANCHOR_WEIGHT);
+      runLevenbergMarquardt(
+        localX,
+        numLocalPoints,
+        localConstraints,
+        [],
+        projAnchors,
+        60,
+        1e-3,
+      );
+
+      const postResidual = evaluateMaxConstraintResidual(
+        localX,
+        numLocalVars,
+        localConstraints,
+      );
+      if (postResidual > POLISH_RESIDUAL_TOL) {
+        runLevenbergMarquardt(
+          localX,
+          numLocalPoints,
+          localConstraints,
+          [],
+          [],
+          40,
+          1e-1,
+        );
+      }
+    }
+
+    // Write solved component variables back into global layout
+    for (let i = 0; i < numLocalPoints; i++) {
+      const gIdx = comp.pointIndices[i];
+      layout.x[gIdx * 2] = localX[i * 2];
+      layout.x[gIdx * 2 + 1] = localX[i * 2 + 1];
+    }
+    for (let j = 0; j < numLocalCircles; j++) {
+      const gIdx = comp.circleIndices[j];
+      layout.x[globalCircleStart + gIdx] = localX[localCircleStart + j];
+    }
   }
 
   return buildSolveResult(doc, layout, compiled);

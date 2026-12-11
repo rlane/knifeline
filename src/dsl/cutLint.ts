@@ -7,8 +7,120 @@
  * project-wide `mutedLintRules`.
  */
 
-import type { Diagnostic, DiagnosticCategory, DiagnosticSeverity } from '../types.ts';
+import type {
+  Diagnostic,
+  DiagnosticCategory,
+  DiagnosticSeverity,
+  ShopPreferences,
+} from '../types.ts';
 import { formatAngle, formatInches } from './units.ts';
+
+export const DEFAULT_SHOP_PREFERENCES: ShopPreferences = {
+  defaultKerf: 0.125,
+  miterStopMaxDeg: 45,
+  bevelStopMaxDeg: 45,
+  miterSawWidthCap: 5.5,
+  bladeDepthSquareCap: 3.55,
+  bladeDepthBevelCap: 3.25,
+  routerDepthCap: 1.0,
+  tinyCrosscutSquareMin: 2.0,
+  tinyCrosscutAngledMin: 3.0,
+  thinRipSliverMin: 0.5,
+};
+
+function clampPositivePref(
+  raw: unknown,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+    return fallback;
+  }
+  return Math.min(max, Math.max(min, raw));
+}
+
+function clampNonNegativePref(
+  raw: unknown,
+  fallback: number,
+  max: number,
+): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
+    return fallback;
+  }
+  return Math.min(max, raw);
+}
+
+/**
+ * Resolves partial/untrusted shop preferences into a validated, clamped
+ * `ShopPreferences` object with beginner-safe defaults.
+ */
+export function resolveShopPreferences(
+  overrides?: Partial<ShopPreferences> | null,
+): ShopPreferences {
+  if (!overrides || typeof overrides !== 'object') {
+    return { ...DEFAULT_SHOP_PREFERENCES };
+  }
+  return {
+    defaultKerf: clampPositivePref(
+      overrides.defaultKerf,
+      DEFAULT_SHOP_PREFERENCES.defaultKerf,
+      0.01,
+      1.0,
+    ),
+    miterStopMaxDeg: clampPositivePref(
+      overrides.miterStopMaxDeg,
+      DEFAULT_SHOP_PREFERENCES.miterStopMaxDeg,
+      1,
+      89,
+    ),
+    bevelStopMaxDeg: clampPositivePref(
+      overrides.bevelStopMaxDeg,
+      DEFAULT_SHOP_PREFERENCES.bevelStopMaxDeg,
+      1,
+      89,
+    ),
+    miterSawWidthCap: clampPositivePref(
+      overrides.miterSawWidthCap,
+      DEFAULT_SHOP_PREFERENCES.miterSawWidthCap,
+      1,
+      48,
+    ),
+    bladeDepthSquareCap: clampPositivePref(
+      overrides.bladeDepthSquareCap,
+      DEFAULT_SHOP_PREFERENCES.bladeDepthSquareCap,
+      0.25,
+      24,
+    ),
+    bladeDepthBevelCap: clampPositivePref(
+      overrides.bladeDepthBevelCap,
+      DEFAULT_SHOP_PREFERENCES.bladeDepthBevelCap,
+      0.25,
+      24,
+    ),
+    routerDepthCap: clampPositivePref(
+      overrides.routerDepthCap,
+      DEFAULT_SHOP_PREFERENCES.routerDepthCap,
+      0.125,
+      12,
+    ),
+    tinyCrosscutSquareMin: clampNonNegativePref(
+      overrides.tinyCrosscutSquareMin,
+      DEFAULT_SHOP_PREFERENCES.tinyCrosscutSquareMin,
+      24,
+    ),
+    tinyCrosscutAngledMin: clampNonNegativePref(
+      overrides.tinyCrosscutAngledMin,
+      DEFAULT_SHOP_PREFERENCES.tinyCrosscutAngledMin,
+      24,
+    ),
+    thinRipSliverMin: clampNonNegativePref(
+      overrides.thinRipSliverMin,
+      DEFAULT_SHOP_PREFERENCES.thinRipSliverMin,
+      12,
+    ),
+  };
+}
 
 export type LintRollAngle = 0 | 90 | 180 | 270;
 
@@ -186,24 +298,16 @@ export type CutAuditEvent =
   | GrooveAuditEvent
   | CutoutAuditEvent;
 
-// Beginner-safe fixed thresholds
+// Fixed geometric/structural thresholds (tool capacities come from ShopPreferences)
 const EPS = 1e-4;
 const WALL_EPS = 1e-3;
-const MITER_STOP_MAX_DEG = 45;
-const BEVEL_STOP_MAX_DEG = 45;
+const ACUTE_WEDGE_MITER_DEG = 45;
 const COMPOUND_CAUTION_DEG = 15;
 const ANGLED_MITER_MIN_DEG = 0.5;
-const MITER_SAW_WIDTH_CAP = 5.5;
-const BLADE_DEPTH_SQUARE_CAP = 3.55;
-const BLADE_DEPTH_BEVEL_CAP = 3.25;
 const END_GRAIN_SLOT_LEN_CAP = 2.0;
 const END_GRAIN_SLOT_DEPTH_CAP = 2.25;
-const ROUTER_NON_THROUGH_DEPTH_CAP = 1.0;
 const THROUGH_CUTOUT_DEPTH_CAP = 2.25;
-const TINY_CROSSCUT_SQUARE_MIN = 2.0;
-const TINY_CROSSCUT_ANGLED_MIN = 3.0;
 const TINY_CROSSCUT_ANGLED_DEG = 15;
-const THIN_RIP_SLIVER_MIN = 0.5;
 const RESAW_TALL_STOCK_MAX = 2.5;
 const DOG_EAR_TINY_OFFCUT_MAX = 1.0;
 const THIN_REMAINING_WALL_MIN = 0.375;
@@ -266,7 +370,9 @@ export function lintCutEvents(
   events: readonly CutAuditEvent[],
   script: string,
   mutedLintRules?: readonly string[],
+  shopPreferences?: Partial<ShopPreferences>,
 ): Diagnostic[] {
+  const prefs = resolveShopPreferences(shopPreferences);
   const lineIgnores = parseLineIgnores(script);
   const mutedSet = new Set<string>(
     (mutedLintRules ?? []).map((c) => c.trim().toLowerCase()).filter(Boolean),
@@ -315,26 +421,28 @@ export function lintCutEvents(
     const absBevel = Math.abs(bevelDeg);
 
     // Rule 1: miter-exceeds-saw-stop
-    if (absMiter > MITER_STOP_MAX_DEG + EPS) {
+    if (absMiter > prefs.miterStopMaxDeg + EPS) {
+      const maxLabel = formatAngle(prefs.miterStopMaxDeg);
       emit(
         lineNumber,
         'miter-exceeds-saw-stop',
         'tool-capacity',
         'warning',
-        `Miter angle (${formatAngle(absMiter)}) exceeds standard 45° saw stop — risks grazing entry or wedge kickback.`,
-        'Adjust geometry to ≤ 45° or cut with a dedicated miter sled / auxiliary jig.',
+        `Miter angle (${formatAngle(absMiter)}) exceeds configured ${maxLabel} saw stop — risks grazing entry or wedge kickback.`,
+        `Adjust geometry to ≤ ${maxLabel} or cut with a dedicated miter sled / auxiliary jig.`,
       );
     }
 
     // Rule 2: bevel-exceeds-saw-stop
-    if (absBevel > BEVEL_STOP_MAX_DEG + EPS) {
+    if (absBevel > prefs.bevelStopMaxDeg + EPS) {
+      const maxLabel = formatAngle(prefs.bevelStopMaxDeg);
       emit(
         lineNumber,
         'bevel-exceeds-saw-stop',
         'tool-capacity',
         'warning',
-        `Bevel angle (${formatAngle(absBevel)}) exceeds standard 45° blade tilt.`,
-        'Keep bevel ≤ 45°, or use "roll 90" and cut the complementary angle on edge.',
+        `Bevel angle (${formatAngle(absBevel)}) exceeds configured ${maxLabel} blade tilt.`,
+        `Keep bevel ≤ ${maxLabel}, or use "roll 90" and cut the complementary angle on edge.`,
       );
     }
 
@@ -374,13 +482,13 @@ export function lintCutEvents(
         negativeTrimOffcutLength !== undefined && negativeTrimOffcutLength > EPS
           ? Math.min(fullSpan, negativeTrimOffcutLength / Math.max(Math.sin(miterRad), 1e-4))
           : fullSpan;
-      if (cutSpan > MITER_SAW_WIDTH_CAP + EPS) {
+      if (cutSpan > prefs.miterSawWidthCap + EPS) {
         emit(
           lineNumber,
           'crosscut-exceeds-saw-width',
           'tool-capacity',
           'warning',
-          `Angled cut span (${formatInches(cutSpan)}) exceeds typical 10" non-sliding miter saw width capacity (5 1/2").`,
+          `Angled cut span (${formatInches(cutSpan)}) exceeds configured miter saw width capacity (${formatInches(prefs.miterSawWidthCap)}).`,
           'Use a sliding miter saw, circular saw with speed square/guide, or a shallower miter angle.',
         );
       }
@@ -389,16 +497,20 @@ export function lintCutEvents(
     // Rule 5: crosscut-exceeds-blade-depth
     const bevelRad = (absBevel * Math.PI) / 180;
     const effectiveDepth = sawT / Math.max(Math.cos(bevelRad), 1e-4);
-    const exceedsSquare = effectiveDepth > BLADE_DEPTH_SQUARE_CAP + EPS;
+    const exceedsSquare = effectiveDepth > prefs.bladeDepthSquareCap + EPS;
     const exceedsBevel =
-      absBevel > ANGLED_MITER_MIN_DEG && effectiveDepth > BLADE_DEPTH_BEVEL_CAP + EPS;
+      absBevel > ANGLED_MITER_MIN_DEG && effectiveDepth > prefs.bladeDepthBevelCap + EPS;
     if (exceedsSquare || exceedsBevel) {
+      const cap =
+        exceedsBevel && !exceedsSquare
+          ? prefs.bladeDepthBevelCap
+          : prefs.bladeDepthSquareCap;
       emit(
         lineNumber,
         'crosscut-exceeds-blade-depth',
         'tool-capacity',
         'warning',
-        `Vertical cut depth (${formatInches(effectiveDepth)}) exceeds single-pass saw blade capacity.`,
+        `Vertical cut depth (${formatInches(effectiveDepth)}) exceeds configured single-pass saw blade capacity (${formatInches(cap)}).`,
         'Roll 180° for a two-pass cut, or use a 12" saw or handsaw.',
       );
     }
@@ -461,7 +573,7 @@ export function lintCutEvents(
         );
 
         // Rule 12: acute-wedge-offcut
-        if (Math.abs(ev.miterDeg) > MITER_STOP_MAX_DEG + EPS) {
+        if (Math.abs(ev.miterDeg) > ACUTE_WEDGE_MITER_DEG + EPS) {
           emit(
             ev.lineNumber,
             'acute-wedge-offcut',
@@ -495,9 +607,11 @@ export function lintCutEvents(
         const isAngled =
           Math.abs(ev.miterDeg) > TINY_CROSSCUT_ANGLED_DEG + EPS ||
           Math.abs(ev.bevelDeg) > TINY_CROSSCUT_ANGLED_DEG + EPS;
-        const minSafeLen = isAngled ? TINY_CROSSCUT_ANGLED_MIN : TINY_CROSSCUT_SQUARE_MIN;
+        const minSafeLen = isAngled
+          ? prefs.tinyCrosscutAngledMin
+          : prefs.tinyCrosscutSquareMin;
         const shortest = Math.min(ev.partALength, ev.partBLength);
-        if (shortest < minSafeLen - EPS) {
+        if (minSafeLen > EPS && shortest < minSafeLen - EPS) {
           emit(
             ev.lineNumber,
             'tiny-crosscut-piece',
@@ -545,13 +659,13 @@ export function lintCutEvents(
 
         // Rule 10: thin-rip-sliver
         const narrowest = Math.min(ev.partAWidth, ev.partBWidth);
-        if (narrowest < THIN_RIP_SLIVER_MIN - EPS) {
+        if (prefs.thinRipSliverMin > EPS && narrowest < prefs.thinRipSliverMin - EPS) {
           emit(
             ev.lineNumber,
             'thin-rip-sliver',
             'safety',
             'warning',
-            `Thin rip sliver (${formatInches(narrowest)}) can drop into the throat plate or pinch between blade and fence.`,
+            `Thin rip sliver (${formatInches(narrowest)}, below ${formatInches(prefs.thinRipSliverMin)} minimum) can drop into the throat plate or pinch between blade and fence.`,
             'Keep the thin offcut outside the blade, use a zero-clearance insert + thin-rip jig, or choose narrower stock.',
           );
         }
@@ -586,13 +700,13 @@ export function lintCutEvents(
         checkMiterAndBevel(ev.lineNumber, ev.miterDeg, 0, false);
 
         // Rule 7: joinery-exceeds-router-depth
-        if (!ev.isThrough && ev.effectiveDepth > ROUTER_NON_THROUGH_DEPTH_CAP + EPS) {
+        if (!ev.isThrough && ev.effectiveDepth > prefs.routerDepthCap + EPS) {
           emit(
             ev.lineNumber,
             'joinery-exceeds-router-depth',
             'tool-capacity',
             'warning',
-            `Dado depth (${formatInches(ev.effectiveDepth)}) exceeds typical compact router plunge depth (1").`,
+            `Dado depth (${formatInches(ev.effectiveDepth)}) exceeds configured router plunge depth (${formatInches(prefs.routerDepthCap)}).`,
             'Cut in ≤ 1/4" passes with a plunge router or table saw, work from both faces ("roll 180"), or reduce depth.',
           );
         }
@@ -638,13 +752,13 @@ export function lintCutEvents(
 
       case 'groove': {
         // Rule 7: joinery-exceeds-router-depth
-        if (!ev.isThrough && ev.effectiveDepth > ROUTER_NON_THROUGH_DEPTH_CAP + EPS) {
+        if (!ev.isThrough && ev.effectiveDepth > prefs.routerDepthCap + EPS) {
           emit(
             ev.lineNumber,
             'joinery-exceeds-router-depth',
             'tool-capacity',
             'warning',
-            `Groove depth (${formatInches(ev.effectiveDepth)}) exceeds typical compact router plunge depth (1").`,
+            `Groove depth (${formatInches(ev.effectiveDepth)}) exceeds configured router plunge depth (${formatInches(prefs.routerDepthCap)}).`,
             'Cut in ≤ 1/4" passes with a plunge router or table saw, or reduce groove depth.',
           );
         }
@@ -714,13 +828,13 @@ export function lintCutEvents(
         }
 
         // Rule 7: joinery-exceeds-router-depth
-        if (!ev.isThrough && ev.effectiveDepth > ROUTER_NON_THROUGH_DEPTH_CAP + EPS) {
+        if (!ev.isThrough && ev.effectiveDepth > prefs.routerDepthCap + EPS) {
           emit(
             ev.lineNumber,
             'joinery-exceeds-router-depth',
             'tool-capacity',
             'warning',
-            `Pocket cutout depth (${formatInches(ev.effectiveDepth)}) exceeds typical compact router plunge depth (1").`,
+            `Pocket cutout depth (${formatInches(ev.effectiveDepth)}) exceeds configured router plunge depth (${formatInches(prefs.routerDepthCap)}).`,
             'Cut in ≤ 1/4" passes with a plunge router and chisel, work from both faces ("roll 180"), or reduce depth.',
           );
         } else if (ev.isThrough && ev.effectiveDepth > THROUGH_CUTOUT_DEPTH_CAP + EPS) {

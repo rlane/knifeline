@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_SAWHORSE_DSL } from '../defaults/defaultProject';
 import { GALLERY_PROJECTS } from '../defaults/gallery';
 import { extractDrawingVariables } from '../drawing/geometry';
+import { DEFAULT_SHOP_PREFERENCES, resolveShopPreferences } from './cutLint';
 import { evaluateCutScript } from './evaluator';
 import type { ExternalVariable } from './expr';
 
@@ -541,5 +542,120 @@ describe('Cut Editor Safety, Tool-Capacity & Best-Practice Linter (17 Tier-1 rul
       ],
       'bridle-joint-frame': ['info:interior-cutout-corners'],
     });
+  });
+
+  it('respects ShopPreferences overrides and interpolates configured limits into diagnostic messages & suggestions', () => {
+    // 1. Miter & bevel stops (raised to 60° suppresses 52° warning; lowered to 30° flags 35° with "30°" text)
+    const miter52Default = evaluateCutScript(`stock 2x4 8'\ncrosscut 24" miter 52 as brace`);
+    expect(miter52Default.diagnostics.some((d) => d.code === 'miter-exceeds-saw-stop')).toBe(true);
+
+    const miter52Raised = evaluateCutScript(`stock 2x4 8'\ncrosscut 24" miter 52 as brace`, {
+      shopPreferences: { miterStopMaxDeg: 60 },
+    });
+    expect(miter52Raised.diagnostics.some((d) => d.code === 'miter-exceeds-saw-stop')).toBe(false);
+
+    const miter35Lowered = evaluateCutScript(`stock 2x4 8'\ncrosscut 24" miter 35 as brace`, {
+      shopPreferences: { miterStopMaxDeg: 30 },
+    });
+    const miterDiag = miter35Lowered.diagnostics.find((d) => d.code === 'miter-exceeds-saw-stop');
+    expect(miterDiag).toBeDefined();
+    expect(miterDiag!.message).toContain('30°');
+    expect(miterDiag!.suggestion).toContain('30°');
+
+    const bevel35Lowered = evaluateCutScript(`stock 2x4 8'\ncrosscut 24" bevel 35 as leg`, {
+      shopPreferences: { bevelStopMaxDeg: 30 },
+    });
+    const bevelDiag = bevel35Lowered.diagnostics.find((d) => d.code === 'bevel-exceeds-saw-stop');
+    expect(bevelDiag).toBeDefined();
+    expect(bevelDiag!.message).toContain('30°');
+    expect(bevelDiag!.suggestion).toContain('30°');
+
+    // 2. Miter saw width cap (sliding 12" saw suppresses 1x6 @ 45°; 4" cap flags 2x4 @ 35° with 4" text)
+    const sliding12 = evaluateCutScript(`stock 1x6 8'\ncrosscut 12" miter 45 as gusset`, {
+      shopPreferences: { miterSawWidthCap: 12 },
+    });
+    expect(sliding12.diagnostics.some((d) => d.code === 'crosscut-exceeds-saw-width')).toBe(false);
+
+    const compactSaw = evaluateCutScript(`stock 2x4 8'\ncrosscut 24" miter 35 as brace`, {
+      shopPreferences: { miterSawWidthCap: 4 },
+    });
+    const widthDiag = compactSaw.diagnostics.find((d) => d.code === 'crosscut-exceeds-saw-width');
+    expect(widthDiag).toBeDefined();
+    expect(widthDiag!.message).toContain('4"');
+
+    // 3. Blade depth square & bevel caps
+    const bigSaw = evaluateCutScript(`stock 6x6 8'\ncrosscut 36" as post`, {
+      shopPreferences: { bladeDepthSquareCap: 6 },
+    });
+    expect(bigSaw.diagnostics.some((d) => d.code === 'crosscut-exceeds-blade-depth')).toBe(false);
+
+    const shallowBevel = evaluateCutScript(`stock 2x4 8'\ncrosscut 24" bevel 30 as rail`, {
+      shopPreferences: { bladeDepthBevelCap: 1.5 },
+    });
+    const depthDiag = shallowBevel.diagnostics.find(
+      (d) => d.code === 'crosscut-exceeds-blade-depth',
+    );
+    expect(depthDiag).toBeDefined();
+    expect(depthDiag!.message).toContain('1 1/2"');
+
+    // 4. Router depth cap
+    const plungeRouter = evaluateCutScript(
+      `stock 4x4 8'\ncrosscut 30" as post\nselect post\ndado 10" width 3 1/2" depth 1 1/4"`,
+      { shopPreferences: { routerDepthCap: 1.5 } },
+    );
+    expect(plungeRouter.diagnostics.some((d) => d.code === 'joinery-exceeds-router-depth')).toBe(
+      false,
+    );
+
+    const trimRouter = evaluateCutScript(
+      `stock 2x4 8'\ncrosscut 30" as rail\nselect rail\ndado 10" width 3 1/2" depth 3/4"`,
+      { shopPreferences: { routerDepthCap: 0.5 } },
+    );
+    const routerDiag = trimRouter.diagnostics.find(
+      (d) => d.code === 'joinery-exceeds-router-depth',
+    );
+    expect(routerDiag).toBeDefined();
+    expect(routerDiag!.message).toContain('1/2"');
+
+    // 5. Tiny crosscut square/angled mins & thin rip sliver min
+    const tightCrosscut = evaluateCutScript(`stock 2x4 8'\ncrosscut 3" as block`, {
+      shopPreferences: { tinyCrosscutSquareMin: 4 },
+    });
+    const tinyDiag = tightCrosscut.diagnostics.find((d) => d.code === 'tiny-crosscut-piece');
+    expect(tinyDiag).toBeDefined();
+    expect(tinyDiag!.message).toContain('4"');
+
+    const relaxedAngled = evaluateCutScript(`stock 2x4 8'\ncrosscut 2 1/2" miter 25 as wedge`, {
+      shopPreferences: { tinyCrosscutAngledMin: 2 },
+    });
+    expect(relaxedAngled.diagnostics.some((d) => d.code === 'tiny-crosscut-piece')).toBe(false);
+
+    const relaxedSliver = evaluateCutScript(`stock 2x6 4'\nrip 5" as plank, _`, {
+      shopPreferences: { thinRipSliverMin: 0.25 },
+    });
+    expect(relaxedSliver.diagnostics.some((d) => d.code === 'thin-rip-sliver')).toBe(false);
+
+    const strictSliver = evaluateCutScript(`stock 2x6 4'\nrip 4 1/2" as plank, _`, {
+      shopPreferences: { thinRipSliverMin: 1.0 },
+    });
+    const sliverDiag = strictSliver.diagnostics.find((d) => d.code === 'thin-rip-sliver');
+    expect(sliverDiag).toBeDefined();
+    expect(sliverDiag!.message).toContain('1"');
+
+    // 6. resolveShopPreferences validates/clamps invalid values safely back to defaults
+    const sanitized = resolveShopPreferences({
+      defaultKerf: -1,
+      miterStopMaxDeg: Number.NaN,
+      bevelStopMaxDeg: 120,
+      miterSawWidthCap: 0,
+      routerDepthCap: Infinity,
+      tinyCrosscutSquareMin: -5,
+    });
+    expect(sanitized.defaultKerf).toBe(DEFAULT_SHOP_PREFERENCES.defaultKerf);
+    expect(sanitized.miterStopMaxDeg).toBe(DEFAULT_SHOP_PREFERENCES.miterStopMaxDeg);
+    expect(sanitized.bevelStopMaxDeg).toBe(89);
+    expect(sanitized.miterSawWidthCap).toBe(DEFAULT_SHOP_PREFERENCES.miterSawWidthCap);
+    expect(sanitized.routerDepthCap).toBe(DEFAULT_SHOP_PREFERENCES.routerDepthCap);
+    expect(sanitized.tinyCrosscutSquareMin).toBe(DEFAULT_SHOP_PREFERENCES.tinyCrosscutSquareMin);
   });
 });

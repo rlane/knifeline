@@ -1002,4 +1002,47 @@ describe('File System Access API integration and fallbacks', () => {
       /settings\.mutedLintRules\[1\]/,
     );
   });
+
+  it('round-trips optional AssemblyConstraint.parallelMode and rejects invalid values', () => {
+    const project = makeValidProject();
+    project.assembly.instances.push({
+      id: 'inst-2',
+      label: 'leg #1',
+      partId: 'leg',
+      position: [15, 14, 0],
+      quaternion: [0, 0, 0, 1],
+    });
+    project.assembly.constraints = [
+      {
+        id: 'ac-par-1',
+        kind: 'parallel',
+        source: {
+          instanceId: 'inst-2',
+          origin: 'stock',
+          localNormal: [0, 1, 0],
+          localCentroid: [0, 0.75, 0],
+        },
+        target: {
+          instanceId: 'inst-1',
+          origin: 'stock',
+          localNormal: [0, 1, 0],
+          localCentroid: [0, 0.75, 0],
+        },
+        parallelMode: 'codirectional',
+      },
+    ];
+
+    const json = serializeProject(project);
+    const parsed = parseProjectFile(json);
+    expect(parsed.assembly.constraints?.[0].kind).toBe('parallel');
+    if (parsed.assembly.constraints?.[0].kind === 'parallel') {
+      expect(parsed.assembly.constraints[0].parallelMode).toBe('codirectional');
+    }
+
+    const badMode = JSON.parse(json);
+    badMode.assembly.constraints[0].parallelMode = 'nearest';
+    expect(() => validateProjectFile(badMode)).toThrowError(
+      /assembly\.constraints\[0\]\.parallelMode/,
+    );
+  });
 });

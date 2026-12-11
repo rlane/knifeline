@@ -1258,3 +1258,147 @@ describe('2D parametric constraint solver — realistic CAD scenarios', () => {
     expect(confRes.constraintResiduals['mid-conf']).toBeGreaterThan(1);
   });
 });
+
+describe('2D parametric solver — component isolation & minimal deviation', () => {
+  it('leaves unrelated constrained and unconstrained shapes bit-for-bit untouched when dragging Shape A', () => {
+    const doc = createEmptyDrawing();
+    // Shape A: constrained horizontal line
+    doc.points.push({ id: 'a1', x: 0, y: 0 }, { id: 'a2', x: 10, y: 0 });
+    doc.lines.push({ id: 'la', p1Id: 'a1', p2Id: 'a2' });
+    doc.constraints.push(
+      { id: 'ca-h', kind: 'horizontal', entityIds: ['la'] },
+      { id: 'ca-len', kind: 'length', entityIds: ['la'], value: 10 },
+    );
+
+    // Shape B: separate constrained triangle (already satisfied) + circle
+    doc.points.push(
+      { id: 'b1', x: 40.123456789, y: 20.987654321 },
+      { id: 'b2', x: 44.123456789, y: 20.987654321 },
+      { id: 'b3', x: 40.123456789, y: 23.987654321 },
+      { id: 'c-center', x: 60.5, y: 12.25 },
+      { id: 'free-pt', x: -15.375, y: 9.125 },
+    );
+    doc.lines.push(
+      { id: 'lb1', p1Id: 'b1', p2Id: 'b2' },
+      { id: 'lb2', p1Id: 'b1', p2Id: 'b3' },
+    );
+    doc.circles.push({ id: 'ci-b', centerId: 'c-center', radius: 3.75 });
+    doc.constraints.push(
+      { id: 'cb-h', kind: 'horizontal', entityIds: ['lb1'] },
+      { id: 'cb-v', kind: 'vertical', entityIds: ['lb2'] },
+      { id: 'cb-l1', kind: 'length', entityIds: ['lb1'], value: 4 },
+      { id: 'cb-l2', kind: 'length', entityIds: ['lb2'], value: 3 },
+      { id: 'cb-r', kind: 'radius', entityIds: ['ci-b'], value: 3.75 },
+    );
+
+    const dragged = solveDrawing(doc, [{ pointId: 'a1', x: 5, y: 7 }]);
+    expect(dragged.status).toBe('solved');
+    expect(dragged.maxResidual).toBeLessThan(1e-7);
+
+    // Shape A moved cleanly
+    expect(getPoint(dragged.doc, 'a1').x).toBeCloseTo(5, 4);
+    expect(getPoint(dragged.doc, 'a1').y).toBeCloseTo(7, 4);
+    expect(lineLength(dragged.doc, 'la')).toBeCloseTo(10, 6);
+
+    // Every single unrelated point & circle must have EXACT zero delta (bit-for-bit identical)
+    for (const id of ['b1', 'b2', 'b3', 'c-center', 'free-pt']) {
+      const before = getPoint(doc, id);
+      const after = getPoint(dragged.doc, id);
+      expect(after.x - before.x).toBe(0);
+      expect(after.y - before.y).toBe(0);
+    }
+    expect(getCircle(dragged.doc, 'ci-b').radius - getCircle(doc, 'ci-b').radius).toBe(0);
+  });
+
+  it('produces exact zero movement on all points and circles when re-solving an already-satisfied sketch', () => {
+    const rect = createParametricRectangle(createEmptyDrawing(), 2, 3, 14, 9);
+    const doc = rect.doc;
+    doc.points.push({ id: 'cc', x: 25, y: 10 });
+    doc.circles.push({ id: 'c1', centerId: 'cc', radius: 4.5 });
+    doc.constraints.push(
+      { id: 'w', kind: 'length', entityIds: [rect.lineIds[0]], value: 12 },
+      { id: 'h', kind: 'length', entityIds: [rect.lineIds[3]], value: 6 },
+      { id: 'r', kind: 'radius', entityIds: ['c1'], value: 4.5 },
+    );
+
+    const first = solveDrawing(doc);
+    expect(first.status).toBe('solved');
+
+    const second = solveDrawing(first.doc);
+    expect(second.status).toBe('solved');
+    for (let i = 0; i < first.doc.points.length; i++) {
+      expect(second.doc.points[i].x - first.doc.points[i].x).toBe(0);
+      expect(second.doc.points[i].y - first.doc.points[i].y).toBe(0);
+    }
+    for (let j = 0; j < first.doc.circles.length; j++) {
+      expect(second.doc.circles[j].radius - first.doc.circles[j].radius).toBe(0);
+    }
+  });
+
+  it('snaps an unconstrained dragged point directly to its target with zero impact elsewhere', () => {
+    const doc = createEmptyDrawing();
+    doc.points.push(
+      { id: 'free1', x: 1, y: 2 },
+      { id: 'other', x: 8.5, y: -4.25 },
+    );
+    const res = solveDrawing(doc, [{ pointId: 'free1', x: 13.75, y: -6.5 }]);
+    expect(res.status).toBe('solved');
+    expect(getPoint(res.doc, 'free1')).toEqual({ id: 'free1', x: 13.75, y: -6.5 });
+    expect(getPoint(res.doc, 'other')).toEqual({ id: 'other', x: 8.5, y: -4.25 });
+  });
+
+  it('dragging one endpoint of a horizontal constrained line moves only the other endpoint y (not its x)', () => {
+    const doc = createEmptyDrawing();
+    doc.points.push({ id: 'p1', x: 0, y: 0 }, { id: 'p2', x: 12, y: 0 });
+    doc.lines.push({ id: 'l1', p1Id: 'p1', p2Id: 'p2' });
+    doc.constraints.push({ id: 'h1', kind: 'horizontal', entityIds: ['l1'] });
+
+    const res = solveDrawing(doc, [{ pointId: 'p1', x: 3.5, y: 6.25 }]);
+    expect(res.status).toBe('solved');
+    expect(res.maxResidual).toBeLessThan(1e-7);
+
+    const p1 = getPoint(res.doc, 'p1');
+    const p2 = getPoint(res.doc, 'p2');
+    expect(p1.x).toBeCloseTo(3.5, 5);
+    expect(p1.y).toBeCloseTo(6.25, 5);
+    expect(p2.y).toBeCloseTo(6.25, 5);
+    // p2.x is completely unconstrained by horizontal(l1) and must stay anchored at exact 12!
+    expect(p2.x).toBeCloseTo(12, 9);
+  });
+
+  it('dragging a free point connected by a length chain makes only minimal deviation on downstream points', () => {
+    // 2-segment chain: p1(0,0) --len=10--> p2(10,0) --len=10--> p3(20,0)
+    // Drag p1 slightly up by 1" to (0, 1): p2 and p3 should stay near y ≈ 0 with minimal shift,
+    // rather than wildly rotating or drifting off the horizontal axis.
+    const doc = createEmptyDrawing();
+    doc.points.push(
+      { id: 'p1', x: 0, y: 0 },
+      { id: 'p2', x: 10, y: 0 },
+      { id: 'p3', x: 20, y: 0 },
+    );
+    doc.lines.push(
+      { id: 's1', p1Id: 'p1', p2Id: 'p2' },
+      { id: 's2', p1Id: 'p2', p2Id: 'p3' },
+    );
+    doc.constraints.push(
+      { id: 'len1', kind: 'length', entityIds: ['s1'], value: 10 },
+      { id: 'len2', kind: 'length', entityIds: ['s2'], value: 10 },
+    );
+
+    const res = solveDrawing(doc, [{ pointId: 'p1', x: 0, y: 1 }]);
+    expect(res.status).toBe('solved');
+    expect(res.maxResidual).toBeLessThan(1e-7);
+    expect(lineLength(res.doc, 's1')).toBeCloseTo(10, 6);
+    expect(lineLength(res.doc, 's2')).toBeCloseTo(10, 6);
+
+    const p1 = getPoint(res.doc, 'p1');
+    const p2 = getPoint(res.doc, 'p2');
+    const p3 = getPoint(res.doc, 'p3');
+
+    expect(p1.x).toBeCloseTo(0, 4);
+    expect(p1.y).toBeCloseTo(1, 4);
+    // Minimal deviation: p2 only shifts ~0.05" horizontally and stays near y=0; p3 moves < 0.1" total!
+    expect(Math.hypot(p2.x - 10, p2.y - 0)).toBeLessThan(0.15);
+    expect(Math.hypot(p3.x - 20, p3.y - 0)).toBeLessThan(0.15);
+  });
+});

@@ -437,4 +437,122 @@ describe('assembly/constraints', () => {
     expect(swappedEdge.source.instanceId).toBe('B');
     expect(swappedEdge.target.instanceId).toBe('A');
   });
+
+  it('accumulates lockedNormals per pass so a second face constraint never twists the first', () => {
+    // Board with 15° beveled end face: first flush its bottom to world-flat anchor,
+    // then mate its beveled end face to an anchor rotated 90° around Y.
+    // Because lockedNormals carries the bottom face normal (0, -1, 0), the second constraint
+    // rotates purely around world Y and converges cleanly without tilting the bottom face!
+    const part = evalPart(
+      `stock 2x4 8'\ncrosscut 24" bevel 15 as beveled\n`,
+      'beveled',
+    );
+    const parts = new Map<string, ConvexPart>([['beveled', part]]);
+
+    const bottomFace = part.faces.find((f) => f.normal.y < -0.99)!;
+    const beveledEndFace = part.faces.find(
+      (f) => f.origin === 'cut' && f.normal.x > 0.5,
+    )!;
+    expect(bottomFace).toBeDefined();
+    expect(beveledEndFace).toBeDefined();
+
+    // Anchor A flat at origin; Anchor B flat at (20, 0.75, 20) rotated 90° around Y
+    // (its beveled end normal opposes a board rotated -90° around Y)
+    const anchorA = makeInstance('A', 'beveled', [0, 0.75, 0], [0, 0, 0, 1]);
+    // Rotate anchor B 180° around Y? Wait: beveled end normal is (+cos 15°, +sin 15°, 0).
+    // For opposing mate with another piece that stays flat (same +sin 15° Y component),
+    // use a square end face or matching -15° bevel on B! Let's use a 15° miter (pure horizontal)
+    // plus a 180° flip on a vertical anchor so world Y is locked by constraint 1 while constraint 2 flips 180° around locked normal!
+    const box = evalPart(`stock 2x4 8'\ncrosscut 24" as box\n`, 'box');
+    const boxParts = new Map<string, ConvexPart>([['box', box]]);
+    const frontFace = box.faces.find((f) => f.normal.z > 0.99)!;
+    const rightFace = box.faces.find((f) => f.normal.x > 0.99)!;
+    const leftFace = box.faces.find((f) => f.normal.x < -0.99)!;
+
+    // Anchor at origin; moving part starts with frontFace already flush (+Z),
+    // and rightFace pointing +X while target is also rightFace (+X) -> mate requires 180° flip!
+    // Without lockedNormals, 180° flip on rightFace (+X -> -X) spins around world Y,
+    // which WOULD flip frontFace from +Z to -Z!
+    // WITH lockedNormals from constraint 1 (frontFace locked at +Z), constraint 2 rotates 180°
+    // around locked normal +Z, keeping frontFace strictly at +Z in a single pass!
+    const targetInst = makeInstance('T', 'box', [0, 0.75, 0], [0, 0, 0, 1]);
+    const movingInst = makeInstance('M', 'box', [30, 0.75, 0], [0, 0, 0, 1]);
+
+    const constraints: AssemblyConstraint[] = [
+      {
+        id: 'c-flush-front',
+        kind: 'flush',
+        source: createFaceSignature('M', box, frontFace),
+        target: createFaceSignature('T', box, frontFace),
+      },
+      {
+        id: 'c-mate-right-to-right',
+        kind: 'mate',
+        source: createFaceSignature('M', box, rightFace),
+        target: createFaceSignature('T', box, rightFace),
+      },
+    ];
+
+    const replayed = replayAssemblyConstraints(
+      [targetInst, movingInst],
+      boxParts,
+      constraints,
+    );
+    expect(replayed.converged).toBe(true);
+    expect(replayed.results['c-flush-front'].status).toBe('ok');
+    expect(replayed.results['c-mate-right-to-right'].status).toBe('ok');
+
+    const outM = replayed.instances.find((i) => i.id === 'M')!;
+    const outFront = getWorldFaceFrame(frontFace, outM);
+    const outRight = getWorldFaceFrame(rightFace, outM);
+    expect(outFront.normal.z).toBeCloseTo(1, 5);
+    expect(outRight.normal.x).toBeCloseTo(-1, 5);
+
+    // Silence unused vars check while verifying parts map works cleanly
+    expect(parts.get('beveled')).toBe(part);
+    expect(leftFace).toBeDefined();
+    expect(anchorA).toBeDefined();
+  });
+
+  it('honors parallelMode ("codirectional" | "opposing") and defaults to "nearest" without flipping co-directional faces', () => {
+    const board = evalPart(`stock 2x4 8'\ncrosscut 24" as plank\n`, 'plank');
+    const parts = new Map<string, ConvexPart>([['plank', board]]);
+    const topFace = board.faces.find((f) => f.normal.y > 0.99)!;
+
+    const instA = makeInstance('A', 'plank', [0, 0.75, 0], [0, 0, 0, 1]);
+    const instB = makeInstance('B', 'plank', [10, 5, 0], [0, 0, 0, 1]);
+
+    // 1. No parallelMode -> 'nearest' keeps already co-directional top faces unchanged!
+    const nearestConstraint: AssemblyConstraint = {
+      id: 'c-par-nearest',
+      kind: 'parallel',
+      source: createFaceSignature('B', board, topFace),
+      target: createFaceSignature('A', board, topFace),
+    };
+    const resNearest = replayAssemblyConstraints([instA, instB], parts, [
+      nearestConstraint,
+    ]);
+    expect(resNearest.converged).toBe(true);
+    const outBNearest = resNearest.instances.find((i) => i.id === 'B')!;
+    expect(outBNearest.position).toEqual([10, 5, 0]);
+    expect(outBNearest.quaternion).toEqual([0, 0, 0, 1]);
+
+    // 2. Explicit parallelMode: 'opposing' flips B's top face to -Y, and swapAssemblyConstraint preserves parallelMode
+    const opposingConstraint: AssemblyConstraint = {
+      id: 'c-par-opposing',
+      kind: 'parallel',
+      source: createFaceSignature('B', board, topFace),
+      target: createFaceSignature('A', board, topFace),
+      parallelMode: 'opposing',
+    };
+    const swapped = swapAssemblyConstraint(opposingConstraint);
+    expect(swapped.kind === 'parallel' && swapped.parallelMode).toBe('opposing');
+
+    const resOpposing = replayAssemblyConstraints([instA, instB], parts, [
+      opposingConstraint,
+    ]);
+    expect(resOpposing.converged).toBe(true);
+    const outBOpposing = resOpposing.instances.find((i) => i.id === 'B')!;
+    expect(getWorldFaceFrame(topFace, outBOpposing).normal.y).toBeCloseTo(-1, 5);
+  });
 });

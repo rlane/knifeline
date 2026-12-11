@@ -148,6 +148,41 @@ export interface ProjectSettings {
   mutedLintRules?: string[];
 }
 
+export interface ShopPreferences {
+  /** Default saw blade kerf width in inches for new projects (default 0.125) */
+  defaultKerf: number;
+  /** Max miter saw stop angle in degrees before warning (default 45) */
+  miterStopMaxDeg: number;
+  /** Max blade bevel tilt angle in degrees before warning (default 45) */
+  bevelStopMaxDeg: number;
+  /** Max angled crosscut width span in inches (default 5.5) */
+  miterSawWidthCap: number;
+  /** Max single-pass square vertical blade cut depth in inches (default 3.55) */
+  bladeDepthSquareCap: number;
+  /** Max single-pass beveled vertical blade cut depth in inches (default 3.25) */
+  bladeDepthBevelCap: number;
+  /** Max non-through router/joinery depth in inches (default 1.0) */
+  routerDepthCap: number;
+  /** Min safe square crosscut piece length in inches (default 2.0) */
+  tinyCrosscutSquareMin: number;
+  /** Min safe angled crosscut piece length in inches (default 3.0) */
+  tinyCrosscutAngledMin: number;
+  /** Min safe rip width / sliver in inches (default 0.5) */
+  thinRipSliverMin: number;
+}
+
+export interface SavedCamera3DState {
+  position: [number, number, number];
+  target: [number, number, number];
+  projection?: 'perspective' | 'orthographic';
+}
+
+export interface SavedDrawingCameraState {
+  panX: number;
+  panY: number;
+  zoom: number;
+}
+
 export interface DrawingPoint {
   id: string;
   x: number;
@@ -287,6 +322,7 @@ export type AssemblyConstraint =
       kind: 'parallel' | 'mate' | 'flush';
       source: AssemblyFaceSignature;
       target: AssemblyFaceSignature;
+      parallelMode?: 'opposing' | 'codirectional';
     }
   | {
       id: string;

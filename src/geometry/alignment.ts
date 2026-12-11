@@ -21,7 +21,14 @@ export interface MateEdgesResult {
   translationDistance: number;
 }
 
-export type ParallelMode = 'opposing' | 'codirectional';
+export type ParallelMode = 'opposing' | 'codirectional' | 'nearest';
+
+export interface AlignmentRotationOptions {
+  /** World-space unit normals of faces on `moving` already locked by prior constraints */
+  lockedNormals?: Vec3[];
+  /** Part's current world-space local principal axes (derived from `moving.quaternion`) */
+  localAxes?: Vec3[];
+}
 
 export interface AutoMateResult {
   instance: PartInstance;
@@ -43,6 +50,13 @@ const ANTIPARALLEL_DOT_THRESHOLD = -1 + 1e-6;
 const HORIZONTAL_FACE_Y_THRESHOLD = 0.1;
 const UP_REF_FALLBACK_THRESHOLD = 0.9;
 const EPSILON = 1e-12;
+const TRANSLATION_ZERO_EPS = 1e-7;
+const AXIS_ORTHO_EPS = 1e-4;
+const AXIS_ALIGNED_DOT = 0.9995;
+const LOCKED_PROJ_MIN = 1e-4;
+const SINGLE_AXIS_PROJ_MIN = 0.05;
+const MAX_SINGLE_AXIS_ANGLE_RAD = (125 * Math.PI) / 180;
+const SINGLE_AXIS_ANGLE_TIE_EPS = 1e-5;
 const AUTO_MATE_PARALLEL_COS = Math.cos((0.5 * Math.PI) / 180);
 const EDGE_MATE_PARALLEL_COS = Math.cos((0.5 * Math.PI) / 180);
 const EDGE_DEDUPE_EPS = 1e-5;
@@ -133,17 +147,109 @@ export function getWorldFaceFrame(
 }
 
 /**
- * Computes the unique minimum-geodesic-angle unit quaternion mapping `nA` to `targetDir`
- * with zero roll/twist around `nA`.
+ * Resolves a `ParallelMode` (`'opposing' | 'codirectional' | 'nearest'`) against
+ * two world-space face normals so already co-directional faces never flip 180°.
+ */
+export function resolveParallelMode(
+  nA: Vec3,
+  nB: Vec3,
+  mode: ParallelMode,
+): 'opposing' | 'codirectional' {
+  if (mode === 'opposing' || mode === 'codirectional') {
+    return mode;
+  }
+  const dot = nA.x * nB.x + nA.y * nB.y + nA.z * nB.z;
+  return dot > 1e-6 ? 'codirectional' : 'opposing';
+}
+
+function getInstanceLocalAxes(
+  quaternion: [number, number, number, number],
+): Vec3[] {
+  const q = toNormalizedQuaternion(quaternion);
+  return [
+    toVec3(new Vector3(1, 0, 0).applyQuaternion(q).normalize()),
+    toVec3(new Vector3(0, 1, 0).applyQuaternion(q).normalize()),
+    toVec3(new Vector3(0, 0, 1).applyQuaternion(q).normalize()),
+  ];
+}
+
+function normalizeCandidateVectors(vectors?: readonly Vec3[]): Vector3[] {
+  if (!vectors || vectors.length === 0) return [];
+  const out: Vector3[] = [];
+  for (const v of vectors) {
+    const vec = new Vector3(v.x, v.y, v.z);
+    if (vec.lengthSq() > EPSILON) {
+      out.push(vec.normalize());
+    }
+  }
+  return out;
+}
+
+function trySingleAxisRotation(
+  a: Vector3,
+  t: Vector3,
+  axis: Vector3,
+  minProjLen: number,
+  maxAbsAngle?: number,
+): { quat: Quaternion; absAngle: number } | null {
+  if (axis.lengthSq() < EPSILON) return null;
+  const u = axis.clone().normalize();
+  const aProj = a.dot(u);
+  const tProj = t.dot(u);
+  if (Math.abs(aProj - tProj) >= AXIS_ORTHO_EPS) {
+    return null;
+  }
+
+  const aPerp = a.clone().addScaledVector(u, -aProj);
+  const tPerp = t.clone().addScaledVector(u, -tProj);
+  if (aPerp.length() <= minProjLen || tPerp.length() <= minProjLen) {
+    return null;
+  }
+  aPerp.normalize();
+  tPerp.normalize();
+
+  const sinA = u.dot(new Vector3().crossVectors(aPerp, tPerp));
+  const cosA = Math.max(-1, Math.min(1, aPerp.dot(tPerp)));
+  const angle = Math.atan2(sinA, cosA);
+  const absAngle = Math.abs(angle);
+  if (maxAbsAngle !== undefined && absAngle > maxAbsAngle + 1e-9) {
+    return null;
+  }
+
+  const quat = new Quaternion().setFromAxisAngle(u, angle).normalize();
+  const rotatedDot = a.clone().applyQuaternion(quat).dot(t);
+  if (rotatedDot < 1 - 1e-3) {
+    return null;
+  }
+  return { quat, absAngle };
+}
+
+function isIdentityQuatTuple(q: [number, number, number, number]): boolean {
+  return (
+    Math.abs(q[0]) < EPSILON &&
+    Math.abs(q[1]) < EPSILON &&
+    Math.abs(q[2]) < EPSILON &&
+    Math.abs(Math.abs(q[3]) - 1) < EPSILON
+  );
+}
+
+/**
+ * Computes a minimal-dimension unit quaternion mapping `nA` to `targetDir`:
  *
- * - Already-parallel (`d > 1 - 1e-6`): returns identity `[0, 0, 0, 1]`.
- * - Exact 180° antiparallel (`d < -1 + 1e-6`): spins around world Y `(0, 1, 0)` directly
- *   (orthogonalized if `nA` has a tiny non-zero Y component) when `|nA · Y| < 0.1` so
- *   horizontal boards spin flat on the floor rather than flipping upside down.
+ * - Already-aligned (`d > 1 - 1e-6`): returns exact identity `[0, 0, 0, 1]`.
+ * - Locked normals (`options.lockedNormals`): prefers an exact 1-DOF rotation around an
+ *   already-locked face normal so existing constraints remain strictly preserved.
+ * - Exact 180° antiparallel (`d < -1 + 1e-6`): chooses a clean orthogonal rotation axis
+ *   (locked normal -> world Y for vertical faces -> orthogonalized world Y for slightly
+ *   beveled horizontal boards -> world X/Z -> part local principal axis -> fallback).
+ * - Angled faces: keeps shortest-arc when its axis already aligns with a world cardinal or
+ *   part local principal axis; otherwise tests pure 1-axis world/local rotations (`<= 125°`)
+ *   to avoid oblique multi-axis twisting before falling back to shortest-arc.
  */
 export function computeShortestArcRotation(
   nA: Vec3,
   targetDir: Vec3,
+  options?: AlignmentRotationOptions,
 ): [number, number, number, number] {
   const a = new Vector3(nA.x, nA.y, nA.z);
   const t = new Vector3(targetDir.x, targetDir.y, targetDir.z);
@@ -157,26 +263,110 @@ export function computeShortestArcRotation(
 
   const d = Math.max(-1, Math.min(1, a.dot(t)));
 
+  // 1. Zero-op short-circuit
   if (d > PARALLEL_DOT_THRESHOLD) {
     return [0, 0, 0, 1];
   }
 
-  if (d < ANTIPARALLEL_DOT_THRESHOLD) {
-    const worldY = new Vector3(0, 1, 0);
-    const aDotY = a.dot(worldY);
-    let axis: Vector3;
+  const lockedVecs = normalizeCandidateVectors(options?.lockedNormals);
+  const localVecs = normalizeCandidateVectors(options?.localAxes);
+  const worldY = new Vector3(0, 1, 0);
+  const worldX = new Vector3(1, 0, 0);
+  const worldZ = new Vector3(0, 0, 1);
 
-    if (Math.abs(aDotY) < HORIZONTAL_FACE_Y_THRESHOLD) {
-      if (Math.abs(aDotY) < EPSILON) {
-        axis = worldY;
-      } else {
-        axis = worldY.clone().addScaledVector(a, -aDotY).normalize();
+  // 2. Preserve locked normals via exact 1-DOF rotation (handles both angled & 180° flips)
+  if (lockedVecs.length > 0) {
+    let bestLocked: { quat: Quaternion; absAngle: number } | null = null;
+    for (const nL of lockedVecs) {
+      const candidate = trySingleAxisRotation(a, t, nL, LOCKED_PROJ_MIN);
+      if (
+        candidate &&
+        (!bestLocked ||
+          candidate.absAngle < bestLocked.absAngle - SINGLE_AXIS_ANGLE_TIE_EPS)
+      ) {
+        bestLocked = candidate;
       }
-    } else {
+    }
+    if (bestLocked) {
+      return toQuatTuple(bestLocked.quat);
+    }
+  }
+
+  // 3. Clean 180° antiparallel flip
+  if (d < ANTIPARALLEL_DOT_THRESHOLD) {
+    let axis: Vector3 | null = null;
+
+    // (a) Locked normal orthogonal to nA
+    for (const nL of lockedVecs) {
+      const dotNL = nL.dot(a);
+      if (Math.abs(dotNL) < AXIS_ORTHO_EPS) {
+        axis = nL.clone().addScaledVector(a, -dotNL).normalize();
+        break;
+      }
+    }
+
+    const aDotY = a.dot(worldY);
+
+    // (b) Exact vertical face -> spin flat around world Y
+    if (!axis && Math.abs(aDotY) < AXIS_ORTHO_EPS) {
+      axis = worldY.clone();
+    }
+
+    // (c) Slightly beveled horizontal-board vertical face -> keep board right-side up
+    if (!axis && Math.abs(aDotY) < HORIZONTAL_FACE_Y_THRESHOLD) {
+      let bestLocalUp: { vec: Vector3; yAlign: number } | null = null;
+      for (const localAxis of localVecs) {
+        const dotLocal = localAxis.dot(a);
+        const yAlign = Math.abs(localAxis.dot(worldY));
+        if (Math.abs(dotLocal) < AXIS_ORTHO_EPS && yAlign > 0.9) {
+          if (!bestLocalUp || yAlign > bestLocalUp.yAlign) {
+            bestLocalUp = {
+              vec: localAxis.clone().addScaledVector(a, -dotLocal).normalize(),
+              yAlign,
+            };
+          }
+        }
+      }
+      axis =
+        bestLocalUp?.vec ??
+        worldY.clone().addScaledVector(a, -aDotY).normalize();
+    }
+
+    // (d) World cardinal axes orthogonal to nA (X, Z)
+    if (!axis) {
+      for (const cardinal of [worldX, worldZ]) {
+        const dotC = cardinal.dot(a);
+        if (Math.abs(dotC) < AXIS_ORTHO_EPS) {
+          axis = cardinal.clone().addScaledVector(a, -dotC).normalize();
+          break;
+        }
+      }
+    }
+
+    // (e) Part local principal axis orthogonal to nA (preferring closest to world Y)
+    if (!axis && localVecs.length > 0) {
+      let bestLocal: { vec: Vector3; yAlign: number } | null = null;
+      for (const localAxis of localVecs) {
+        const dotLocal = localAxis.dot(a);
+        if (Math.abs(dotLocal) < AXIS_ORTHO_EPS) {
+          const yAlign = Math.abs(localAxis.dot(worldY));
+          if (!bestLocal || yAlign > bestLocal.yAlign) {
+            bestLocal = {
+              vec: localAxis.clone().addScaledVector(a, -dotLocal).normalize(),
+              yAlign,
+            };
+          }
+        }
+      }
+      if (bestLocal) {
+        axis = bestLocal.vec;
+      }
+    }
+
+    // (f) Fallback
+    if (!axis) {
       const ref =
-        Math.abs(aDotY) < UP_REF_FALLBACK_THRESHOLD
-          ? worldY
-          : new Vector3(1, 0, 0);
+        Math.abs(aDotY) < UP_REF_FALLBACK_THRESHOLD ? worldY : worldX;
       axis = new Vector3().crossVectors(a, ref).normalize();
     }
 
@@ -184,16 +374,66 @@ export function computeShortestArcRotation(
     return toQuatTuple(q);
   }
 
-  const axis = new Vector3().crossVectors(a, t).normalize();
-  const angle = Math.acos(d);
-  const q = new Quaternion().setFromAxisAngle(axis, angle).normalize();
+  // 4. Non-antiparallel rotation: prefer clean 1-axis world/local rotation over oblique 3D twist
+  const shortestAxis = new Vector3().crossVectors(a, t).normalize();
+  const shortestAngle = Math.acos(d);
+
+  const cardinalAxes = [worldY, worldX, worldZ];
+  const allPrincipalAxes = [...cardinalAxes, ...localVecs];
+  const alreadySingleAxis = allPrincipalAxes.some(
+    (axis) => Math.abs(shortestAxis.dot(axis)) > AXIS_ALIGNED_DOT,
+  );
+
+  if (!alreadySingleAxis) {
+    let bestSingle: {
+      quat: Quaternion;
+      absAngle: number;
+      isCardinal: boolean;
+    } | null = null;
+
+    for (let i = 0; i < allPrincipalAxes.length; i++) {
+      const axis = allPrincipalAxes[i];
+      const isCardinal = i < cardinalAxes.length;
+      const candidate = trySingleAxisRotation(
+        a,
+        t,
+        axis,
+        SINGLE_AXIS_PROJ_MIN,
+        MAX_SINGLE_AXIS_ANGLE_RAD,
+      );
+      if (!candidate) continue;
+
+      if (
+        !bestSingle ||
+        candidate.absAngle < bestSingle.absAngle - SINGLE_AXIS_ANGLE_TIE_EPS ||
+        (Math.abs(candidate.absAngle - bestSingle.absAngle) <=
+          SINGLE_AXIS_ANGLE_TIE_EPS &&
+          isCardinal &&
+          !bestSingle.isCardinal)
+      ) {
+        bestSingle = {
+          quat: candidate.quat,
+          absAngle: candidate.absAngle,
+          isCardinal,
+        };
+      }
+    }
+
+    if (bestSingle) {
+      return toQuatTuple(bestSingle.quat);
+    }
+  }
+
+  const q = new Quaternion()
+    .setFromAxisAngle(shortestAxis, shortestAngle)
+    .normalize();
   return toQuatTuple(q);
 }
 
 /**
  * Aligns `faceA` on `moving` parallel to `faceB` on `target` (`opposing` -> `-nB`,
- * `codirectional` -> `+nB`) using shortest-arc rotation pivoted around Face A's
- * world centroid `cA` so the part rotates in place.
+ * `codirectional` -> `+nB`, `nearest` -> closest without unnecessary 180° flip)
+ * using minimal-dimension rotation pivoted around Face A's world centroid `cA`.
  */
 export function alignFacesParallel(
   moving: PartInstance,
@@ -201,16 +441,56 @@ export function alignFacesParallel(
   target: PartInstance,
   faceB: Face,
   mode: ParallelMode,
+  options?: AlignmentRotationOptions,
 ): PartInstance {
   const frameA = getWorldFaceFrame(faceA, moving);
   const frameB = getWorldFaceFrame(faceB, target);
 
+  const resolvedMode = resolveParallelMode(frameA.normal, frameB.normal, mode);
   const targetDir: Vec3 =
-    mode === 'opposing'
+    resolvedMode === 'opposing'
       ? { x: -frameB.normal.x, y: -frameB.normal.y, z: -frameB.normal.z }
       : frameB.normal;
 
-  const qDeltaTuple = computeShortestArcRotation(frameA.normal, targetDir);
+  const dot =
+    frameA.normal.x * targetDir.x +
+    frameA.normal.y * targetDir.y +
+    frameA.normal.z * targetDir.z;
+  if (dot > PARALLEL_DOT_THRESHOLD) {
+    return {
+      ...moving,
+      position: [moving.position[0], moving.position[1], moving.position[2]],
+      quaternion: [
+        moving.quaternion[0],
+        moving.quaternion[1],
+        moving.quaternion[2],
+        moving.quaternion[3],
+      ],
+    };
+  }
+
+  const rotOptions: AlignmentRotationOptions = {
+    lockedNormals: options?.lockedNormals,
+    localAxes: options?.localAxes ?? getInstanceLocalAxes(moving.quaternion),
+  };
+  const qDeltaTuple = computeShortestArcRotation(
+    frameA.normal,
+    targetDir,
+    rotOptions,
+  );
+  if (isIdentityQuatTuple(qDeltaTuple)) {
+    return {
+      ...moving,
+      position: [moving.position[0], moving.position[1], moving.position[2]],
+      quaternion: [
+        moving.quaternion[0],
+        moving.quaternion[1],
+        moving.quaternion[2],
+        moving.quaternion[3],
+      ],
+    };
+  }
+
   const qDelta = new Quaternion(
     qDeltaTuple[0],
     qDeltaTuple[1],
@@ -248,6 +528,7 @@ export function flipParallelFace(
   faceA: Face,
   target: PartInstance,
   faceB: Face,
+  options?: AlignmentRotationOptions,
 ): PartInstance {
   const frameA = getWorldFaceFrame(faceA, moving);
   const frameB = getWorldFaceFrame(faceB, target);
@@ -257,7 +538,7 @@ export function flipParallelFace(
     frameA.normal.z * frameB.normal.z;
 
   const nextMode: ParallelMode = dot >= 0 ? 'opposing' : 'codirectional';
-  return alignFacesParallel(moving, faceA, target, faceB, nextMode);
+  return alignFacesParallel(moving, faceA, target, faceB, nextMode, options);
 }
 
 function translateFaceToTargetPlane(
@@ -274,6 +555,23 @@ function translateFaceToTargetPlane(
     (frameB.centroid.y - frameA.centroid.y) * frameB.normal.y +
     (frameB.centroid.z - frameA.centroid.z) * frameB.normal.z;
 
+  if (Math.abs(signedDist) < TRANSLATION_ZERO_EPS) {
+    return {
+      ...aligned,
+      position: [
+        aligned.position[0],
+        aligned.position[1],
+        aligned.position[2],
+      ],
+      quaternion: [
+        aligned.quaternion[0],
+        aligned.quaternion[1],
+        aligned.quaternion[2],
+        aligned.quaternion[3],
+      ],
+    };
+  }
+
   return {
     ...aligned,
     position: [
@@ -286,7 +584,7 @@ function translateFaceToTargetPlane(
 
 /**
  * Mates `faceA` on `moving` face-to-face against `faceB` on `target`:
- * opposing (`-nB`) shortest-arc alignment followed by pure normal-axis translation
+ * opposing (`-nB`) minimal-dimension alignment followed by pure normal-axis translation
  * along `nB` so the two faces touch with zero lateral sliding.
  */
 export function mateFaces(
@@ -294,8 +592,16 @@ export function mateFaces(
   faceA: Face,
   target: PartInstance,
   faceB: Face,
+  options?: AlignmentRotationOptions,
 ): PartInstance {
-  const aligned = alignFacesParallel(moving, faceA, target, faceB, 'opposing');
+  const aligned = alignFacesParallel(
+    moving,
+    faceA,
+    target,
+    faceB,
+    'opposing',
+    options,
+  );
   return translateFaceToTargetPlane(aligned, faceA, target, faceB);
 }
 
@@ -492,7 +798,7 @@ export function mateEdges(
 
 /**
  * Flushes `faceA` on `moving` coplanar with `faceB` on `target` on the same side:
- * co-directional (`+nB`) shortest-arc alignment followed by pure normal-axis translation
+ * co-directional (`+nB`) minimal-dimension alignment followed by pure normal-axis translation
  * along `nB` without flipping parts upside down.
  */
 export function flushFaces(
@@ -500,6 +806,7 @@ export function flushFaces(
   faceA: Face,
   target: PartInstance,
   faceB: Face,
+  options?: AlignmentRotationOptions,
 ): PartInstance {
   const aligned = alignFacesParallel(
     moving,
@@ -507,6 +814,7 @@ export function flushFaces(
     target,
     faceB,
     'codirectional',
+    options,
   );
   return translateFaceToTargetPlane(aligned, faceA, target, faceB);
 }

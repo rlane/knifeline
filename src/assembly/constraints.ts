@@ -9,6 +9,7 @@ import {
   alignFacesParallel,
   extractPartEdges,
   flushFaces,
+  getWorldFaceFrame,
   mateEdges,
   mateFaces,
 } from '../geometry/alignment';
@@ -213,6 +214,7 @@ export function cloneAssemblyConstraint(
     kind: c.kind,
     source: cloneFaceSignature(c.source),
     target: cloneFaceSignature(c.target),
+    ...(c.parallelMode ? { parallelMode: c.parallelMode } : {}),
   };
 }
 
@@ -458,6 +460,7 @@ export function swapAssemblyConstraint(
     kind: c.kind,
     source: cloneFaceSignature(c.target),
     target: cloneFaceSignature(c.source),
+    ...(c.parallelMode ? { parallelMode: c.parallelMode } : {}),
   };
 }
 
@@ -487,6 +490,30 @@ function measureInstanceDelta(
   );
 
   return { posDelta, quatDelta };
+}
+
+function addUniqueLockedNormal(
+  lockedByInstance: Map<string, Vec3[]>,
+  instanceId: string,
+  normal: Vec3,
+): void {
+  const len = Math.hypot(normal.x, normal.y, normal.z);
+  if (!Number.isFinite(len) || len <= EPS) return;
+  const u: Vec3 = { x: normal.x / len, y: normal.y / len, z: normal.z / len };
+  const list = lockedByInstance.get(instanceId);
+  if (!list) {
+    lockedByInstance.set(instanceId, [u]);
+    return;
+  }
+  for (const existing of list) {
+    const absDot = Math.abs(
+      existing.x * u.x + existing.y * u.y + existing.z * u.z,
+    );
+    if (absDot > 0.9999) {
+      return;
+    }
+  }
+  list.push(u);
 }
 
 /**
@@ -528,6 +555,7 @@ export function replayAssemblyConstraints(
     let maxPosDelta = 0;
     let maxQuatDelta = 0;
     lastPassDelta.clear();
+    const lockedNormalsByInstance = new Map<string, Vec3[]>();
 
     for (const constraint of constraints) {
       const sourceId = constraint.source.instanceId;
@@ -597,19 +625,41 @@ export function replayAssemblyConstraints(
           continue;
         }
 
+        const lockedNormals = lockedNormalsByInstance.get(sourceId);
+        const rotOpts =
+          lockedNormals && lockedNormals.length > 0
+            ? { lockedNormals }
+            : undefined;
+
         if (constraint.kind === 'parallel') {
           nextInst = alignFacesParallel(
             sourceInst,
             sourceFace,
             targetInst,
             targetFace,
-            'opposing',
+            constraint.parallelMode ?? 'nearest',
+            rotOpts,
           );
         } else if (constraint.kind === 'mate') {
-          nextInst = mateFaces(sourceInst, sourceFace, targetInst, targetFace);
+          nextInst = mateFaces(
+            sourceInst,
+            sourceFace,
+            targetInst,
+            targetFace,
+            rotOpts,
+          );
         } else {
-          nextInst = flushFaces(sourceInst, sourceFace, targetInst, targetFace);
+          nextInst = flushFaces(
+            sourceInst,
+            sourceFace,
+            targetInst,
+            targetFace,
+            rotOpts,
+          );
         }
+
+        const satisfiedNormal = getWorldFaceFrame(sourceFace, nextInst).normal;
+        addUniqueLockedNormal(lockedNormalsByInstance, sourceId, satisfiedNormal);
       }
 
       const delta = measureInstanceDelta(sourceInst, nextInst);

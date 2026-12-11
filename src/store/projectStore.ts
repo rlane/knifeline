@@ -6,6 +6,7 @@ import {
   createFaceSignature,
   generateAssemblyConstraintId,
   replayAssemblyConstraints,
+  resolveFaceSignature,
   swapAssemblyConstraint,
 } from '../assembly/constraints';
 import {
@@ -31,6 +32,10 @@ import {
   type ParametricRectangleResult,
 } from '../drawing/geometry';
 import { evaluateDrawingSolveStatus, solveDrawing } from '../drawing/solver';
+import {
+  DEFAULT_SHOP_PREFERENCES,
+  resolveShopPreferences,
+} from '../dsl/cutLint';
 import { evaluateCutScript } from '../dsl/evaluator';
 import type { ExternalVariable } from '../dsl/expr';
 export { createDefaultSawhorseInstances };
@@ -43,8 +48,10 @@ import {
   findClearFloorSpawnPosition,
   flipParallelFace,
   flushFaces,
+  getWorldFaceFrame,
   mateEdges,
   mateFaces,
+  resolveParallelMode,
   type AutoMateResult,
 } from '../geometry/alignment';
 import { analyzeAssemblyHealth } from '../geometry/assemblyHealth';
@@ -93,6 +100,10 @@ import type {
   PartInstance,
   ProjectFile,
   ProjectSettings,
+  SavedCamera3DState,
+  SavedDrawingCameraState,
+  ShopPreferences,
+  Vec3,
 } from '../types';
 
 export interface FacePick {
@@ -150,10 +161,16 @@ export interface ProjectStoreState {
 
   // Settings & workspace state
   settings: ProjectSettings;
+  shopPreferences: ShopPreferences;
   cutScript: string;
   mode: AppMode;
   activeCursorLine: number;
   cutPreviewExploded: boolean;
+
+  // Session-only camera persistence (not written to .knifeline.json)
+  cutEditorCamera: SavedCamera3DState | null;
+  assemblyCamera: SavedCamera3DState | null;
+  drawingCamera: SavedDrawingCameraState | null;
 
   // Derived Cut DSL evaluation & orphan-part cache
   evaluation: EvaluationResult;
@@ -206,6 +223,11 @@ export interface ProjectStoreState {
   ) => void;
   setProjectName: (name: string) => void;
   setKerf: (kerf: number) => void;
+  updateShopPreferences: (patch: Partial<ShopPreferences>) => void;
+  resetShopPreferences: () => void;
+  setCutEditorCamera: (cam: SavedCamera3DState | null) => void;
+  setAssemblyCamera: (cam: SavedCamera3DState | null) => void;
+  setDrawingCamera: (cam: SavedDrawingCameraState | null) => void;
   setGridSnap: (patch: Partial<GridSnapSettings>) => void;
   setAngleSnap: (patch: Partial<AngleSnapSettings>) => void;
   muteLintRule: (code: string) => void;
@@ -360,12 +382,111 @@ export interface ProjectStoreState {
 
 const MAX_UNDO_HISTORY = 100;
 const NEW_PROJECT_DSL = `# New project\nstock 2x4 8'\n`;
+export const SHOP_PREFERENCES_STORAGE_KEY = 'knifeline:shop-preferences:v1';
 const EMPTY_ASSEMBLY_HEALTH: AssemblyHealthReport = {
   issues: [],
   errorCount: 0,
   warningCount: 0,
   infoCount: 0,
 };
+
+function loadShopPreferencesFromStorage(): ShopPreferences {
+  try {
+    if (typeof localStorage === 'undefined') {
+      return { ...DEFAULT_SHOP_PREFERENCES };
+    }
+    const raw = localStorage.getItem(SHOP_PREFERENCES_STORAGE_KEY);
+    if (!raw) {
+      return { ...DEFAULT_SHOP_PREFERENCES };
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return { ...DEFAULT_SHOP_PREFERENCES };
+    }
+    return resolveShopPreferences(parsed as Partial<ShopPreferences>);
+  } catch {
+    return { ...DEFAULT_SHOP_PREFERENCES };
+  }
+}
+
+function saveShopPreferencesToStorage(prefs: ShopPreferences): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(SHOP_PREFERENCES_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore SSR / private-mode / quota errors safely
+  }
+}
+
+function collectSatisfiedConstraintNormals(
+  instanceId: string,
+  instances: readonly PartInstance[],
+  evalParts: ReadonlyMap<string, ConvexPart>,
+  partCache: ReadonlyMap<string, ConvexPart>,
+  constraints: readonly AssemblyConstraint[],
+): Vec3[] {
+  if (constraints.length === 0) return [];
+  const moving = instances.find((inst) => inst.id === instanceId);
+  if (!moving) return [];
+  const movingPart = evalParts.get(moving.partId) ?? partCache.get(moving.partId);
+  if (!movingPart) return [];
+
+  const normals: Vec3[] = [];
+  const addUnique = (n: Vec3) => {
+    const len = Math.hypot(n.x, n.y, n.z);
+    if (!Number.isFinite(len) || len <= 1e-9) return;
+    const u: Vec3 = { x: n.x / len, y: n.y / len, z: n.z / len };
+    for (const existing of normals) {
+      if (Math.abs(existing.x * u.x + existing.y * u.y + existing.z * u.z) > 0.9999) {
+        return;
+      }
+    }
+    normals.push(u);
+  };
+
+  for (const c of constraints) {
+    if (c.kind === 'mate-edge') continue;
+    if (c.source.instanceId !== instanceId) continue;
+    if (c.target.instanceId === instanceId) continue;
+
+    const target = instances.find((inst) => inst.id === c.target.instanceId);
+    if (!target) continue;
+    const targetPart = evalParts.get(target.partId) ?? partCache.get(target.partId);
+    if (!targetPart) continue;
+
+    const srcFace = resolveFaceSignature(movingPart, c.source);
+    const tgtFace = resolveFaceSignature(targetPart, c.target);
+    if (!srcFace || !tgtFace) continue;
+
+    const frameA = getWorldFaceFrame(srcFace, moving);
+    const frameB = getWorldFaceFrame(tgtFace, target);
+    const dot =
+      frameA.normal.x * frameB.normal.x +
+      frameA.normal.y * frameB.normal.y +
+      frameA.normal.z * frameB.normal.z;
+
+    let satisfied = false;
+    if (c.kind === 'mate') {
+      satisfied = dot < -1 + 1e-3;
+    } else if (c.kind === 'flush') {
+      satisfied = dot > 1 - 1e-3;
+    } else if (c.kind === 'parallel') {
+      if (c.parallelMode === 'opposing') {
+        satisfied = dot < -1 + 1e-3;
+      } else if (c.parallelMode === 'codirectional') {
+        satisfied = dot > 1 - 1e-3;
+      } else {
+        satisfied = Math.abs(dot) > 1 - 1e-3;
+      }
+    }
+
+    if (satisfied) {
+      addUnique(frameA.normal);
+    }
+  }
+
+  return normals;
+}
 
 export function createDefaultSettings(): ProjectSettings {
   return createDefaultProjectSettings();
@@ -573,6 +694,7 @@ function syncDrawingEvaluation(
     kerf: state.settings.kerf,
     externalVars: drawingVariablesToExternalVars(nextDrawingVariables),
     mutedLintRules: state.settings.mutedLintRules,
+    shopPreferences: state.shopPreferences,
   });
   const partCache = mergePartCache(
     state.partCache,
@@ -618,6 +740,7 @@ function syncDrawingEvaluation(
 }
 
 function buildInitialState() {
+  const shopPreferences = loadShopPreferencesFromStorage();
   const settings = createDefaultSettings();
   const drawing = createEmptyDrawing();
   const drawingSolve = evaluateDrawingSolveStatus(drawing);
@@ -626,6 +749,7 @@ function buildInitialState() {
     kerf: settings.kerf,
     externalVars: drawingVariablesToExternalVars(drawingVariables),
     mutedLintRules: settings.mutedLintRules,
+    shopPreferences,
   });
   const instances = createDefaultSawhorseInstances(evaluation.parts);
   const partCache = mergePartCache(new Map(), evaluation.parts, instances);
@@ -647,10 +771,14 @@ function buildInitialState() {
     hasPersistedSession: false,
     editRevision: 0,
     settings,
+    shopPreferences,
     cutScript: DEFAULT_SAWHORSE_DSL,
     mode: 'cut-editor' as AppMode,
     activeCursorLine: 1,
     cutPreviewExploded: true,
+    cutEditorCamera: null as SavedCamera3DState | null,
+    assemblyCamera: null as SavedCamera3DState | null,
+    drawingCamera: null as SavedDrawingCameraState | null,
     evaluation,
     partCache,
     instances,
@@ -749,6 +877,7 @@ function buildLoadedProjectPatch(
     pendingReconnect: PendingReconnectHandle | null;
     hasPersistedSession: boolean;
   },
+  shopPreferences: ShopPreferences,
 ) {
   const loadedDrawing = project.drawing
     ? cloneDrawingDocument(project.drawing)
@@ -759,6 +888,7 @@ function buildLoadedProjectPatch(
     kerf: project.settings.kerf,
     externalVars: drawingVariablesToExternalVars(drawingVariables),
     mutedLintRules: project.settings.mutedLintRules,
+    shopPreferences,
   });
   const loadedInstances = cloneInstances(project.assembly.instances);
   const loadedConstraints = cloneAssemblyConstraints(
@@ -799,6 +929,9 @@ function buildLoadedProjectPatch(
     },
     cutScript: project.cutScript,
     activeCursorLine: 1,
+    cutEditorCamera: null as SavedCamera3DState | null,
+    assemblyCamera: null as SavedCamera3DState | null,
+    drawingCamera: null as SavedDrawingCameraState | null,
     evaluation,
     partCache,
     instances: replayed.instances,
@@ -863,6 +996,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         kerf: state.settings.kerf,
         externalVars: drawingVariablesToExternalVars(state.drawingVariables),
         mutedLintRules: state.settings.mutedLintRules,
+        shopPreferences: state.shopPreferences,
       });
       const partCache = mergePartCache(
         state.partCache,
@@ -914,6 +1048,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           kerf: state.settings.kerf,
           externalVars: drawingVariablesToExternalVars(nextDrawingVariables),
           mutedLintRules: state.settings.mutedLintRules,
+          shopPreferences: state.shopPreferences,
         });
         const partCache = mergePartCache(
           state.partCache,
@@ -972,6 +1107,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         kerf: state.settings.kerf,
         externalVars: drawingVariablesToExternalVars(state.drawingVariables),
         mutedLintRules: state.settings.mutedLintRules,
+        shopPreferences: state.shopPreferences,
       });
       const partCache = mergePartCache(
         state.partCache,
@@ -1032,6 +1168,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         kerf,
         externalVars: drawingVariablesToExternalVars(state.drawingVariables),
         mutedLintRules: state.settings.mutedLintRules,
+        shopPreferences: state.shopPreferences,
       });
       const partCache = mergePartCache(
         state.partCache,
@@ -1061,6 +1198,75 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         ),
         ...markDirty(state),
       };
+    });
+  },
+
+  updateShopPreferences: (patch: Partial<ShopPreferences>) => {
+    set((state) => {
+      const nextPrefs = resolveShopPreferences({
+        ...state.shopPreferences,
+        ...patch,
+      });
+      saveShopPreferencesToStorage(nextPrefs);
+      const evaluation = evaluateCutScript(state.cutScript, {
+        kerf: state.settings.kerf,
+        externalVars: drawingVariablesToExternalVars(state.drawingVariables),
+        mutedLintRules: state.settings.mutedLintRules,
+        shopPreferences: nextPrefs,
+      });
+      return {
+        shopPreferences: nextPrefs,
+        evaluation,
+      };
+    });
+  },
+
+  resetShopPreferences: () => {
+    set((state) => {
+      const nextPrefs = { ...DEFAULT_SHOP_PREFERENCES };
+      saveShopPreferencesToStorage(nextPrefs);
+      const evaluation = evaluateCutScript(state.cutScript, {
+        kerf: state.settings.kerf,
+        externalVars: drawingVariablesToExternalVars(state.drawingVariables),
+        mutedLintRules: state.settings.mutedLintRules,
+        shopPreferences: nextPrefs,
+      });
+      return {
+        shopPreferences: nextPrefs,
+        evaluation,
+      };
+    });
+  },
+
+  setCutEditorCamera: (cam: SavedCamera3DState | null) => {
+    set({
+      cutEditorCamera: cam
+        ? {
+            position: [cam.position[0], cam.position[1], cam.position[2]],
+            target: [cam.target[0], cam.target[1], cam.target[2]],
+            ...(cam.projection ? { projection: cam.projection } : {}),
+          }
+        : null,
+    });
+  },
+
+  setAssemblyCamera: (cam: SavedCamera3DState | null) => {
+    set({
+      assemblyCamera: cam
+        ? {
+            position: [cam.position[0], cam.position[1], cam.position[2]],
+            target: [cam.target[0], cam.target[1], cam.target[2]],
+            ...(cam.projection ? { projection: cam.projection } : {}),
+          }
+        : null,
+    });
+  },
+
+  setDrawingCamera: (cam: SavedDrawingCameraState | null) => {
+    set({
+      drawingCamera: cam
+        ? { panX: cam.panX, panY: cam.panY, zoom: cam.zoom }
+        : null,
     });
   },
 
@@ -1121,6 +1327,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         kerf: nextSettings.kerf,
         externalVars: drawingVariablesToExternalVars(state.drawingVariables),
         mutedLintRules: nextMuted,
+        shopPreferences: state.shopPreferences,
       });
       return {
         settings: nextSettings,
@@ -1147,6 +1354,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       const evaluation = evaluateCutScript(state.cutScript, {
         kerf: nextSettings.kerf,
         externalVars: drawingVariablesToExternalVars(state.drawingVariables),
+        shopPreferences: state.shopPreferences,
       });
       return {
         settings: nextSettings,
@@ -2057,13 +2265,38 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           };
         }
 
+        const lockedNormals = collectSatisfiedConstraintNormals(
+          moving.id,
+          state.instances,
+          state.evaluation.parts,
+          state.partCache,
+          state.assemblyConstraints,
+        );
+        const rotOpts =
+          lockedNormals.length > 0 ? { lockedNormals } : undefined;
+
         let aligned: PartInstance;
+        let resolvedParallelMode: 'opposing' | 'codirectional' | undefined;
         if (tool === 'parallel') {
-          aligned = alignFacesParallel(moving, faceA, target, faceB, 'opposing');
+          const frameA = getWorldFaceFrame(faceA, moving);
+          const frameB = getWorldFaceFrame(faceB, target);
+          resolvedParallelMode = resolveParallelMode(
+            frameA.normal,
+            frameB.normal,
+            'nearest',
+          );
+          aligned = alignFacesParallel(
+            moving,
+            faceA,
+            target,
+            faceB,
+            resolvedParallelMode,
+            rotOpts,
+          );
         } else if (tool === 'mate') {
-          aligned = mateFaces(moving, faceA, target, faceB);
+          aligned = mateFaces(moving, faceA, target, faceB, rotOpts);
         } else {
-          aligned = flushFaces(moving, faceA, target, faceB);
+          aligned = flushFaces(moving, faceA, target, faceB, rotOpts);
         }
 
         const nextInstances = state.instances.slice();
@@ -2075,6 +2308,9 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
             kind: tool,
             source: createFaceSignature(moving.id, movingPart, faceA),
             target: createFaceSignature(target.id, targetPart, faceB),
+            ...(tool === 'parallel' && resolvedParallelMode
+              ? { parallelMode: resolvedParallelMode }
+              : {}),
           };
           const nextConstraints = [...state.assemblyConstraints, newConstraint];
           const replayed = applyAssemblyConstraintsIfAny(
@@ -2356,7 +2592,20 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     const faceB = findPartFace(targetPart, pair.facePickB.faceId);
     if (!faceA || !faceB) return false;
 
-    const flipped = flipParallelFace(moving, faceA, target, faceB);
+    const lockedNormals = collectSatisfiedConstraintNormals(
+      moving.id,
+      state.instances,
+      state.evaluation.parts,
+      state.partCache,
+      state.assemblyConstraints,
+    );
+    const flipped = flipParallelFace(
+      moving,
+      faceA,
+      target,
+      faceB,
+      lockedNormals.length > 0 ? { lockedNormals } : undefined,
+    );
 
     set((curr) => {
       const idx = curr.instances.findIndex((inst) => inst.id === moving.id);
@@ -2433,19 +2682,35 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     const faceB = findPartFace(targetPart, state.facePickB.faceId);
     if (!faceA || !faceB) return false;
 
+    const lockedNormals = collectSatisfiedConstraintNormals(
+      moving.id,
+      state.instances,
+      state.evaluation.parts,
+      state.partCache,
+      state.assemblyConstraints,
+    );
+    const rotOpts = lockedNormals.length > 0 ? { lockedNormals } : undefined;
+
     let aligned: PartInstance;
     switch (action) {
       case 'parallel':
-        aligned = alignFacesParallel(moving, faceA, target, faceB, 'opposing');
+        aligned = alignFacesParallel(
+          moving,
+          faceA,
+          target,
+          faceB,
+          'nearest',
+          rotOpts,
+        );
         break;
       case 'flip':
-        aligned = flipParallelFace(moving, faceA, target, faceB);
+        aligned = flipParallelFace(moving, faceA, target, faceB, rotOpts);
         break;
       case 'mate':
-        aligned = mateFaces(moving, faceA, target, faceB);
+        aligned = mateFaces(moving, faceA, target, faceB, rotOpts);
         break;
       case 'flush':
-        aligned = flushFaces(moving, faceA, target, faceB);
+        aligned = flushFaces(moving, faceA, target, faceB, rotOpts);
         break;
     }
 
@@ -2570,6 +2835,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         kerf: curr.settings.kerf,
         externalVars: drawingVariablesToExternalVars(nextDrawingVariables),
         mutedLintRules: curr.settings.mutedLintRules,
+        shopPreferences: curr.shopPreferences,
       });
       const partCache = mergePartCache(
         curr.partCache,
@@ -3433,13 +3699,20 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     handle: FileSystemFileHandle | null,
   ) => {
     sessionGeneration += 1;
+    const shopPreferences = get().shopPreferences;
     set(
-      buildLoadedProjectPatch(project, fileName, handle, {
-        isDirty: false,
-        autosaveStatus: 'saved',
-        pendingReconnect: null,
-        hasPersistedSession: true,
-      }),
+      buildLoadedProjectPatch(
+        project,
+        fileName,
+        handle,
+        {
+          isDirty: false,
+          autosaveStatus: 'saved',
+          pendingReconnect: null,
+          hasPersistedSession: true,
+        },
+        shopPreferences,
+      ),
     );
   },
 
@@ -3534,10 +3807,15 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
 
   newProject: () => {
     sessionGeneration += 1;
-    const settings = createDefaultSettings();
+    const shopPreferences = get().shopPreferences;
+    const settings: ProjectSettings = {
+      ...createDefaultSettings(),
+      kerf: shopPreferences.defaultKerf,
+    };
     const evaluation = evaluateCutScript(NEW_PROJECT_DSL, {
       kerf: settings.kerf,
       mutedLintRules: settings.mutedLintRules,
+      shopPreferences,
     });
     const emptyDrawing = createEmptyDrawing();
     const emptyDrawingSolve = evaluateDrawingSolveStatus(emptyDrawing);
@@ -3556,6 +3834,9 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       mode: 'cut-editor',
       activeCursorLine: 1,
       cutPreviewExploded: true,
+      cutEditorCamera: null,
+      assemblyCamera: null,
+      drawingCamera: null,
       evaluation,
       partCache: new Map<string, ConvexPart>(),
       instances: [],
@@ -3618,12 +3899,18 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     const snapshot = loadAutosaveSnapshot();
     if (snapshot) {
       set(
-        buildLoadedProjectPatch(snapshot.project, snapshot.fileName, null, {
-          isDirty: snapshot.hasUnsavedDiskChanges,
-          autosaveStatus: snapshot.hasUnsavedDiskChanges ? 'idle' : 'saved',
-          pendingReconnect: null,
-          hasPersistedSession: true,
-        }),
+        buildLoadedProjectPatch(
+          snapshot.project,
+          snapshot.fileName,
+          null,
+          {
+            isDirty: snapshot.hasUnsavedDiskChanges,
+            autosaveStatus: snapshot.hasUnsavedDiskChanges ? 'idle' : 'saved',
+            pendingReconnect: null,
+            hasPersistedSession: true,
+          },
+          get().shopPreferences,
+        ),
       );
     }
 
@@ -3688,6 +3975,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
                 pendingReconnect: canWrite ? null : { handle, fileName },
                 hasPersistedSession: true,
               },
+              get().shopPreferences,
             ),
           );
 
@@ -3787,12 +4075,18 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       }
 
       set(
-        buildLoadedProjectPatch(project, fileName, handle, {
-          isDirty: false,
-          autosaveStatus: 'saved',
-          pendingReconnect: null,
-          hasPersistedSession: true,
-        }),
+        buildLoadedProjectPatch(
+          project,
+          fileName,
+          handle,
+          {
+            isDirty: false,
+            autosaveStatus: 'saved',
+            pendingReconnect: null,
+            hasPersistedSession: true,
+          },
+          get().shopPreferences,
+        ),
       );
       saveAutosaveSnapshot({
         project,

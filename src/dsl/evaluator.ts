@@ -17,6 +17,7 @@ import type {
   EvaluationResult,
   Face,
   JoineryFeatureMeta,
+  ShopPreferences,
   Vec3,
 } from '../types.ts';
 import {
@@ -44,7 +45,12 @@ import {
 import { formatAngle, formatInches } from './units.ts';
 import type { ExternalVariable } from './expr.ts';
 import { isDiscardedName, parseCutScript, type OutputBinding } from './parser.ts';
-import { lintCutEvents, type CutAuditEvent } from './cutLint.ts';
+import {
+  DEFAULT_SHOP_PREFERENCES,
+  lintCutEvents,
+  type CutAuditEvent,
+} from './cutLint.ts';
+export { DEFAULT_SHOP_PREFERENCES };
 
 export const DEFAULT_KERF = 0.125;
 export const DEFAULT_EXPLODE_GAP = 2.0;
@@ -80,6 +86,8 @@ export interface EvaluateOptions {
   externalVars?: ReadonlyMap<string, ExternalVariable>;
   /** Project-wide muted Cut Editor lint rule codes */
   mutedLintRules?: readonly string[];
+  /** App-wide shop tool-capacity & safety threshold overrides */
+  shopPreferences?: Partial<ShopPreferences>;
 }
 
 type RollAngle = 0 | 90 | 180 | 270;
@@ -501,6 +509,7 @@ export function evaluateCutScript(
   extraOptions?: {
     externalVars?: ReadonlyMap<string, ExternalVariable>;
     mutedLintRules?: readonly string[];
+    shopPreferences?: Partial<ShopPreferences>;
   },
 ): EvaluationResult {
   const kerf =
@@ -517,6 +526,9 @@ export function evaluateCutScript(
   const mutedLintRules =
     extraOptions?.mutedLintRules ??
     (typeof kerfOrOptions === 'object' ? kerfOrOptions?.mutedLintRules : undefined);
+  const shopPreferences =
+    extraOptions?.shopPreferences ??
+    (typeof kerfOrOptions === 'object' ? kerfOrOptions?.shopPreferences : undefined);
 
   const { statements, diagnostics: parseDiagnostics } = parseCutScript(
     script,
@@ -1787,7 +1799,12 @@ export function evaluateCutScript(
   }
 
   // Run pure Cut Editor safety, tool-capacity, structural, and best-practice linter
-  const lintDiagnostics = lintCutEvents(auditEvents, script, mutedLintRules);
+  const lintDiagnostics = lintCutEvents(
+    auditEvents,
+    script,
+    mutedLintRules,
+    shopPreferences,
+  );
   diagnostics.push(...lintDiagnostics);
 
   const severityRank: Record<Diagnostic['severity'], number> = {

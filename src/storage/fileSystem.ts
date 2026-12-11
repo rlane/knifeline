@@ -620,11 +620,25 @@ function validateAssemblyConstraints(raw: unknown): AssemblyConstraint[] {
       };
     }
 
+    let parallelMode: 'opposing' | 'codirectional' | undefined;
+    if (item.parallelMode !== undefined) {
+      if (
+        item.parallelMode !== 'opposing' &&
+        item.parallelMode !== 'codirectional'
+      ) {
+        throw new ProjectValidationError(
+          `Invalid project file: "${path}.parallelMode" must be "opposing" or "codirectional".`,
+        );
+      }
+      parallelMode = item.parallelMode;
+    }
+
     return {
       id: item.id,
       kind: item.kind as 'parallel' | 'mate' | 'flush',
       source: validateAssemblyFaceSignature(item.source, `${path}.source`),
       target: validateAssemblyFaceSignature(item.target, `${path}.target`),
+      ...(parallelMode ? { parallelMode } : {}),
     };
   });
 }

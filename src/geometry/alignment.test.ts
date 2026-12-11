@@ -1204,3 +1204,144 @@ describe('computeAssemblyExplodeOffsets', () => {
     }
   });
 });
+
+describe('minimal-dimension assembly constraints', () => {
+  it('ParallelMode "nearest" never flips already co-directional faces and picks closest mode for acute/obtuse angles', () => {
+    const board = makeBoxPart('board', 24, 1.5, 3.5);
+    const topFace = faceById(board, 'top');
+    const target = makeInstance('target', 'board', [0, 0.75, 0], [0, 0, 0, 1]);
+
+    // 1. Already co-directional: exact zero-op (no 180° flip, exact position & quaternion!)
+    const movingSame = makeInstance('m1', 'board', [10, 5, 3], [0, 0, 0, 1]);
+    const alignedSame = alignFacesParallel(movingSame, topFace, target, topFace, 'nearest');
+    expect(alignedSame.position).toEqual([10, 5, 3]);
+    expect(alignedSame.quaternion).toEqual([0, 0, 0, 1]);
+
+    // 2. Acute angle (20°): aligns co-directionally (+Y), NOT opposing (-Y)
+    const movingAcute = makeInstance('m2', 'board', [10, 5, 0], quatFromEulerDeg(0, 0, 20));
+    const alignedAcute = alignFacesParallel(movingAcute, topFace, target, topFace, 'nearest');
+    const acuteFrame = getWorldFaceFrame(topFace, alignedAcute);
+    expect(acuteFrame.normal.y).toBeCloseTo(1, 6);
+
+    // 3. Obtuse angle (160°): aligns opposing (-Y) by 20°, NOT flipping 160° to +Y
+    const movingObtuse = makeInstance('m3', 'board', [10, 5, 0], quatFromEulerDeg(0, 0, 160));
+    const alignedObtuse = alignFacesParallel(movingObtuse, topFace, target, topFace, 'nearest');
+    const obtuseFrame = getWorldFaceFrame(topFace, alignedObtuse);
+    expect(obtuseFrame.normal.y).toBeCloseTo(-1, 6);
+  });
+
+  it('zero-op short-circuits return exact unchanged position and quaternion when already aligned/coplanar', () => {
+    const board = makeBoxPart('board', 24, 1.5, 3.5);
+    const rightFace = faceById(board, 'right');
+    const leftFace = faceById(board, 'left');
+    const topFace = faceById(board, 'top');
+
+    const a = makeInstance('a', 'board', [0, 0.75, 0], [0, 0, 0, 1]);
+    const b = makeInstance('b', 'board', [24, 0.75, 0], [0, 0, 0, 1]);
+
+    // Already mated (right face of A touches left face of B)
+    const mated = mateFaces(b, leftFace, a, rightFace);
+    expect(mated.position).toEqual([24, 0.75, 0]);
+    expect(mated.quaternion).toEqual([0, 0, 0, 1]);
+
+    // Already flush (top of B coplanar with top of A)
+    const flushed = flushFaces(b, topFace, a, topFace);
+    expect(flushed.position).toEqual([24, 0.75, 0]);
+    expect(flushed.quaternion).toEqual([0, 0, 0, 1]);
+  });
+
+  it('preserves lockedNormals via exact 1-DOF rotation for both angled faces and 180° flips', () => {
+    // 1. 180° flip with locked normal along world Z -> rotates around Z (NOT world Y!)
+    const q180 = computeShortestArcRotation(
+      { x: 1, y: 0, z: 0 },
+      { x: -1, y: 0, z: 0 },
+      { lockedNormals: [{ x: 0, y: 0, z: 1 }] },
+    );
+    const mappedNormal180 = applyQuat(q180, { x: 1, y: 0, z: 0 });
+    const mappedLocked180 = applyQuat(q180, { x: 0, y: 0, z: 1 });
+    expect(dot(mappedNormal180, { x: -1, y: 0, z: 0 })).toBeGreaterThan(1 - 1e-10);
+    expect(dot(mappedLocked180, { x: 0, y: 0, z: 1 })).toBeGreaterThan(1 - 1e-10);
+
+    // 2. Angled face (30° bevel) rotated 90° around locked normal (0, 1, 0):
+    // Shortest-arc would tilt the locked normal off +Y, whereas 1-DOF rotation around locked +Y preserves it!
+    const rad = (30 * Math.PI) / 180;
+    const nA: Vec3 = { x: Math.cos(rad), y: Math.sin(rad), z: 0 };
+    const targetDir: Vec3 = { x: 0, y: Math.sin(rad), z: Math.cos(rad) };
+    const qAngled = computeShortestArcRotation(nA, targetDir, {
+      lockedNormals: [{ x: 0, y: 1, z: 0 }],
+    });
+    const mappedN = applyQuat(qAngled, nA);
+    const mappedLocked = applyQuat(qAngled, { x: 0, y: 1, z: 0 });
+    expect(dot(mappedN, targetDir)).toBeGreaterThan(1 - 1e-10);
+    expect(dot(mappedLocked, { x: 0, y: 1, z: 0 })).toBeGreaterThan(1 - 1e-10);
+  });
+
+  it('avoids oblique multi-axis twist on angled faces by preferring a clean 1-axis world or local rotation', () => {
+    // Beveled end face (15° bevel) on a horizontal board: align yaw by 90° around world Y.
+    // Shortest-arc would tilt the board off the workshop floor; 1-axis world Y rotation keeps local +Y === (0, 1, 0)!
+    const bevelRad = (15 * Math.PI) / 180;
+    const nA: Vec3 = { x: Math.cos(bevelRad), y: Math.sin(bevelRad), z: 0 };
+    const targetDir: Vec3 = { x: 0, y: Math.sin(bevelRad), z: Math.cos(bevelRad) };
+
+    const qTuple = computeShortestArcRotation(nA, targetDir);
+    const mappedN = applyQuat(qTuple, nA);
+    const mappedUp = applyQuat(qTuple, { x: 0, y: 1, z: 0 });
+
+    expect(dot(mappedN, targetDir)).toBeGreaterThan(1 - 1e-10);
+    // Board stays completely flat on the floor (pure Y rotation, zero X/Z tilt!)
+    expect(mappedUp.x).toBeCloseTo(0, 10);
+    expect(mappedUp.y).toBeCloseTo(1, 10);
+    expect(mappedUp.z).toBeCloseTo(0, 10);
+
+    // Also test clean 1-axis rotation around a tilted part's local principal axis
+    const tiltQ = quatFromEulerDeg(30, 0, 0);
+    const localAxes: Vec3[] = [
+      applyQuat(tiltQ, { x: 1, y: 0, z: 0 }),
+      applyQuat(tiltQ, { x: 0, y: 1, z: 0 }),
+      applyQuat(tiltQ, { x: 0, y: 0, z: 1 }),
+    ];
+    // Rotate an angled normal by 60° around local Y axis
+    const nLocalStart = applyQuat(tiltQ, {
+      x: Math.cos(bevelRad),
+      y: Math.sin(bevelRad),
+      z: 0,
+    });
+    const yaw60Local = new Quaternion().setFromAxisAngle(
+      new Vector3(localAxes[1].x, localAxes[1].y, localAxes[1].z),
+      Math.PI / 3,
+    );
+    const targetLocalV = new Vector3(
+      nLocalStart.x,
+      nLocalStart.y,
+      nLocalStart.z,
+    ).applyQuaternion(yaw60Local);
+    const targetLocal: Vec3 = {
+      x: targetLocalV.x,
+      y: targetLocalV.y,
+      z: targetLocalV.z,
+    };
+
+    const qLocal = computeShortestArcRotation(nLocalStart, targetLocal, {
+      localAxes,
+    });
+    expect(dot(applyQuat(qLocal, nLocalStart), targetLocal)).toBeGreaterThan(1 - 1e-10);
+    // Part's local Y axis remains strictly invariant!
+    expect(dot(applyQuat(qLocal, localAxes[1]), localAxes[1])).toBeGreaterThan(1 - 1e-10);
+  });
+
+  it('180° flip on tilted board prefers part local principal axis orthogonal to nA closest to world Y', () => {
+    const tiltQ = quatFromEulerDeg(25, 0, 20);
+    const localX = applyQuat(tiltQ, { x: 1, y: 0, z: 0 });
+    const localY = applyQuat(tiltQ, { x: 0, y: 1, z: 0 });
+    const localZ = applyQuat(tiltQ, { x: 0, y: 0, z: 1 });
+    // Flip localX -> -localX: both localY and localZ are orthogonal to localX, and localY is closest to world Y!
+    const q180 = computeShortestArcRotation(
+      localX,
+      { x: -localX.x, y: -localX.y, z: -localX.z },
+      { localAxes: [localX, localY, localZ] },
+    );
+    expect(dot(applyQuat(q180, localX), { x: -localX.x, y: -localX.y, z: -localX.z })).toBeGreaterThan(1 - 1e-10);
+    // localY stays strictly upright (dot === 1), NOT inverted!
+    expect(dot(applyQuat(q180, localY), localY)).toBeGreaterThan(1 - 1e-10);
+  });
+});

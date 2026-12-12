@@ -58,6 +58,7 @@ import {
   type AutoMateResult,
 } from '../geometry/alignment';
 import { analyzeAssemblyHealth } from '../geometry/assemblyHealth';
+import { collectCoplanarFaceIds } from '../geometry/meshBuilder';
 export { DEFAULT_SPAWN_CLEARANCE, findClearFloorSpawnPosition };
 import {
   clearLastFileHandle,
@@ -99,6 +100,7 @@ import type {
   DrawingVariable,
   EvaluationResult,
   Face,
+  FacePaint,
   GridSnapSettings,
   PartEdge,
   PartInstance,
@@ -200,6 +202,11 @@ export interface ProjectStoreState {
   edgePickA: EdgePick | null;
   lastParallelPair: ParallelFlipContext | null;
   mateFeedback: MateFeedbackToast | null;
+
+  // Session-only Assembly face paint brush state (not persisted to .knifeline.json)
+  paintColor: string;
+  paintTranslucency: number;
+  paintClearMode: boolean;
 
   // Scoped Assembly undo/redo history
   past: AssemblySnapshot[];
@@ -303,6 +310,13 @@ export interface ProjectStoreState {
   clearLastParallelPair: () => void;
   clearMateFeedback: () => void;
 
+  // Assembly face painting actions
+  setPaintColor: (color: string) => void;
+  setPaintTranslucency: (translucency: number) => void;
+  setPaintClearMode: (clear: boolean) => void;
+  selectProjectPaint: (color: string, translucency: number) => void;
+  paintInstanceFace: (instanceId: string, faceId: string) => void;
+
   // Scoped Assembly undo/redo
   pushAssemblySnapshot: () => void;
   undoAssembly: () => void;
@@ -396,6 +410,35 @@ export interface ProjectStoreState {
 
 const MAX_UNDO_HISTORY = 100;
 const NEW_PROJECT_DSL = `# New project\nstock 2x4 8'\n`;
+const DEFAULT_PAINT_COLOR = '#26466d';
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+function normalizePaintColor(color: string): string {
+  const trimmed = color.trim().toLowerCase();
+  return HEX_COLOR_RE.test(trimmed) ? trimmed : DEFAULT_PAINT_COLOR;
+}
+
+function clampPaintTranslucency(translucency: number): number {
+  if (!Number.isFinite(translucency)) return 0;
+  const clamped = Math.max(0, Math.min(1, translucency));
+  return Math.round(clamped * 1000) / 1000;
+}
+
+function cloneFacePaints(
+  facePaints?: Record<string, FacePaint>,
+): Record<string, FacePaint> | undefined {
+  if (!facePaints) return undefined;
+  const entries = Object.entries(facePaints);
+  if (entries.length === 0) return undefined;
+  const cloned: Record<string, FacePaint> = {};
+  for (const [faceId, paint] of entries) {
+    cloned[faceId] = {
+      color: paint.color,
+      translucency: paint.translucency,
+    };
+  }
+  return cloned;
+}
 export const SHOP_PREFERENCES_STORAGE_KEY = 'knifeline:shop-preferences:v1';
 let nextProjectLoadId = 1;
 const EMPTY_ASSEMBLY_HEALTH: AssemblyHealthReport = {
@@ -524,6 +567,7 @@ export function createDefaultSettings(): ProjectSettings {
 }
 
 function cloneInstance(inst: PartInstance): PartInstance {
+  const facePaints = cloneFacePaints(inst.facePaints);
   return {
     id: inst.id,
     label: inst.label,
@@ -535,6 +579,7 @@ function cloneInstance(inst: PartInstance): PartInstance {
       inst.quaternion[2],
       inst.quaternion[3],
     ],
+    ...(facePaints ? { facePaints } : {}),
   };
 }
 
@@ -900,6 +945,9 @@ function buildInitialState() {
     edgePickA: null as EdgePick | null,
     lastParallelPair: null as ParallelFlipContext | null,
     mateFeedback: null as MateFeedbackToast | null,
+    paintColor: DEFAULT_PAINT_COLOR,
+    paintTranslucency: 0,
+    paintClearMode: false,
     past: [] as AssemblySnapshot[],
     future: [] as AssemblySnapshot[],
     drawing,
@@ -1058,6 +1106,9 @@ function buildLoadedProjectPatch(
     edgePickA: null as EdgePick | null,
     lastParallelPair: null as ParallelFlipContext | null,
     mateFeedback: null as MateFeedbackToast | null,
+    paintColor: DEFAULT_PAINT_COLOR,
+    paintTranslucency: 0,
+    paintClearMode: false,
     past: [] as AssemblySnapshot[],
     future: [] as AssemblySnapshot[],
     drawing: loadedDrawing,
@@ -1866,6 +1917,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     );
     if (!source) return null;
 
+    const duplicatedFacePaints = cloneFacePaints(source.facePaints);
     const duplicated: PartInstance = {
       id: generateInstanceId(),
       label: nextInstanceLabel(source.partId, state.instances),
@@ -1881,6 +1933,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         source.quaternion[2],
         source.quaternion[3],
       ],
+      ...(duplicatedFacePaints ? { facePaints: duplicatedFacePaints } : {}),
     };
 
     set((curr) => {
@@ -2381,7 +2434,115 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     }));
   },
 
+  setPaintColor: (color: string) => {
+    set({
+      paintColor: normalizePaintColor(color),
+      paintClearMode: false,
+    });
+  },
+
+  setPaintTranslucency: (translucency: number) => {
+    set({
+      paintTranslucency: clampPaintTranslucency(translucency),
+      paintClearMode: false,
+    });
+  },
+
+  setPaintClearMode: (clear: boolean) => {
+    set({ paintClearMode: Boolean(clear) });
+  },
+
+  selectProjectPaint: (color: string, translucency: number) => {
+    set({
+      paintColor: normalizePaintColor(color),
+      paintTranslucency: clampPaintTranslucency(translucency),
+      paintClearMode: false,
+    });
+  },
+
+  paintInstanceFace: (instanceId: string, faceId: string) => {
+    set((state) => {
+      const idx = state.instances.findIndex((inst) => inst.id === instanceId);
+      if (idx === -1) return state;
+
+      const current = state.instances[idx];
+      const part =
+        state.evaluation.parts.get(current.partId) ??
+        state.partCache.get(current.partId);
+      if (!part) return state;
+
+      const coplanarIds = collectCoplanarFaceIds(part, faceId);
+      if (coplanarIds.length === 0) return state;
+
+      const prevPaints = current.facePaints ?? {};
+      const nextPaints: Record<string, FacePaint> = { ...prevPaints };
+      const shouldClear =
+        state.paintClearMode || state.paintTranslucency >= 0.999;
+
+      let changed = false;
+      if (shouldClear) {
+        for (const id of coplanarIds) {
+          if (Object.prototype.hasOwnProperty.call(nextPaints, id)) {
+            delete nextPaints[id];
+            changed = true;
+          }
+        }
+      } else {
+        const nextPaint: FacePaint = {
+          color: normalizePaintColor(state.paintColor),
+          translucency: clampPaintTranslucency(state.paintTranslucency),
+        };
+        for (const id of coplanarIds) {
+          const existing = nextPaints[id];
+          if (
+            !existing ||
+            existing.color !== nextPaint.color ||
+            Math.abs(existing.translucency - nextPaint.translucency) > 1e-6
+          ) {
+            nextPaints[id] = { ...nextPaint };
+            changed = true;
+          }
+        }
+      }
+
+      if (!changed) return state;
+
+      const hasAnyPaint = Object.keys(nextPaints).length > 0;
+      const updated: PartInstance = {
+        id: current.id,
+        label: current.label,
+        partId: current.partId,
+        position: [
+          current.position[0],
+          current.position[1],
+          current.position[2],
+        ],
+        quaternion: [
+          current.quaternion[0],
+          current.quaternion[1],
+          current.quaternion[2],
+          current.quaternion[3],
+        ],
+        ...(hasAnyPaint ? { facePaints: nextPaints } : {}),
+      };
+
+      const nextInstances = state.instances.slice();
+      nextInstances[idx] = updated;
+
+      return {
+        past: pushPast(state.past, state.instances, state.assemblyConstraints),
+        future: [],
+        instances: nextInstances,
+        ...markDirty(state),
+      };
+    });
+  },
+
   pickFace: (instanceId: string, faceId: string) => {
+    if (get().activeTool === 'paint') {
+      get().paintInstanceFace(instanceId, faceId);
+      return;
+    }
     set((state) => {
       const tool = state.activeTool;
 
@@ -4269,6 +4430,9 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       edgePickA: null,
       lastParallelPair: null,
       mateFeedback: null,
+      paintColor: DEFAULT_PAINT_COLOR,
+      paintTranslucency: 0,
+      paintClearMode: false,
       past: [],
       future: [],
       drawing: emptyDrawing,

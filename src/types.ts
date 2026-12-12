@@ -119,6 +119,13 @@ export interface ConvexPart {
   discarded?: boolean;
 }
 
+export interface FacePaint {
+  /** Normalized lowercase 6-digit hex color string (e.g. "#26466d") */
+  color: string;
+  /** Translucency factor in [0, 1]: 0 = solid opaque paint, 0.5 = wood stain/wash, 1 = bare wood */
+  translucency: number;
+}
+
 export interface PartInstance {
   /** Stable instance UUID */
   id: string;
@@ -130,6 +137,8 @@ export interface PartInstance {
   position: [number, number, number];
   /** Unit orientation quaternion [x, y, z, w] */
   quaternion: [number, number, number, number];
+  /** Optional per-face paint/stain finishes keyed by logical face ID */
+  facePaints?: Record<string, FacePaint>;
 }
 
 export interface GridSnapSettings {
@@ -651,6 +660,7 @@ export type AssemblyTool =
   | 'flush'
   | 'fix'
   | 'measure'
+  | 'paint'
   | 'look-normal';
 
 export type PickMenuCandidate =

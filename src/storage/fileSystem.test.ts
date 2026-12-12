@@ -1086,4 +1086,46 @@ describe('File System Access API integration and fallbacks', () => {
       /assembly\.constraints\[0\]\.instanceId/,
     );
   });
+
+  it('validates, normalizes, clamps, and round-trips instance facePaints cleanly', () => {
+    const project = makeValidProject();
+    project.assembly.instances[0].facePaints = {
+      'face-0': { color: '#26466D', translucency: 0 },
+      'face-1': { color: '#5c3a21', translucency: 0.55 },
+      'face-clamped-hi': { color: '#abcdef', translucency: 1.5 },
+      'face-clamped-lo': { color: '#112233', translucency: -0.25 },
+    };
+
+    const json = serializeProject(project);
+    const parsed = parseProjectFile(json);
+    expect(parsed.assembly.instances[0].facePaints).toEqual({
+      'face-0': { color: '#26466d', translucency: 0 },
+      'face-1': { color: '#5c3a21', translucency: 0.55 },
+      'face-clamped-hi': { color: '#abcdef', translucency: 1 },
+      'face-clamped-lo': { color: '#112233', translucency: 0 },
+    });
+
+    // Empty facePaints map is omitted cleanly
+    const withEmpty = makeValidProject();
+    withEmpty.assembly.instances[0].facePaints = {};
+    const parsedEmpty = parseProjectFile(serializeProject(withEmpty));
+    expect(parsedEmpty.assembly.instances[0].facePaints).toBeUndefined();
+
+    // Rejects invalid hex color
+    const badHex = JSON.parse(json);
+    badHex.assembly.instances[0].facePaints['face-0'].color = 'navy';
+    expect(() => validateProjectFile(badHex)).toThrowError(/facePaints.*color/);
+
+    // Rejects non-finite translucency
+    const badTrans = JSON.parse(json);
+    badTrans.assembly.instances[0].facePaints['face-0'].translucency = 'half';
+    expect(() => validateProjectFile(badTrans)).toThrowError(
+      /facePaints.*translucency/,
+    );
+
+    // Rejects non-object facePaints
+    const badMap = JSON.parse(json);
+    badMap.assembly.instances[0].facePaints = ['#26466d'];
+    expect(() => validateProjectFile(badMap)).toThrowError(/facePaints/);
+  });
 });

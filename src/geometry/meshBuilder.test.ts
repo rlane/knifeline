@@ -9,6 +9,9 @@ import { extractPartEdges } from './alignment';
 import { computeBoundingBox, createBoxPart } from './halfSpace';
 import {
   buildPartEdgesGeometry,
+  buildPartGeometry,
+  buildPartGeometryWithPaints,
+  collectCoplanarFaceIds,
   extractPartCreaseEdges,
   type PartCreaseSegment,
 } from './meshBuilder';
@@ -372,5 +375,99 @@ describe('extractPartCreaseEdges & buildPartEdgesGeometry', () => {
     expect(hasCenterSeam(extractPartCreaseEdges(shallowFoldPart, 15))).toBe(false);
     // At 5° threshold, the 10° bend is kept
     expect(hasCenterSeam(extractPartCreaseEdges(shallowFoldPart, 5))).toBe(true);
+  });
+});
+
+describe('buildPartGeometryWithPaints & collectCoplanarFaceIds', () => {
+  it('returns ungrouped geometry with empty palette when facePaints is omitted or empty', () => {
+    const box = createBoxPart(
+      'beam',
+      { label: '2x4', thickness: 1.5, width: 3.5, isNominal: true },
+      24,
+    );
+    const base = buildPartGeometry(box);
+    const res1 = buildPartGeometryWithPaints(box);
+    const res2 = buildPartGeometryWithPaints(box, {});
+
+    expect(res1.paintPalette).toEqual([]);
+    expect(res1.geometry.groups).toHaveLength(0);
+    expect(res1.triangleToFaceId).toEqual(base.triangleToFaceId);
+    expect(res2.paintPalette).toEqual([]);
+    expect(res2.geometry.groups).toHaveLength(0);
+
+    base.geometry.dispose();
+    res1.geometry.dispose();
+    res2.geometry.dispose();
+  });
+
+  it('groups unpainted faces at materialIndex 0 and deduplicated paints at 1..K with O(1) triangleToFaceId', () => {
+    const box = createBoxPart(
+      'panel',
+      { label: '1x6', thickness: 0.75, width: 5.5, isNominal: true },
+      18,
+    );
+    const [f0, f1, f2, f3] = box.faces;
+    const { geometry, triangleToFaceId, paintPalette } =
+      buildPartGeometryWithPaints(box, {
+        [f0.id]: { color: '#26466D', translucency: 0 },
+        [f1.id]: { color: '#26466d', translucency: 0 }, // same paint deduplicated
+        [f2.id]: { color: '#5c3a21', translucency: 0.55 },
+        [f3.id]: { color: '#ffffff', translucency: 1 }, // 100% bare -> treated as unpainted (group 0)
+      });
+
+    expect(paintPalette).toEqual([
+      { color: '#26466d', translucency: 0 },
+      { color: '#5c3a21', translucency: 0.55 },
+    ]);
+
+    // 3 non-empty groups: matIdx 0 (3 bare faces = 6 tris = 18 verts), matIdx 1 (2 faces = 4 tris = 12 verts), matIdx 2 (1 face = 2 tris = 6 verts)
+    expect(geometry.groups).toEqual([
+      { start: 0, count: 18, materialIndex: 0 },
+      { start: 18, count: 12, materialIndex: 1 },
+      { start: 30, count: 6, materialIndex: 2 },
+    ]);
+    expect(geometry.getAttribute('position').count).toBe(36);
+    expect(triangleToFaceId).toHaveLength(12);
+
+    // Every triangle in group 1 belongs to f0 or f1; every triangle in group 2 belongs to f2
+    const g1Faces = new Set(triangleToFaceId.slice(6, 10));
+    expect(g1Faces).toEqual(new Set([f0.id, f1.id]));
+    const g2Faces = new Set(triangleToFaceId.slice(10, 12));
+    expect(g2Faces).toEqual(new Set([f2.id]));
+
+    geometry.dispose();
+  });
+
+  it('collects all coplanar sub-faces on the flat back of a dadoed bookshelf upright', () => {
+    const upright = evalPart(
+      [
+        "stock 1x10 8'",
+        'crosscut 36" as upright',
+        'select upright',
+        'dado 8" width 3/4" depth 1/4"',
+        'dado 20" width 3/4" depth 1/4"',
+      ].join('\n'),
+      'upright',
+    );
+
+    // The flat bottom/back face (-Y normal) is split into multiple coplanar sub-faces by convex-cell decomposition
+    const bottomSubFaces = upright.faces.filter((f) => f.normal.y < -0.999);
+    expect(bottomSubFaces.length).toBeGreaterThan(1);
+
+    const collected = collectCoplanarFaceIds(upright, bottomSubFaces[0].id);
+    expect(new Set(collected)).toEqual(new Set(bottomSubFaces.map((f) => f.id)));
+
+    // Clicking a dado floor (+Y at recessed depth) must NOT collect the outer +Y face (different plane offset)
+    const upFaces = upright.faces.filter((f) => f.normal.y > 0.999);
+    const maxY = Math.max(...upFaces.map((f) => f.centroid.y));
+    const minY = Math.min(...upFaces.map((f) => f.centroid.y));
+    expect(maxY - minY).toBeGreaterThan(0.2);
+
+    const outerUp = upFaces.find((f) => Math.abs(f.centroid.y - maxY) < 1e-3)!;
+    const dadoFloor = upFaces.find((f) => Math.abs(f.centroid.y - minY) < 1e-3)!;
+
+    const outerIds = collectCoplanarFaceIds(upright, outerUp.id);
+    expect(outerIds).not.toContain(dadoFloor.id);
+    expect(outerIds.length).toBeGreaterThan(1);
   });
 });

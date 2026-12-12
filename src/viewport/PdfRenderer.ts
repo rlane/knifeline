@@ -18,10 +18,15 @@ import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import type { ConvexPart, PartInstance } from '../types.ts';
-import { buildPartEdgesGeometry, buildPartGeometry } from '../geometry/meshBuilder.ts';
+import {
+  buildPartEdgesGeometry,
+  buildPartGeometry,
+  buildPartGeometryWithPaints,
+} from '../geometry/meshBuilder.ts';
 import {
   BIRCH_PLYWOOD_PDF_ISO_HEX,
   createBirchPlywoodTexture,
+  WoodPaintMaterialCache,
 } from './woodTexture.ts';
 
 export type PdfViewName = 'isometric' | 'front' | 'side' | 'top';
@@ -369,6 +374,16 @@ export function captureAssemblyViews(
   const disposableGeometries: THREE.BufferGeometry[] = [];
   const disposableMaterials: THREE.Material[] = [];
   const disposableTextures: THREE.Texture[] = [];
+  const isoPaintCache = new WoodPaintMaterialCache({
+    shading: 'lambert',
+    polygonOffsetFactor: 1.5,
+    polygonOffsetUnits: 1.5,
+  });
+  const orthoPaintCache = new WoodPaintMaterialCache({
+    shading: 'basic',
+    polygonOffsetFactor: 1.5,
+    polygonOffsetUnits: 1.5,
+  });
 
   try {
     const birchTexture = createBirchPlywoodTexture({ repeatX: 0.05, repeatY: 0.05 });
@@ -419,13 +434,17 @@ export function captureAssemblyViews(
     isoLights.add(ambient, keyLight, fillLight);
     scene.add(isoLights);
 
-    // Cache built mesh + edge geometries per partId within this capture pass
+    // Cache unpainted mesh + edge geometries per partId within this capture pass
     const geometryCache = new Map<
       string,
       { meshGeo: THREE.BufferGeometry; lineGeo: LineSegmentsGeometry | null }
     >();
 
-    const fillMeshes: Array<{ mesh: THREE.Mesh; isPlywood: boolean }> = [];
+    const fillMeshes: Array<{
+      mesh: THREE.Mesh;
+      isoMaterial: THREE.Material | THREE.Material[];
+      orthoMaterial: THREE.Material | THREE.Material[];
+    }> = [];
 
     for (const { instance, part } of validInstances) {
       let cached = geometryCache.get(part.id);
@@ -459,12 +478,47 @@ export function captureAssemblyViews(
         .normalize();
 
       const isPlywood = part.stockProfile.material === 'plywood';
-      const mesh = new THREE.Mesh(
-        cached.meshGeo,
-        isPlywood ? isoPlywoodFillMaterial : isoFillMaterial,
-      );
+      const baseKind = isPlywood ? 'plywood' : 'lumber';
+      const baseIsoMat = isPlywood ? isoPlywoodFillMaterial : isoFillMaterial;
+
+      const hasFacePaints =
+        instance.facePaints !== undefined &&
+        Object.keys(instance.facePaints).length > 0;
+
+      let instanceMeshGeo = cached.meshGeo;
+      let isoMaterial: THREE.Material | THREE.Material[] = baseIsoMat;
+      let orthoMaterial: THREE.Material | THREE.Material[] = orthoFillMaterial;
+
+      if (hasFacePaints) {
+        const built = buildPartGeometryWithPaints(part, instance.facePaints);
+        if (built.paintPalette.length > 0) {
+          disposableGeometries.push(built.geometry);
+          instanceMeshGeo = built.geometry;
+          isoMaterial = [
+            baseIsoMat,
+            ...built.paintPalette.map((p) =>
+              isoPaintCache.getMaterial(baseKind, p.color, p.translucency, false),
+            ),
+          ];
+          orthoMaterial = [
+            orthoFillMaterial,
+            ...built.paintPalette.map((p) =>
+              orthoPaintCache.getMaterial(
+                baseKind,
+                p.color,
+                p.translucency,
+                false,
+              ),
+            ),
+          ];
+        } else {
+          built.geometry.dispose();
+        }
+      }
+
+      const mesh = new THREE.Mesh(instanceMeshGeo, isoMaterial);
       group.add(mesh);
-      fillMeshes.push({ mesh, isPlywood });
+      fillMeshes.push({ mesh, isoMaterial, orthoMaterial });
 
       if (cached.lineGeo) {
         const outline = new LineSegments2(cached.lineGeo, lineMaterial);
@@ -532,17 +586,17 @@ export function captureAssemblyViews(
       };
     };
 
-    // Pass 1: Isometric view with warm pine / pale birch shaded fill + lights
+    // Pass 1: Isometric view with warm pine / pale birch / painted wood fill + lights
     isoLights.visible = true;
     for (const entry of fillMeshes) {
-      entry.mesh.material = entry.isPlywood ? isoPlywoodFillMaterial : isoFillMaterial;
+      entry.mesh.material = entry.isoMaterial;
     }
     const isometric = renderView('isometric');
 
-    // Pass 2: Orthographic views with clean architectural #FAF8F5 fill
+    // Pass 2: Orthographic views with clean architectural #FAF8F5 fill & painted faces
     isoLights.visible = false;
     for (const entry of fillMeshes) {
-      entry.mesh.material = orthoFillMaterial;
+      entry.mesh.material = entry.orthoMaterial;
     }
     const front = renderView('front');
     const side = renderView('side');
@@ -572,5 +626,7 @@ export function captureAssemblyViews(
     for (const tex of disposableTextures) {
       tex.dispose();
     }
+    isoPaintCache.dispose();
+    orthoPaintCache.dispose();
   }
 }

@@ -3377,4 +3377,126 @@ crosscut L1 as collided_part
     expect(useProjectStore.getState().settings.allowSheetRotation).toBe(true);
     expect(useProjectStore.getState().getCutList().sheetPlans).toHaveLength(1);
   });
+
+  it('supports per-instance face painting, coplanar dado sub-face grouping, clear mode, undo/redo, duplicateInstance, and persistence', () => {
+    const store = useProjectStore.getState();
+    store.newProject();
+    store.setCutScript(
+      [
+        "stock 1x10 8'",
+        'crosscut 36" as upright',
+        'select upright',
+        'dado 10" width 3/4" depth 1/4"',
+        'dado 22" width 3/4" depth 1/4"',
+      ].join('\n'),
+    );
+
+    const inst1 = store.spawnInstance('upright')!;
+    const inst2 = store.spawnInstance('upright')!;
+    const part = useProjectStore.getState().getResolvedPart('upright')!;
+
+    // Bottom flat face (-Y) is split into multiple coplanar sub-faces by the two dados
+    const backSubFaces = part.faces.filter((f) => f.normal.y < -0.999);
+    expect(backSubFaces.length).toBeGreaterThan(1);
+
+    // Activate Paint tool, pick solid navy, paint one sub-face on inst1
+    useProjectStore.getState().toggleTool('paint');
+    expect(useProjectStore.getState().activeTool).toBe('paint');
+
+    useProjectStore.getState().setPaintColor('#26466D');
+    useProjectStore.getState().setPaintTranslucency(0);
+    useProjectStore.getState().paintInstanceFace(inst1.id, backSubFaces[0].id);
+
+    // Paint tool MUST remain active after painting for multi-face workflows!
+    expect(useProjectStore.getState().activeTool).toBe('paint');
+    expect(useProjectStore.getState().isDirty).toBe(true);
+
+    // All coplanar back sub-faces on inst1 are painted, while inst2 remains completely bare!
+    const afterPaint1 = useProjectStore
+      .getState()
+      .instances.find((i) => i.id === inst1.id)!;
+    const afterPaint2 = useProjectStore
+      .getState()
+      .instances.find((i) => i.id === inst2.id)!;
+
+    expect(afterPaint1.facePaints).toBeDefined();
+    for (const f of backSubFaces) {
+      expect(afterPaint1.facePaints![f.id]).toEqual({
+        color: '#26466d',
+        translucency: 0,
+      });
+    }
+    expect(afterPaint2.facePaints).toBeUndefined();
+
+    // Paint a side face with 50% walnut wood stain
+    const sideFace = part.faces.find((f) => f.normal.z > 0.999)!;
+    useProjectStore.getState().selectProjectPaint('#5c3a21', 0.5);
+    useProjectStore.getState().paintInstanceFace(inst1.id, sideFace.id);
+
+    const afterStain = useProjectStore
+      .getState()
+      .instances.find((i) => i.id === inst1.id)!;
+    expect(afterStain.facePaints![sideFace.id]).toEqual({
+      color: '#5c3a21',
+      translucency: 0.5,
+    });
+
+    // duplicateSelectedInstance clones facePaints independently
+    useProjectStore.getState().selectInstance(inst1.id);
+    const dup = useProjectStore.getState().duplicateSelectedInstance()!;
+    expect(dup.facePaints).toEqual(afterStain.facePaints);
+    expect(dup.facePaints).not.toBe(afterStain.facePaints);
+
+    // Clear mode removes all coplanar sub-faces back to bare wood on inst1 without affecting dup
+    useProjectStore.getState().setPaintClearMode(true);
+    useProjectStore.getState().paintInstanceFace(inst1.id, backSubFaces[0].id);
+    const afterClear = useProjectStore
+      .getState()
+      .instances.find((i) => i.id === inst1.id)!;
+    for (const f of backSubFaces) {
+      expect(afterClear.facePaints?.[f.id]).toBeUndefined();
+    }
+    expect(afterClear.facePaints?.[sideFace.id]).toEqual({
+      color: '#5c3a21',
+      translucency: 0.5,
+    });
+    const dupStillPainted = useProjectStore
+      .getState()
+      .instances.find((i) => i.id === dup.id)!;
+    expect(dupStillPainted.facePaints?.[backSubFaces[0].id]).toEqual({
+      color: '#26466d',
+      translucency: 0,
+    });
+
+    // Undo restores the cleared back face; Redo re-clears it
+    useProjectStore.getState().undoAssembly();
+    const afterUndo = useProjectStore
+      .getState()
+      .instances.find((i) => i.id === inst1.id)!;
+    expect(afterUndo.facePaints?.[backSubFaces[0].id]).toEqual({
+      color: '#26466d',
+      translucency: 0,
+    });
+
+    useProjectStore.getState().redoAssembly();
+    const afterRedo = useProjectStore
+      .getState()
+      .instances.find((i) => i.id === inst1.id)!;
+    expect(afterRedo.facePaints?.[backSubFaces[0].id]).toBeUndefined();
+
+    // Round-trip through getProjectFile -> serializeProject -> loadProjectFile
+    const saved = useProjectStore.getState().getProjectFile();
+    const json = serializeProject(saved);
+    useProjectStore.getState().newProject();
+    useProjectStore
+      .getState()
+      .loadProjectFile(JSON.parse(json) as ProjectFile, 'painted.knifeline.json', null);
+    const reloaded = useProjectStore
+      .getState()
+      .instances.find((i) => i.id === inst1.id)!;
+    expect(reloaded.facePaints?.[sideFace.id]).toEqual({
+      color: '#5c3a21',
+      translucency: 0.5,
+    });
+  });
 });

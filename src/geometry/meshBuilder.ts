@@ -4,7 +4,7 @@
  */
 
 import * as THREE from 'three';
-import type { ConvexPart, Face, Vec3 } from '../types.ts';
+import type { ConvexPart, Face, FacePaint, Vec3 } from '../types.ts';
 import {
   GEOM_EPS,
   vecAdd,
@@ -21,6 +21,10 @@ import {
 export interface PartGeometryBundle {
   geometry: THREE.BufferGeometry;
   triangleToFaceId: string[];
+}
+
+export interface PartGeometryWithPaintsBundle extends PartGeometryBundle {
+  paintPalette: FacePaint[];
 }
 
 export interface PartCreaseSegment {
@@ -489,6 +493,169 @@ export function buildPartEdgesGeometry(
   geometry.computeBoundingBox();
   geometry.computeBoundingSphere();
   return geometry;
+}
+
+/**
+ * Collects all face IDs in `part.faces` that lie on the exact same oriented plane
+ * as `faceId` (`dot(n1, n2) > 0.9999` and `|d1 - d2| < 1e-4`), so flat board faces
+ * split into multiple convex sub-faces by joinery (e.g. dados/grooves) paint and
+ * highlight cleanly as a single continuous surface.
+ */
+export function collectCoplanarFaceIds(
+  part: ConvexPart,
+  faceId: string,
+): string[] {
+  const clickedFace = part.faces.find((f) => f.id === faceId);
+  if (!clickedFace) return [];
+
+  const n1Len = vecLength(clickedFace.normal);
+  if (n1Len <= GEOM_EPS) return [clickedFace.id];
+  const n1 = vecScale(clickedFace.normal, 1 / n1Len);
+
+  let d1: number;
+  if (clickedFace.vertices.length > 0) {
+    let sum = 0;
+    for (let i = 0; i < clickedFace.vertices.length; i++) {
+      sum += vecDot(n1, clickedFace.vertices[i]);
+    }
+    d1 = sum / clickedFace.vertices.length;
+  } else {
+    d1 = vecDot(n1, clickedFace.centroid);
+  }
+
+  const ids: string[] = [];
+  for (const face of part.faces) {
+    if (face.id === clickedFace.id) {
+      ids.push(face.id);
+      continue;
+    }
+    const n2Len = vecLength(face.normal);
+    if (n2Len <= GEOM_EPS) continue;
+    const n2 = vecScale(face.normal, 1 / n2Len);
+    if (vecDot(n1, n2) <= PLANE_NORMAL_DOT_TOL) continue;
+
+    let d2: number;
+    if (face.vertices.length > 0) {
+      let sum = 0;
+      for (let i = 0; i < face.vertices.length; i++) {
+        sum += vecDot(n1, face.vertices[i]);
+      }
+      d2 = sum / face.vertices.length;
+    } else {
+      d2 = vecDot(n1, face.centroid);
+    }
+
+    if (Math.abs(d1 - d2) < PLANE_OFFSET_TOL) {
+      ids.push(face.id);
+    }
+  }
+
+  return ids;
+}
+
+/**
+ * Fan-triangulate a ConvexPart into a flat-shaded non-indexed THREE.BufferGeometry
+ * with material groups for per-face paints/stains:
+ * - Material index `0`: bare unpainted wood
+ * - Material indices `1..K`: each unique `(color, translucency)` in `paintPalette`
+ *
+ * When `facePaints` is empty/undefined or matches no faces, returns an ungrouped
+ * geometry with `paintPalette: []` (identical to `buildPartGeometry`).
+ */
+export function buildPartGeometryWithPaints(
+  part: ConvexPart,
+  facePaints?: Record<string, FacePaint>,
+): PartGeometryWithPaintsBundle {
+  if (!facePaints || Object.keys(facePaints).length === 0) {
+    const base = buildPartGeometry(part);
+    return { ...base, paintPalette: [] };
+  }
+
+  const paintPalette: FacePaint[] = [];
+  const paletteKeyToMatIdx = new Map<string, number>();
+  const buckets: Face[][] = [[]]; // bucket 0 = unpainted bare wood
+
+  for (const face of part.faces) {
+    if (face.vertices.length < 3) continue;
+    const rawPaint = facePaints[face.id];
+    let matIdx = 0;
+    if (rawPaint && Number.isFinite(rawPaint.translucency)) {
+      const clampedTrans =
+        Math.round(Math.max(0, Math.min(1, rawPaint.translucency)) * 1000) /
+        1000;
+      if (clampedTrans < 0.999) {
+        const normColor = rawPaint.color.trim().toLowerCase();
+        const key = `${normColor}|${clampedTrans.toFixed(3)}`;
+        const existing = paletteKeyToMatIdx.get(key);
+        if (existing !== undefined) {
+          matIdx = existing;
+        } else {
+          matIdx = paintPalette.length + 1;
+          paintPalette.push({ color: normColor, translucency: clampedTrans });
+          paletteKeyToMatIdx.set(key, matIdx);
+          buckets.push([]);
+        }
+      }
+    }
+    buckets[matIdx].push(face);
+  }
+
+  if (paintPalette.length === 0) {
+    const base = buildPartGeometry(part);
+    return { ...base, paintPalette: [] };
+  }
+
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  const triangleToFaceId: string[] = [];
+  const geometry = new THREE.BufferGeometry();
+
+  let vertexCursor = 0;
+
+  for (let matIdx = 0; matIdx < buckets.length; matIdx++) {
+    const facesInBucket = buckets[matIdx];
+    const groupStart = vertexCursor;
+
+    for (const face of facesInBucket) {
+      const verts = face.vertices;
+      if (verts.length < 3) continue;
+
+      const n = face.normal;
+      const ref =
+        Math.abs(vecDot(n, vec3(0, 1, 0))) < 0.9 ? vec3(0, 1, 0) : vec3(1, 0, 0);
+      const uAxis = vecNormalize(vecCross(ref, n));
+      const vAxis = vecCross(n, uAxis);
+      const v0 = verts[0];
+
+      for (let i = 1; i < verts.length - 1; i++) {
+        const tri = [v0, verts[i], verts[i + 1]];
+        for (const p of tri) {
+          positions.push(p.x, p.y, p.z);
+          normals.push(n.x, n.y, n.z);
+          // Part-origin planar UVs keep wood grain continuous across coplanar sub-faces
+          uvs.push(vecDot(p, uAxis), vecDot(p, vAxis));
+        }
+        triangleToFaceId.push(face.id);
+        vertexCursor += 3;
+      }
+    }
+
+    const groupCount = vertexCursor - groupStart;
+    if (groupCount > 0) {
+      geometry.addGroup(groupStart, groupCount, matIdx);
+    }
+  }
+
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.computeBoundingBox();
+  geometry.computeBoundingSphere();
+  geometry.userData.triangleToFaceId = triangleToFaceId;
+  geometry.userData.partId = part.id;
+
+  return { geometry, triangleToFaceId, paintPalette };
 }
 
 /**

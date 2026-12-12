@@ -16,6 +16,7 @@ import type {
   DrawingPoint,
   DrawingRegionDepth,
   DrawingText,
+  FacePaint,
   GridSnapSettings,
   PartInstance,
   ProjectFile,
@@ -474,6 +475,52 @@ function validateDrawingDocument(raw: unknown): DrawingDocument {
   return doc;
 }
 
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+function validateFacePaints(
+  raw: unknown,
+  path: string,
+): Record<string, FacePaint> | undefined {
+  if (raw === undefined) return undefined;
+  if (!isPlainObject(raw)) {
+    throw new ProjectValidationError(
+      `Invalid project file: "${path}" must be an object.`,
+    );
+  }
+  const validated: Record<string, FacePaint> = {};
+  let count = 0;
+  for (const [faceId, value] of Object.entries(raw)) {
+    if (faceId.trim().length === 0) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${path}" contains an empty face ID key.`,
+      );
+    }
+    const entryPath = `${path}[${JSON.stringify(faceId)}]`;
+    if (!isPlainObject(value)) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${entryPath}" must be an object.`,
+      );
+    }
+    if (typeof value.color !== 'string' || !HEX_COLOR_RE.test(value.color)) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${entryPath}.color" must be a 6-digit hex color string (#rrggbb).`,
+      );
+    }
+    if (!isFiniteNumber(value.translucency)) {
+      throw new ProjectValidationError(
+        `Invalid project file: "${entryPath}.translucency" must be a finite number.`,
+      );
+    }
+    const clamped = Math.max(0, Math.min(1, value.translucency));
+    validated[faceId] = {
+      color: value.color.toLowerCase(),
+      translucency: clamped,
+    };
+    count += 1;
+  }
+  return count > 0 ? validated : undefined;
+}
+
 function validateVec3Tuple(
   value: unknown,
   path: string,
@@ -843,12 +890,15 @@ export function validateProjectFile(data: unknown): ProjectFile {
       );
     }
 
+    const facePaints = validateFacePaints(item.facePaints, `${path}.facePaints`);
+
     return {
       id: item.id,
       label: item.label,
       partId: item.partId,
       position: [item.position[0], item.position[1], item.position[2]],
       quaternion: [qx, qy, qz, qw],
+      ...(facePaints ? { facePaints } : {}),
     };
   });
 

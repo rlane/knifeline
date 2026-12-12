@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react';
 import * as THREE from 'three';
 import {
   formatAngle,
@@ -14,6 +21,7 @@ import type {
   AssemblyHealthIssue,
   AssemblyTool,
   ConvexPart,
+  FacePaint,
   PartInstance,
   PickMenuCandidate,
   ProjectionMode,
@@ -35,7 +43,53 @@ const TOOL_ITEMS: Array<{ id: AssemblyTool; label: string; shortcut: string }> =
   { id: 'mate', label: 'Mate', shortcut: 'M' },
   { id: 'flush', label: 'Flush', shortcut: 'F' },
   { id: 'measure', label: 'Measure', shortcut: 'D' },
+  { id: 'paint', label: 'Paint', shortcut: 'C' },
 ];
+
+const PAINT_STARTER_SWATCHES: ReadonlyArray<{
+  label: string;
+  color: string;
+  translucency: number;
+}> = [
+  { label: 'Chalk White', color: '#f1efe8', translucency: 0 },
+  { label: 'Charcoal', color: '#2f353b', translucency: 0 },
+  { label: 'Navy', color: '#26466d', translucency: 0 },
+  { label: 'Sage Green', color: '#708874', translucency: 0 },
+  { label: 'Barn Red', color: '#8f2d27', translucency: 0 },
+  { label: 'Golden Oak', color: '#c68a3e', translucency: 0.6 },
+  { label: 'Walnut Stain', color: '#5c3a21', translucency: 0.55 },
+  { label: 'Espresso', color: '#382519', translucency: 0.45 },
+];
+
+function getTranslucencyModeLabel(pct: number): string {
+  if (pct <= 0) return 'Solid Paint';
+  if (pct >= 100) return 'Bare';
+  if (pct >= 65) return 'Light Wash';
+  return 'Wood Stain';
+}
+
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return `rgba(38, 70, 109, ${alpha.toFixed(2)})`;
+  const n = Number.parseInt(clean, 16);
+  const r = (n >> 16) & 255;
+  const g = (n >> 8) & 255;
+  const b = n & 255;
+  return `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(2)})`;
+}
+
+function buildPaintSwatchStyle(
+  color: string,
+  translucency: number,
+): CSSProperties {
+  if (translucency <= 0.005) {
+    return { backgroundColor: color };
+  }
+  const alpha = Math.max(0.12, Math.min(0.95, 1 - translucency));
+  return {
+    backgroundImage: `linear-gradient(135deg, ${hexToRgba(color, alpha)} 0%, ${hexToRgba(color, alpha)} 100%), repeating-linear-gradient(90deg, #d9b07e 0px, #d9b07e 3px, #b8844c 3px, #b8844c 5px)`,
+  };
+}
 
 const PERMANENT_CONSTRAINT_TOOLS: Array<{
   id: 'parallel' | 'mate' | 'flush' | 'fix';
@@ -91,7 +145,20 @@ const ANGLE_SNAP_STEPS: Array<{ label: string; value: number }> = [
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag === 'INPUT') {
+    const type = (target as HTMLInputElement).type.toLowerCase();
+    if (
+      type === 'range' ||
+      type === 'color' ||
+      type === 'checkbox' ||
+      type === 'radio' ||
+      type === 'button'
+    ) {
+      return false;
+    }
+    return true;
+  }
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
   if (target.isContentEditable) return true;
   return Boolean(
     target.closest('[contenteditable="true"], .cm-editor, .cm-content'),
@@ -445,6 +512,9 @@ export function AssemblyView() {
   const edgePickA = useProjectStore((s) => s.edgePickA);
   const lastParallelPair = useProjectStore((s) => s.lastParallelPair);
   const mateFeedback = useProjectStore((s) => s.mateFeedback);
+  const paintColor = useProjectStore((s) => s.paintColor);
+  const paintTranslucency = useProjectStore((s) => s.paintTranslucency);
+  const paintClearMode = useProjectStore((s) => s.paintClearMode);
   const gridSnap = useProjectStore((s) => s.settings.gridSnap);
   const angleSnap = useProjectStore((s) => s.settings.angleSnap);
   const pastCount = useProjectStore((s) => s.past.length);
@@ -503,6 +573,11 @@ export function AssemblyView() {
   const flipLastParallel = useProjectStore((s) => s.flipLastParallel);
   const clearLastParallelPair = useProjectStore((s) => s.clearLastParallelPair);
   const clearMateFeedback = useProjectStore((s) => s.clearMateFeedback);
+  const setPaintColor = useProjectStore((s) => s.setPaintColor);
+  const setPaintTranslucency = useProjectStore((s) => s.setPaintTranslucency);
+  const setPaintClearMode = useProjectStore((s) => s.setPaintClearMode);
+  const selectProjectPaint = useProjectStore((s) => s.selectProjectPaint);
+  const cancelActiveCommand = useProjectStore((s) => s.cancelActiveCommand);
   const undoAssembly = useProjectStore((s) => s.undoAssembly);
   const redoAssembly = useProjectStore((s) => s.redoAssembly);
   const setGridSnap = useProjectStore((s) => s.setGridSnap);
@@ -702,6 +777,11 @@ export function AssemblyView() {
         return;
       }
 
+      if (tool === 'paint' && candidate.kind === 'face') {
+        st.paintInstanceFace(candidate.instanceId, candidate.faceId);
+        return;
+      }
+
       if (tool === 'look-normal' && candidate.kind === 'face') {
         sceneRef.current?.lookNormalToFace(
           candidate.instanceId,
@@ -762,6 +842,9 @@ export function AssemblyView() {
       },
       onPickEdge: (instanceId, edgeId) => {
         useProjectStore.getState().pickEdge(instanceId, edgeId);
+      },
+      onPaintFacePick: (instanceId, faceId) => {
+        useProjectStore.getState().paintInstanceFace(instanceId, faceId);
       },
       onPartFixPick: (instanceId) => {
         useProjectStore.getState().applyFixToolToInstance(instanceId);
@@ -824,6 +907,9 @@ export function AssemblyView() {
       edgePickA: st.edgePickA,
       gridSnap: st.settings.gridSnap,
       angleSnap: st.settings.angleSnap,
+      paintColor: st.paintColor,
+      paintTranslucency: st.paintTranslucency,
+      paintClearMode: st.paintClearMode,
       resolvePart: st.getResolvedPart,
       isPartOrphaned: st.isPartOrphaned,
     });
@@ -873,6 +959,9 @@ export function AssemblyView() {
       edgePickA,
       gridSnap,
       angleSnap,
+      paintColor,
+      paintTranslucency,
+      paintClearMode,
       resolvePart: getResolvedPart,
       isPartOrphaned,
     });
@@ -886,6 +975,9 @@ export function AssemblyView() {
     edgePickA,
     gridSnap,
     angleSnap,
+    paintColor,
+    paintTranslucency,
+    paintClearMode,
     evaluation,
     partCache,
     getResolvedPart,
@@ -1050,6 +1142,15 @@ export function AssemblyView() {
         return;
       }
 
+      if (key === 'enter') {
+        const st = useProjectStore.getState();
+        if (st.activeTool === 'paint') {
+          event.preventDefault();
+          st.cancelActiveCommand(false);
+          return;
+        }
+      }
+
       if (key === 'escape') {
         if (pickMenu) {
           event.preventDefault();
@@ -1190,6 +1291,10 @@ export function AssemblyView() {
         case 'd':
           event.preventDefault();
           setActiveTool('measure');
+          break;
+        case 'c':
+          event.preventDefault();
+          toggleTool('paint');
           break;
         case 'n':
           event.preventDefault();
@@ -1358,6 +1463,28 @@ export function AssemblyView() {
     activeTool === 'flush';
 
   const isMeasureMode = activeTool === 'measure';
+  const isPaintMode = activeTool === 'paint' && !inConstraintSubmode;
+  const paintTranslucencyPct = Math.round(paintTranslucency * 100);
+  const paintTranslucencyLabel = getTranslucencyModeLabel(paintTranslucencyPct);
+
+  const projectPaintSwatches = useMemo<FacePaint[]>(() => {
+    const seen = new Set<string>();
+    const list: FacePaint[] = [];
+    for (const inst of instances) {
+      if (!inst.facePaints) continue;
+      for (const paint of Object.values(inst.facePaints)) {
+        if (!paint || paint.translucency >= 0.999) continue;
+        const normColor = paint.color.toLowerCase();
+        const normTrans = Math.round(paint.translucency * 1000) / 1000;
+        const key = `${normColor}|${normTrans.toFixed(3)}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          list.push({ color: normColor, translucency: normTrans });
+        }
+      }
+    }
+    return list;
+  }, [instances]);
 
   const assembledOverallSize = useMemo<{
     length: number;
@@ -1898,7 +2025,11 @@ export function AssemblyView() {
                         ? 'Mate: Click 2 faces · Shift+Click 2 edges · Esc/Space to cancel'
                         : activeTool === 'look-normal'
                           ? 'Normal View: Click a face to look straight at it (Esc/Space to cancel)'
-                          : `${activeTool === 'parallel' ? 'Parallel' : 'Flush'}: Pick Face A (moving), then Face B (target) · Esc/Space to cancel`}
+                          : activeTool === 'paint'
+                            ? paintClearMode
+                              ? 'Paint (Bare Wood): Click painted faces to clear back to bare wood · Enter/Esc/Space to finish'
+                              : 'Paint: Click faces to paint or stain · Right-click for occluded faces · Enter/Esc/Space to finish'
+                            : `${activeTool === 'parallel' ? 'Parallel' : 'Flush'}: Pick Face A (moving), then Face B (target) · Esc/Space to cancel`}
               </div>
             )}
             {verticalDrag.active && (
@@ -2715,6 +2846,214 @@ export function AssemblyView() {
               >
                 Clear
               </button>
+            </div>
+          )}
+
+          {/* Floating Paint Panel when Paint (C) tool is active */}
+          {isPaintMode && (
+            <div
+              role="region"
+              aria-label="Face Paint Brush"
+              data-testid="assembly-paint-panel"
+              className="pointer-events-auto w-[430px] max-w-[calc(100vw-2rem)] rounded-xl border border-[#2E3440] bg-[#20242B]/95 px-3.5 py-2.5 text-xs text-[#E6E8EC] shadow-2xl backdrop-blur-md"
+            >
+              {/* Header */}
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5 rounded-sm border border-white/25 shadow-xs"
+                    style={
+                      paintClearMode
+                        ? {
+                            backgroundImage:
+                              'repeating-linear-gradient(90deg, #d9b07e 0px, #d9b07e 3px, #b8844c 3px, #b8844c 5px)',
+                          }
+                        : buildPaintSwatchStyle(paintColor, paintTranslucency)
+                    }
+                  />
+                  <span className="text-xs font-semibold tracking-tight text-[#E6E8EC]">
+                    Face Paint
+                  </span>
+                  <span className="text-[10.5px] text-[#9AA2B1]">
+                    Click faces · Enter / Esc to finish
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => cancelActiveCommand(false)}
+                  className="cursor-pointer rounded bg-[#262B34] px-2 py-0.5 text-[11px] font-medium text-[#CBD5E1] ring-1 ring-[#2E3440] transition-colors hover:border-[#E08E45] hover:bg-[#2F3642] hover:text-[#E6E8EC]"
+                >
+                  Done
+                </button>
+              </div>
+
+              {/* Color picker + Translucency slider + Bare Wood clear toggle */}
+              <div className="flex items-center gap-3 rounded-lg border border-[#2E3440] bg-[#181B20]/90 px-2.5 py-2">
+                <label className="flex shrink-0 cursor-pointer items-center gap-1.5">
+                  <input
+                    type="color"
+                    aria-label="Paint color"
+                    data-testid="paint-color-input"
+                    value={paintColor}
+                    onChange={(e) => setPaintColor(e.target.value)}
+                    className="h-7 w-7 cursor-pointer rounded border border-[#2E3440] bg-transparent p-0"
+                  />
+                  <span
+                    className={`font-mono text-[11px] ${
+                      paintClearMode ? 'text-[#6A7485] line-through' : 'text-[#E6E8EC]'
+                    }`}
+                  >
+                    {paintColor.toLowerCase()}
+                  </span>
+                </label>
+
+                <div className="min-w-0 flex-1">
+                  <div className="mb-1 flex items-center justify-between text-[10.5px]">
+                    <span className="font-medium text-[#9AA2B1]">
+                      Translucency
+                    </span>
+                    <span
+                      data-testid="paint-translucency-label"
+                      className="font-mono font-semibold text-[#F2C97D]"
+                    >
+                      {paintClearMode
+                        ? 'Bare Wood'
+                        : `${paintTranslucencyPct}% · ${paintTranslucencyLabel}`}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Paint translucency"
+                    data-testid="paint-translucency-slider"
+                    min={0}
+                    max={100}
+                    step={1}
+                    value={paintTranslucencyPct}
+                    onChange={(e) => {
+                      const pct = Number(e.target.value);
+                      setPaintTranslucency(pct / 100);
+                    }}
+                    className="h-1.5 w-full cursor-pointer accent-[#E08E45]"
+                  />
+                  <div className="mt-0.5 flex items-center justify-between text-[9.5px] text-[#7B8494]">
+                    <span>0% Solid</span>
+                    <span>100% Bare</span>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="paint-clear-swatch"
+                  aria-pressed={paintClearMode}
+                  onClick={() => setPaintClearMode(!paintClearMode)}
+                  title="Click any painted face to restore bare wood"
+                  className={`flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1.5 text-[11px] font-medium transition-colors ${
+                    paintClearMode
+                      ? 'border-[#E08E45] bg-[#E08E45]/20 text-[#F8DFC2] ring-1 ring-[#E08E45]/60'
+                      : 'border-[#2E3440] bg-[#20242B] text-[#CBD5E1] hover:border-[#454E5E] hover:bg-[#262B34]'
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5 shrink-0 rounded-xs border border-black/35"
+                    style={{
+                      backgroundImage:
+                        'repeating-linear-gradient(90deg, #d9b07e 0px, #d9b07e 3px, #b8844c 3px, #b8844c 5px)',
+                    }}
+                  />
+                  <span>Bare Wood</span>
+                </button>
+              </div>
+
+              {/* Project Colors row */}
+              <div
+                data-testid="paint-project-colors"
+                className="mt-2 flex items-center gap-2"
+              >
+                <span className="w-[78px] shrink-0 text-[10px] font-semibold tracking-wide text-[#9AA2B1] uppercase">
+                  Project
+                </span>
+                <div className="flex min-h-[22px] flex-1 flex-wrap items-center gap-1.5">
+                  {projectPaintSwatches.length === 0 ? (
+                    <span className="text-[10.5px] text-[#6A7485]">
+                      None painted yet
+                    </span>
+                  ) : (
+                    projectPaintSwatches.map((swatch) => {
+                      const pct = Math.round(swatch.translucency * 100);
+                      const isActive =
+                        !paintClearMode &&
+                        paintColor === swatch.color &&
+                        Math.abs(paintTranslucency - swatch.translucency) < 0.005;
+                      return (
+                        <button
+                          key={`${swatch.color}|${swatch.translucency.toFixed(3)}`}
+                          type="button"
+                          data-testid="paint-project-swatch"
+                          data-color={swatch.color}
+                          data-translucency={pct}
+                          onClick={() =>
+                            selectProjectPaint(swatch.color, swatch.translucency)
+                          }
+                          title={`${swatch.color} · ${pct}% (${getTranslucencyModeLabel(pct)})`}
+                          className={`flex cursor-pointer items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] transition-colors ${
+                            isActive
+                              ? 'border-[#E08E45] bg-[#E08E45]/18 text-[#F8DFC2] ring-1 ring-[#E08E45]/60'
+                              : 'border-[#2E3440] bg-[#181B20] text-[#CBD5E1] hover:border-[#454E5E]'
+                          }`}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className="h-3 w-3 shrink-0 rounded-xs border border-white/20"
+                            style={buildPaintSwatchStyle(
+                              swatch.color,
+                              swatch.translucency,
+                            )}
+                          />
+                          <span>{pct > 0 ? `${pct}%` : 'Solid'}</span>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
+              {/* Starter Swatches / Presets row */}
+              <div className="mt-1.5 flex items-center gap-2">
+                <span className="w-[78px] shrink-0 text-[10px] font-semibold tracking-wide text-[#9AA2B1] uppercase">
+                  Presets
+                </span>
+                <div className="flex flex-1 flex-wrap items-center gap-1.5">
+                  {PAINT_STARTER_SWATCHES.map((preset) => {
+                    const pct = Math.round(preset.translucency * 100);
+                    const isActive =
+                      !paintClearMode &&
+                      paintColor === preset.color &&
+                      Math.abs(paintTranslucency - preset.translucency) < 0.005;
+                    return (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() =>
+                          selectProjectPaint(preset.color, preset.translucency)
+                        }
+                        title={`${preset.label} (${preset.color} · ${pct > 0 ? `${pct}% stain` : 'solid paint'})`}
+                        aria-label={preset.label}
+                        className={`h-5 w-5 cursor-pointer rounded border transition-transform hover:scale-110 ${
+                          isActive
+                            ? 'border-[#E08E45] ring-2 ring-[#E08E45]/70'
+                            : 'border-white/25'
+                        }`}
+                        style={buildPaintSwatchStyle(
+                          preset.color,
+                          preset.translucency,
+                        )}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
             </div>
           )}
 

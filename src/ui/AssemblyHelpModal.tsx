@@ -66,6 +66,11 @@ const SHORTCUT_SECTIONS: ReadonlyArray<ShortcutSection> = [
         detail: 'Pick 2 faces for exact distance & angle (press D again to restart)',
       },
       {
+        keys: ['C'],
+        label: 'Paint / Stain Faces',
+        detail: 'Paint or stain individual faces with solid-to-bare translucency, project color reuse & Bare Wood clear — Enter / Esc / Space to finish',
+      },
+      {
         keys: ['Esc', 'Space'],
         label: 'Cancel command',
         detail: 'Esc while idle deselects the active part',

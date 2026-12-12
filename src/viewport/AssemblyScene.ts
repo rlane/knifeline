@@ -21,6 +21,8 @@ import {
   buildFaceOverlayGeometry,
   buildPartEdgesGeometry,
   buildPartGeometry,
+  buildPartGeometryWithPaints,
+  collectCoplanarFaceIds,
 } from '../geometry/meshBuilder';
 import type { EdgePick, FacePick } from '../store/projectStore';
 import type {
@@ -31,6 +33,7 @@ import type {
   CameraViewPreset,
   ConvexPart,
   Face,
+  FacePaint,
   GridSnapSettings,
   PartEdge,
   PartInstance,
@@ -65,6 +68,7 @@ import {
   BIRCH_PLYWOOD_TINT_HEX,
   createBirchPlywoodTexture,
   PINE_LUMBER_HEX,
+  WoodPaintMaterialCache,
 } from './woodTexture';
 
 export interface AssemblySceneState {
@@ -78,6 +82,9 @@ export interface AssemblySceneState {
   edgePickA: EdgePick | null;
   gridSnap: GridSnapSettings;
   angleSnap: AngleSnapSettings;
+  paintColor?: string;
+  paintTranslucency?: number;
+  paintClearMode?: boolean;
   resolvePart: (partId: string) => ConvexPart | undefined;
   isPartOrphaned: (partId: string) => boolean;
 }
@@ -131,6 +138,7 @@ export interface AssemblySceneCallbacks {
   onCancelCommand: () => void;
   onPickFace: (instanceId: string, faceId: string) => void;
   onPickEdge: (instanceId: string, edgeId: string) => void;
+  onPaintFacePick?: (instanceId: string, faceId: string) => void;
   onPartFixPick?: (instanceId: string) => void;
   onPickMenuRequest?: (req: PickMenuRequest) => void;
   onPickMenuDismiss?: () => void;
@@ -209,6 +217,11 @@ export interface AssemblyTestHelper {
   getRenderedEdgeSegments: (
     instanceId: string,
   ) => Array<{ start: Vec3; end: Vec3 }>;
+  getInstanceFacePaints: (
+    instanceId: string,
+  ) => Record<string, FacePaint> | undefined;
+  getInstanceMaterialCount: (instanceId: string) => number;
+  getActiveTool: () => AssemblyTool | null;
 }
 
 declare global {
@@ -221,6 +234,8 @@ interface InstanceRenderEntry {
   instanceId: string;
   partRef: ConvexPart;
   isPlywood: boolean;
+  paintSignature: string;
+  paintPalette: FacePaint[];
   partEdges: PartEdge[];
   faceToEdgeIds: Map<string, string[]>;
   edgeToFaceIds: Map<string, string[]>;
@@ -445,12 +460,31 @@ function applyWorldBoxUVs(geometry: THREE.BufferGeometry, uvScale = 0.5): void {
   geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
 }
 
+function computeFacePaintsSignature(
+  facePaints?: Record<string, FacePaint>,
+): string {
+  if (!facePaints) return '';
+  const keys = Object.keys(facePaints);
+  if (keys.length === 0) return '';
+  keys.sort();
+  let out = '';
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    const p = facePaints[k];
+    if (!p) continue;
+    if (out.length > 0) out += ';';
+    out += `${k}=${p.color.toLowerCase()}@${p.translucency.toFixed(3)}`;
+  }
+  return out;
+}
+
 function isFacePickTool(tool: AssemblyTool | null): boolean {
   return (
     tool === 'parallel' ||
     tool === 'mate' ||
     tool === 'flush' ||
     tool === 'measure' ||
+    tool === 'paint' ||
     tool === 'look-normal'
   );
 }
@@ -609,6 +643,11 @@ export class AssemblyScene {
 
   private woodTexture: THREE.CanvasTexture | null;
   private birchTexture: THREE.CanvasTexture | null;
+  private woodPaintCache = new WoodPaintMaterialCache({
+    shading: 'standard',
+    polygonOffsetFactor: 1,
+    polygonOffsetUnits: 1,
+  });
   private interferenceTexture: THREE.CanvasTexture | null;
   private normalEdgeMaterial: THREE.LineBasicMaterial;
   private orphanEdgeMaterial: THREE.LineBasicMaterial;
@@ -1040,6 +1079,23 @@ export class AssemblyScene {
         }
         return out;
       },
+      getInstanceFacePaints: (instanceId: string) => {
+        const inst = this.state?.instances.find((i) => i.id === instanceId);
+        if (!inst?.facePaints) return undefined;
+        const copy: Record<string, FacePaint> = {};
+        for (const [k, v] of Object.entries(inst.facePaints)) {
+          copy[k] = { color: v.color, translucency: v.translucency };
+        }
+        return copy;
+      },
+      getInstanceMaterialCount: (instanceId: string) => {
+        const entry = this.entries.get(instanceId);
+        if (!entry) return 0;
+        return Array.isArray(entry.mesh.material)
+          ? entry.mesh.material.length
+          : 1;
+      },
+      getActiveTool: () => this.state?.activeTool ?? null,
     };
     window.__knifelineAssemblyTest = this.testHelper;
 
@@ -1083,6 +1139,7 @@ export class AssemblyScene {
       const isOrphaned = nextState.isPartOrphaned(inst.partId);
       const isHidden = this.hiddenInstanceIds.has(inst.id);
 
+      const nextPaintSig = computeFacePaintsSignature(inst.facePaints);
       let entry = this.entries.get(inst.id);
       if (!entry || entry.partRef !== part) {
         if (entry) {
@@ -1091,6 +1148,15 @@ export class AssemblyScene {
         entry = this.createEntry(inst, part);
         this.entries.set(inst.id, entry);
         this.partsGroup.add(entry.mesh);
+      } else if (entry.paintSignature !== nextPaintSig) {
+        const { geometry, triangleToFaceId, paintPalette } =
+          buildPartGeometryWithPaints(part, inst.facePaints);
+        const oldGeo = entry.mesh.geometry;
+        entry.mesh.geometry = geometry;
+        oldGeo.dispose();
+        entry.mesh.userData.triangleToFaceId = triangleToFaceId;
+        entry.paintPalette = paintPalette;
+        entry.paintSignature = nextPaintSig;
       }
 
       // Sync transform at displayed (exploded or assembled) position
@@ -1919,6 +1985,8 @@ export class AssemblyScene {
       this.birchTexture = null;
     }
 
+    this.woodPaintCache.dispose();
+
     if (this.interferenceTexture) {
       this.interferenceTexture.dispose();
       this.interferenceTexture = null;
@@ -1942,7 +2010,9 @@ export class AssemblyScene {
     inst: PartInstance,
     part: ConvexPart,
   ): InstanceRenderEntry {
-    const { geometry, triangleToFaceId } = buildPartGeometry(part);
+    const paintSignature = computeFacePaintsSignature(inst.facePaints);
+    const { geometry, triangleToFaceId, paintPalette } =
+      buildPartGeometryWithPaints(part, inst.facePaints);
     const isPlywood = part.stockProfile.material === 'plywood';
     const baseHex = isPlywood
       ? this.birchTexture
@@ -2033,6 +2103,8 @@ export class AssemblyScene {
       instanceId: inst.id,
       partRef: part,
       isPlywood,
+      paintSignature,
+      paintPalette,
       partEdges,
       faceToEdgeIds,
       edgeToFaceIds,
@@ -2060,7 +2132,6 @@ export class AssemblyScene {
       return;
     }
 
-    entry.mesh.material = entry.material;
     entry.mesh.castShadow = true;
     entry.mesh.receiveShadow = true;
     entry.mesh.renderOrder = 0;
@@ -2079,18 +2150,40 @@ export class AssemblyScene {
         ? this.selectedEdgeMaterial
         : this.orphanEdgeMaterial;
       entry.edges.renderOrder = isSelected ? 5 : 1;
-    } else if (isSelected) {
-      entry.material.color.setHex(baseColorHex);
-      entry.material.emissive.setHex(0x4a290a);
-      entry.material.emissiveIntensity = 0.32;
-      entry.edges.material = this.selectedEdgeMaterial;
-      entry.edges.renderOrder = 5;
+      entry.mesh.material = entry.material;
     } else {
-      entry.material.color.setHex(baseColorHex);
-      entry.material.emissive.setHex(0x000000);
-      entry.material.emissiveIntensity = 0;
-      entry.edges.material = this.normalEdgeMaterial;
-      entry.edges.renderOrder = 1;
+      if (isSelected) {
+        entry.material.color.setHex(baseColorHex);
+        entry.material.emissive.setHex(0x4a290a);
+        entry.material.emissiveIntensity = 0.32;
+        entry.edges.material = this.selectedEdgeMaterial;
+        entry.edges.renderOrder = 5;
+      } else {
+        entry.material.color.setHex(baseColorHex);
+        entry.material.emissive.setHex(0x000000);
+        entry.material.emissiveIntensity = 0;
+        entry.edges.material = this.normalEdgeMaterial;
+        entry.edges.renderOrder = 1;
+      }
+
+      if (entry.paintPalette.length > 0) {
+        const baseKind = entry.isPlywood ? 'plywood' : 'lumber';
+        const materials: THREE.Material[] = [entry.material];
+        for (let i = 0; i < entry.paintPalette.length; i++) {
+          const p = entry.paintPalette[i];
+          materials.push(
+            this.woodPaintCache.getMaterial(
+              baseKind,
+              p.color,
+              p.translucency,
+              isSelected,
+            ),
+          );
+        }
+        entry.mesh.material = materials;
+      } else {
+        entry.mesh.material = entry.material;
+      }
     }
   }
 
@@ -2354,37 +2447,72 @@ export class AssemblyScene {
       }
     }
 
-    // Hover highlight when a face-picking tool (alignment or measure) is active
+    // Hover highlight when a face-picking tool (alignment, measure, look-normal, or paint) is active
     if (
       isFacePickTool(activeTool) &&
       this.hoverFace &&
       !this.hiddenInstanceIds.has(this.hoverFace.instanceId) &&
       !(activeTool === 'mate' && edgePickA !== null)
     ) {
-      const isAlreadyA =
-        facePickA?.instanceId === this.hoverFace.instanceId &&
-        facePickA?.faceId === this.hoverFace.faceId;
-      const isAlreadyB =
-        facePickB?.instanceId === this.hoverFace.instanceId &&
-        facePickB?.faceId === this.hoverFace.faceId;
-
-      if (!isAlreadyA && !isAlreadyB) {
-        const isLookNormal = activeTool === 'look-normal';
-        const pickingB =
-          !isLookNormal &&
-          facePickA !== null &&
-          facePickB === null &&
-          (activeTool === 'measure'
-            ? facePickA.instanceId !== this.hoverFace.instanceId ||
-              facePickA.faceId !== this.hoverFace.faceId
-            : facePickA.instanceId !== this.hoverFace.instanceId);
-        this.addFaceHighlight(
-          this.hoverFace.instanceId,
-          this.hoverFace.faceId,
-          pickingB ? CYAN_HEX : AMBER_HEX,
-          isLookNormal ? 0.34 : 0.26,
-          isLookNormal,
+      if (activeTool === 'paint') {
+        const hoverInst = this.state.instances.find(
+          (i) => i.id === this.hoverFace!.instanceId,
         );
+        const hoverPart = hoverInst
+          ? this.state.resolvePart(hoverInst.partId)
+          : undefined;
+        const coplanarIds = hoverPart
+          ? collectCoplanarFaceIds(hoverPart, this.hoverFace.faceId)
+          : [this.hoverFace.faceId];
+        const isClearHover =
+          Boolean(this.state.paintClearMode) ||
+          (this.state.paintTranslucency ?? 0) >= 0.999;
+        let hoverHex = 0xf43f5e;
+        if (!isClearHover) {
+          try {
+            hoverHex = new THREE.Color(
+              this.state.paintColor ?? '#26466d',
+            ).getHex();
+          } catch {
+            hoverHex = 0x26466d;
+          }
+        }
+        const hoverOpacity = isClearHover ? 0.24 : 0.34;
+        for (const fid of coplanarIds) {
+          this.addFaceHighlight(
+            this.hoverFace.instanceId,
+            fid,
+            hoverHex,
+            hoverOpacity,
+            false,
+          );
+        }
+      } else {
+        const isAlreadyA =
+          facePickA?.instanceId === this.hoverFace.instanceId &&
+          facePickA?.faceId === this.hoverFace.faceId;
+        const isAlreadyB =
+          facePickB?.instanceId === this.hoverFace.instanceId &&
+          facePickB?.faceId === this.hoverFace.faceId;
+
+        if (!isAlreadyA && !isAlreadyB) {
+          const isLookNormal = activeTool === 'look-normal';
+          const pickingB =
+            !isLookNormal &&
+            facePickA !== null &&
+            facePickB === null &&
+            (activeTool === 'measure'
+              ? facePickA.instanceId !== this.hoverFace.instanceId ||
+                facePickA.faceId !== this.hoverFace.faceId
+              : facePickA.instanceId !== this.hoverFace.instanceId);
+          this.addFaceHighlight(
+            this.hoverFace.instanceId,
+            this.hoverFace.faceId,
+            pickingB ? CYAN_HEX : AMBER_HEX,
+            isLookNormal ? 0.34 : 0.26,
+            isLookNormal,
+          );
+        }
       }
     }
 
@@ -4537,6 +4665,16 @@ export class AssemblyScene {
     this.hoveredInstanceId = hit ? hit.instanceId : null;
 
     if (isFacePickTool(this.state.activeTool)) {
+      if (this.state.activeTool === 'paint') {
+        if (hit && hit.faceId) {
+          event.stopImmediatePropagation();
+          this.callbacks.onPaintFacePick?.(hit.instanceId, hit.faceId);
+          return;
+        }
+        // Clicked empty space in Paint mode: let OrbitControls orbit without exiting Paint mode
+        return;
+      }
+
       if (this.state.activeTool === 'look-normal') {
         if (hit && hit.faceId) {
           event.stopImmediatePropagation();

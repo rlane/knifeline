@@ -136,6 +136,19 @@ function distSq3(
 }
 
 function cloneInstance(inst: PartInstance): PartInstance {
+  let facePaints: PartInstance['facePaints'];
+  if (inst.facePaints) {
+    const entries = Object.entries(inst.facePaints);
+    if (entries.length > 0) {
+      facePaints = {};
+      for (const [faceId, paint] of entries) {
+        facePaints[faceId] = {
+          color: paint.color,
+          translucency: paint.translucency,
+        };
+      }
+    }
+  }
   return {
     id: inst.id,
     label: inst.label,
@@ -147,6 +160,7 @@ function cloneInstance(inst: PartInstance): PartInstance {
       inst.quaternion[2],
       inst.quaternion[3],
     ],
+    ...(facePaints ? { facePaints } : {}),
   };
 }
 

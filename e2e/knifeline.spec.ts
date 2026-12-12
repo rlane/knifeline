@@ -8046,4 +8046,213 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
 
     await tracker.assertClean(page);
   });
+
+  test('Journey 29: Assembly Face Painting (C) — multi-face paint & wood stain, project color reuse, Bare Wood clear, exit keys & PDF', async ({
+    page,
+  }) => {
+    const tracker = await attachErrorTrackers(page);
+    await page.goto('/');
+
+    // 1. Switch to Assembly (`A`) on default Sawhorse project
+    await page.getByRole('button', { name: 'Assembly', exact: true }).click();
+    await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineAssemblyTest));
+    const assemblyCanvas = page.locator('[data-testid="assembly-viewport"] canvas');
+    await assertCanvasHasRenderedPixels(page, assemblyCanvas);
+    await waitForAssemblyCameraSettled(page);
+
+    // Helper: pick the best camera-facing visible face on an instance and project its screen coords
+    const findVisibleFacePoint = async (instanceId: string) =>
+      page.evaluate((instId: string) => {
+        const helper = window.__knifelineAssemblyTest!;
+        const camDir = helper.getCameraDirection();
+        const faces = helper.listFaces(instId);
+        let best: { faceId: string; x: number; y: number; dot: number } | null = null;
+        for (const f of faces) {
+          const dot =
+            f.normal.x * camDir.x +
+            f.normal.y * camDir.y +
+            f.normal.z * camDir.z;
+          if (dot <= 0.25) continue;
+          const pt = helper.projectFaceToScreen(instId, f.id);
+          if (!pt) continue;
+          if (!best || dot > best.dot) {
+            best = { faceId: f.id, x: pt.x, y: pt.y, dot };
+          }
+        }
+        return best;
+      }, instanceId);
+
+    // 2. Press `C` -> verify Paint button active and assembly-paint-panel opens
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('c');
+    await expect(page.getByTestId('tool-paint')).toHaveAttribute('aria-pressed', 'true');
+    const paintPanel = page.getByTestId('assembly-paint-panel');
+    await expect(paintPanel).toBeVisible();
+    const colorInput = page.getByTestId('paint-color-input');
+    const translucencySlider = page.getByTestId('paint-translucency-slider');
+    const clearSwatch = page.getByTestId('paint-clear-swatch');
+    const projectColors = page.getByTestId('paint-project-colors');
+    await expect(colorInput).toBeVisible();
+    await expect(translucencySlider).toBeVisible();
+    await expect(clearSwatch).toBeVisible();
+    await expect(projectColors).toBeVisible();
+    await expect(projectColors.getByTestId('paint-project-swatch')).toHaveCount(0);
+
+    // 3. Set solid navy `#26466d` at `0%` translucency and click face 1 (top crossmember)
+    await colorInput.fill('#26466d');
+    await translucencySlider.fill('0');
+    await expect(page.getByTestId('paint-translucency-label')).toContainText('Solid Paint');
+
+    const face1 = await findVisibleFacePoint(TOP_CROSSMEMBER_ID);
+    expect(face1).not.toBeNull();
+    await page.mouse.click(face1!.x, face1!.y);
+
+    // Verify face 1 painted AND Paint tool stays active
+    const afterFace1 = await page.evaluate((id: string) => ({
+      tool: window.__knifelineAssemblyTest!.getActiveTool(),
+      paints: window.__knifelineAssemblyTest!.getInstanceFacePaints(id),
+      matCount: window.__knifelineAssemblyTest!.getInstanceMaterialCount(id),
+    }), TOP_CROSSMEMBER_ID);
+    expect(afterFace1.tool).toBe('paint');
+    expect(afterFace1.paints).toBeDefined();
+    expect(Object.values(afterFace1.paints!)).toContainEqual({
+      color: '#26466d',
+      translucency: 0,
+    });
+    expect(afterFace1.matCount).toBeGreaterThan(1);
+    await expect(paintPanel).toBeVisible();
+
+    // 4. Click face 2 (gusset #1) -> verify painted AND Paint tool stays active!
+    const face2 = await findVisibleFacePoint(GUSSET_1_ID);
+    expect(face2).not.toBeNull();
+    await page.mouse.click(face2!.x, face2!.y);
+
+    const afterFace2 = await page.evaluate((id: string) => ({
+      tool: window.__knifelineAssemblyTest!.getActiveTool(),
+      paints: window.__knifelineAssemblyTest!.getInstanceFacePaints(id),
+    }), GUSSET_1_ID);
+    expect(afterFace2.tool).toBe('paint');
+    expect(afterFace2.paints).toBeDefined();
+    expect(Object.values(afterFace2.paints!)).toContainEqual({
+      color: '#26466d',
+      translucency: 0,
+    });
+
+    // 5. Switch to Walnut Stain `#5c3a21` at `50%` translucency, click face 3 (leg #3)
+    await colorInput.fill('#5c3a21');
+    await translucencySlider.fill('50');
+    await expect(page.getByTestId('paint-translucency-label')).toContainText('Wood Stain');
+
+    const face3 = await findVisibleFacePoint(LEG_B1_ID);
+    expect(face3).not.toBeNull();
+    await page.mouse.click(face3!.x, face3!.y);
+
+    // Verify leg #3 is stained, leg #4 (other instance of same `leg` part) remains bare!
+    const afterFace3 = await page.evaluate(
+      ({ stainedId, bareId }) => ({
+        tool: window.__knifelineAssemblyTest!.getActiveTool(),
+        stainedPaints: window.__knifelineAssemblyTest!.getInstanceFacePaints(stainedId),
+        barePaints: window.__knifelineAssemblyTest!.getInstanceFacePaints(bareId),
+      }),
+      { stainedId: LEG_B1_ID, bareId: LEG_B2_ID },
+    );
+    expect(afterFace3.tool).toBe('paint');
+    expect(afterFace3.stainedPaints).toBeDefined();
+    expect(Object.values(afterFace3.stainedPaints!)).toContainEqual({
+      color: '#5c3a21',
+      translucency: 0.5,
+    });
+    expect(afterFace3.barePaints).toBeUndefined();
+
+    // Project Colors row now shows BOTH unique (color, translucency) finishes!
+    const projectSwatches = projectColors.getByTestId('paint-project-swatch');
+    await expect(projectSwatches).toHaveCount(2);
+
+    // 6. Click the first swatch in Project Colors -> restores `#26466d` & `0%`
+    await projectSwatches.first().click();
+    await expect(colorInput).toHaveValue('#26466d');
+    await expect(translucencySlider).toHaveValue('0');
+
+    // Capture showcase screenshot with painted navy + walnut-stained wood grain faces & open Paint panel
+    await page.mouse.move(10, 10);
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    await maybeCaptureScreenshot(page, 'assembly-face-paint.png');
+
+    // 7. Test `Bare Wood` clear swatch on gusset #1 -> removes paint cleanly while keeping Paint active
+    await clearSwatch.click();
+    await expect(clearSwatch).toHaveAttribute('aria-pressed', 'true');
+    await page.mouse.click(face2!.x, face2!.y);
+
+    const afterClear = await page.evaluate((id: string) => ({
+      tool: window.__knifelineAssemblyTest!.getActiveTool(),
+      paints: window.__knifelineAssemblyTest!.getInstanceFacePaints(id),
+      matCount: window.__knifelineAssemblyTest!.getInstanceMaterialCount(id),
+    }), GUSSET_1_ID);
+    expect(afterClear.tool).toBe('paint');
+    expect(afterClear.paints).toBeUndefined();
+    expect(afterClear.matCount).toBe(1);
+
+    // 8. Verify right-click picking menu paints a face while Paint tool is active
+    await projectSwatches.nth(1).click(); // restore walnut 50% stain & exit clear mode
+    const face4 = await findVisibleFacePoint(LEG_B2_ID);
+    expect(face4).not.toBeNull();
+    await page.mouse.click(face4!.x, face4!.y, { button: 'right' });
+    const pickMenu = page.getByTestId('assembly-pick-menu');
+    await expect(pickMenu).toBeVisible();
+    await pickMenu.getByTestId('assembly-pick-menu-item').first().click();
+    await expect(pickMenu).toHaveCount(0);
+    const afterPickMenuPaint = await page.evaluate((id: string) => ({
+      tool: window.__knifelineAssemblyTest!.getActiveTool(),
+      paints: window.__knifelineAssemblyTest!.getInstanceFacePaints(id),
+    }), LEG_B2_ID);
+    expect(afterPickMenuPaint.tool).toBe('paint');
+    expect(afterPickMenuPaint.paints).toBeDefined();
+
+    // 9. Verify Enter, Space, and Escape all exit Paint mode cleanly
+    await page.keyboard.press('Enter');
+    await expect(paintPanel).toHaveCount(0);
+    expect(
+      await page.evaluate(() => window.__knifelineAssemblyTest!.getActiveTool()),
+    ).toBeNull();
+
+    await page.keyboard.press('c');
+    await expect(paintPanel).toBeVisible();
+    await page.keyboard.press('Space');
+    await expect(paintPanel).toHaveCount(0);
+    expect(
+      await page.evaluate(() => window.__knifelineAssemblyTest!.getActiveTool()),
+    ).toBeNull();
+
+    await page.keyboard.press('c');
+    await expect(paintPanel).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(paintPanel).toHaveCount(0);
+    expect(
+      await page.evaluate(() => window.__knifelineAssemblyTest!.getActiveTool()),
+    ).toBeNull();
+
+    // 10. Switch to Cut List & PDF and verify PDF export succeeds cleanly with painted faces
+    await page.getByRole('button', { name: 'Cut List & PDF', exact: true }).click();
+    const pdfIframe = page.locator('iframe[title="Knifeline PDF Plan Preview"]');
+    await expect(pdfIframe).toBeVisible({ timeout: 15_000 });
+    const downloadPromise = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Export PDF Plan' }).click();
+    const download = await downloadPromise;
+    const downloadedPath = await download.path();
+    expect(downloadedPath).toBeTruthy();
+    const pdfBytes = fs.readFileSync(downloadedPath!);
+    expect(pdfBytes.byteLength).toBeGreaterThan(2000);
+    expect(pdfBytes.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+    expect(pdfBytes.toString('latin1')).toContain('%%EOF');
+
+    await tracker.assertClean(page);
+  });
 });

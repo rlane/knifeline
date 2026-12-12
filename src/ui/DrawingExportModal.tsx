@@ -8,7 +8,15 @@ import {
   type ExportOrientation,
   type StockThicknessFamily,
 } from '../drawing/exportToCutDsl';
-import { formatAngle, formatLengthWithDecimal } from '../dsl/units';
+import { formatAngle, formatLengthWithDecimal, parseLength } from '../dsl/units';
+import { formatPlywoodThickness } from '../dsl/lumber';
+
+const PLYWOOD_THICKNESS_PRESETS: ReadonlyArray<{ label: string; value: number }> = [
+  { label: '1/4"', value: 0.25 },
+  { label: '1/2"', value: 0.5 },
+  { label: '3/4"', value: 0.75 },
+  { label: '23/32"', value: 23 / 32 },
+];
 
 export interface DrawingExportModalProps {
   analysis: DrawingExportSuccess | null;
@@ -73,8 +81,25 @@ function DrawingExportModalContent({
 
   const activeThickness: StockThicknessFamily =
     exportOptions?.thicknessFamily ?? analysis.thicknessFamily;
+  const activePlywoodThickness =
+    exportOptions?.plywoodThickness ??
+    (analysis.thicknessFamily === 'plywood' ? analysis.partThickness : 0.75);
   const activeOrientation: ExportOrientation =
-    exportOptions?.orientation ?? analysis.orientation;
+    activeThickness === 'plywood'
+      ? 'flat'
+      : (exportOptions?.orientation ?? analysis.orientation);
+  const [customPlywoodDraft, setCustomPlywoodDraft] = useState<string>(() =>
+    formatPlywoodThickness(activePlywoodThickness),
+  );
+  const [customPlywoodError, setCustomPlywoodError] = useState<string | null>(
+    null,
+  );
+
+  useEffect(() => {
+    setCustomPlywoodDraft(formatPlywoodThickness(activePlywoodThickness));
+    setCustomPlywoodError(null);
+  }, [activePlywoodThickness]);
+
   const activeOnEdgeStock =
     exportOptions?.onEdgeStockLabel &&
     analysis.availableOnEdgeStocks.includes(exportOptions.onEdgeStockLabel)
@@ -89,11 +114,51 @@ function DrawingExportModalContent({
       thicknessFamily: family,
       orientation: 'flat',
       onEdgeStockLabel: undefined,
+      plywoodThickness: family === 'plywood' ? activePlywoodThickness : undefined,
     });
+  };
+
+  const handleSelectPlywoodThickness = (thickness: number) => {
+    if (!onChangeOptions) return;
+    setCustomPlywoodError(null);
+    onChangeOptions({
+      thicknessFamily: 'plywood',
+      orientation: 'flat',
+      onEdgeStockLabel: undefined,
+      plywoodThickness: thickness,
+    });
+  };
+
+  const handleCustomPlywoodChange = (raw: string) => {
+    setCustomPlywoodDraft(raw);
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setCustomPlywoodError('Enter a positive thickness');
+      return;
+    }
+    try {
+      const parsed = parseLength(trimmed);
+      if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 4) {
+        setCustomPlywoodError('Thickness must be > 0" and ≤ 4"');
+        return;
+      }
+      setCustomPlywoodError(null);
+      if (onChangeOptions) {
+        onChangeOptions({
+          thicknessFamily: 'plywood',
+          orientation: 'flat',
+          onEdgeStockLabel: undefined,
+          plywoodThickness: parsed,
+        });
+      }
+    } catch {
+      setCustomPlywoodError('Invalid imperial thickness (e.g. 5/8", 0.625)');
+    }
   };
 
   const handleSelectOrientation = (orientation: ExportOrientation) => {
     if (!onChangeOptions || orientation === activeOrientation) return;
+    if (activeThickness === 'plywood' && orientation === 'on-edge') return;
     onChangeOptions({
       thicknessFamily: activeThickness,
       orientation,
@@ -214,7 +279,9 @@ function DrawingExportModalContent({
                 Export to Cut Editor
               </h2>
               <p className="text-[11px] text-[#9AA2B1]">
-                Synthesized dimensional lumber Cut DSL from closed 2D shape
+                {activeThickness === 'plywood'
+                  ? 'Synthesized plywood sheet Cut DSL from closed 2D shape'
+                  : 'Synthesized dimensional lumber Cut DSL from closed 2D shape'}
               </p>
             </div>
           </div>
@@ -267,7 +334,7 @@ function DrawingExportModalContent({
               )}
             </div>
 
-            {/* Stock Thickness (2x / 1x) & Flat / On-Edge Orientation Controls */}
+            {/* Stock Thickness (2x / 1x / Plywood) & Flat / On-Edge Orientation Controls */}
             {onChangeOptions && (
               <div className="space-y-2.5 rounded-lg border border-[#2E3440] bg-[#14171C]/70 px-3.5 py-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -301,10 +368,82 @@ function DrawingExportModalContent({
                     >
                       1x (3/4&quot;)
                     </button>
+                    <button
+                      type="button"
+                      data-testid="export-thickness-plywood"
+                      aria-pressed={activeThickness === 'plywood'}
+                      onClick={() => handleSelectThickness('plywood')}
+                      className={`cursor-pointer rounded px-2.5 py-1 font-mono font-medium transition-colors ${
+                        activeThickness === 'plywood'
+                          ? 'bg-[#E08E45] text-[#181B20]'
+                          : 'text-[#9AA2B1] hover:text-[#E6E8EC]'
+                      }`}
+                    >
+                      Plywood
+                    </button>
                   </div>
                 </div>
 
-                {analysis.canExportOnEdge && (
+                {activeThickness === 'plywood' && (
+                  <div
+                    data-testid="export-plywood-thickness-row"
+                    className="space-y-1.5 border-t border-[#2E3440]/80 pt-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium text-[#CBD5E1]">
+                        Sheet Thickness
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <div className="inline-flex overflow-hidden rounded-md border border-[#2E3440] bg-[#181B20] p-0.5 text-[11px]">
+                          {PLYWOOD_THICKNESS_PRESETS.map((preset) => {
+                            const isSelected =
+                              Math.abs(activePlywoodThickness - preset.value) < 1e-4;
+                            return (
+                              <button
+                                key={preset.label}
+                                type="button"
+                                data-testid={`export-plywood-preset-${preset.label.replace(/[^0-9a-zA-Z]/g, '')}`}
+                                aria-pressed={isSelected}
+                                onClick={() => handleSelectPlywoodThickness(preset.value)}
+                                className={`cursor-pointer rounded px-2 py-0.5 font-mono font-medium transition-colors ${
+                                  isSelected
+                                    ? 'bg-[#E08E45] text-[#181B20]'
+                                    : 'text-[#9AA2B1] hover:text-[#E6E8EC]'
+                                }`}
+                              >
+                                {preset.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <input
+                          type="text"
+                          data-testid="export-plywood-thickness-custom"
+                          aria-label="Custom plywood thickness"
+                          value={customPlywoodDraft}
+                          onChange={(e) => handleCustomPlywoodChange(e.target.value)}
+                          spellCheck={false}
+                          placeholder='3/4"'
+                          className={`w-20 rounded-md border bg-[#181B20] px-2 py-0.5 font-mono text-[11px] text-[#E6E8EC] focus:outline-none ${
+                            customPlywoodError
+                              ? 'border-[#EF4444]'
+                              : 'border-[#2E3440] focus:border-[#E08E45]'
+                          }`}
+                        />
+                      </div>
+                    </div>
+                    {customPlywoodError && (
+                      <p className="text-right text-[10.5px] text-rose-400">
+                        {customPlywoodError}
+                      </p>
+                    )}
+                    <p className="text-[10.5px] text-[#7B8494]">
+                      Plywood sheets export flat on a 4&apos;×8&apos; sheet (On Edge orientation disabled).
+                    </p>
+                  </div>
+                )}
+
+                {analysis.canExportOnEdge && activeThickness !== 'plywood' && (
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#2E3440]/80 pt-2.5">
                     <span className="text-[11px] font-medium text-[#CBD5E1]">
                       Orientation

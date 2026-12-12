@@ -4053,10 +4053,11 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     );
     await page.mouse.wheel(0, 850);
 
-    // 7a. Oversized rectangle (14" × 20", wider than 2x12, clear of x ∈ [-12, 28])
+    // 7a. Oversized rectangle (52" × 60", wider than both 2x12 lumber and 4'×8' plywood)
+    await page.mouse.wheel(0, 1400);
     await page.getByTestId('drawing-tool-rectangle').click();
-    const ov1 = await toScreen(34, -8);
-    const ov2 = await toScreen(48, 12);
+    const ov1 = await toScreen(34, -22);
+    const ov2 = await toScreen(86, 38);
     await page.mouse.click(ov1.x, ov1.y);
     await page.mouse.click(ov2.x, ov2.y);
 
@@ -4064,19 +4065,27 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
       (document.activeElement as HTMLElement | null)?.blur?.();
     });
     await page.keyboard.press('x');
-    const ovCenter = await toScreen(41, 2);
+    const ovCenter = await toScreen(60, 8);
     await page.mouse.click(ovCenter.x, ovCenter.y);
 
     const errorDialog = page.getByRole('alertdialog');
     await expect(errorDialog).toBeVisible();
     await expect(errorDialog).toHaveAttribute('aria-modal', 'true');
     await expect(errorDialog).toContainText('2x12');
+    await expect(errorDialog).toContainText('48"');
     // Confirm global mode-switch shortcuts are suppressed while error dialog is open
     await page.keyboard.press('a');
     await expect(errorDialog).toBeVisible();
     await expect(page.getByTestId('drawing-workspace')).toBeVisible();
     await page.getByTestId('drawing-export-error-ok').click();
     await expect(errorDialog).toHaveCount(0);
+
+    // Restore zoom so subsequent shapes remain well within viewport
+    await page.mouse.move(
+      canvasBox!.x + canvasBox!.width * 0.5,
+      canvasBox!.y + canvasBox!.height * 0.5,
+    );
+    await page.mouse.wheel(0, -1400);
 
     // 7b. Non-orthogonal angled concave V-notch (7 connected lines with an angled reflex notch)
     await page.getByTestId('drawing-tool-line').click();
@@ -7822,6 +7831,218 @@ test.describe('Knifeline CAD End-to-End Journeys', () => {
     await expect(helpModal).toContainText('Unhide last hidden part');
     await page.keyboard.press('Escape');
     await expect(helpModal).toHaveCount(0);
+
+    await tracker.assertClean(page);
+  });
+
+  test('Journey 28: Plywood support — stock plywood DSL, 3D birch look, 2D sheet diagram, 90° rotation toggle, Drawing plywood export & PDF', async ({
+    page,
+  }) => {
+    const tracker = await attachErrorTrackers(page);
+    await page.goto('/');
+
+    // 1. Load Dado & Rabbet Bookshelf from Gallery -> verify birch plywood back panel in 3D & 1/4" 2'×4' sheet diagram in Cut List
+    await page.getByRole('button', { name: 'Gallery', exact: true }).click();
+    const galleryModal = page.getByTestId('gallery-modal');
+    await expect(galleryModal).toBeVisible();
+    await page.getByTestId('gallery-card-dado-bookshelf').click();
+    await expect(galleryModal).toHaveCount(0);
+
+    // Switch to Assembly View and capture screenshot showing paler birch plywood back panel alongside 1x10 lumber
+    await page.getByRole('button', { name: 'Assembly', exact: true }).click();
+    await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineAssemblyTest));
+    const assemblyCanvas = page.locator('[data-testid="assembly-viewport"] canvas');
+    await assertCanvasHasRenderedPixels(page, assemblyCanvas);
+    await waitForAssemblyCameraSettled(page);
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    await maybeCaptureScreenshot(page, 'plywood-assembly-birch.png');
+
+    // Switch to Cut List & PDF -> verify 1/4" Plywood 2'×4' sheet diagram and rotation toggle
+    await page.getByRole('button', { name: 'Cut List & PDF', exact: true }).click();
+    await expect(page.getByTestId('cutlist-sheet-diagrams')).toBeVisible();
+    const bookshelfSheetCard = page.getByTestId('sheet-cut-plan').first();
+    await expect(bookshelfSheetCard).toBeVisible();
+    await expect(bookshelfSheetCard).toContainText('1/4" Plywood');
+    await expect(bookshelfSheetCard).toContainText("2'×4'");
+    await expect(page.getByTestId('cutlist-sheet-rotation-toggle')).toBeVisible();
+
+    // 2. Write a multi-panel `stock plywood 3/4"` cabinet script, instantiate parts in Assembly, verify 2D sheet packing + rotation toggle + PDF
+    await page.getByRole('button', { name: 'New', exact: true }).click();
+    const confirmNewBtn = page.getByRole('button', { name: /Discard & Start New/i });
+    if (await confirmNewBtn.isVisible().catch(() => false)) {
+      await confirmNewBtn.click();
+    }
+
+    await expect(page.getByTestId('cut-dsl-editor')).toBeVisible();
+    const cabinetScript = [
+      '# Birch plywood 3/4" cabinet panels',
+      'stock plywood 3/4"',
+      'rip 22" as _side_strip',
+      'select _side_strip',
+      'crosscut 36" as side_panel',
+      'crosscut 30" as shelf_panel',
+      'select side_panel',
+      'dado 12" width 3/4" depth 1/4"',
+      '',
+      'stock plywood 3/4"',
+      'rip 20" as _top_strip',
+      'select _top_strip',
+      'crosscut 36" as top_panel',
+    ].join('\n');
+    await replaceCodeMirrorContent(page, cabinetScript);
+    await expect(page.getByTestId('cut-diagnostics-banner')).toHaveCount(0);
+    await expect(page.getByTestId('part-chip-side_panel')).toBeVisible();
+    await expect(page.getByTestId('part-chip-shelf_panel')).toBeVisible();
+    await expect(page.getByTestId('part-chip-top_panel')).toBeVisible();
+
+    // Verify DslHelpModal (`?`) documents `stock plywood`
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('?');
+    const dslHelp = page.getByTestId('dsl-help-modal');
+    await expect(dslHelp).toBeVisible();
+    await expect(dslHelp).toContainText('stock plywood');
+    await page.keyboard.press('Escape');
+    await expect(dslHelp).toHaveCount(0);
+
+    // Instantiate 2× side_panel, 2× shelf_panel, 1× top_panel in Assembly
+    await page.getByRole('button', { name: 'Assembly', exact: true }).click();
+    await expect(page.getByTestId('assembly-viewport')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineAssemblyTest));
+
+    await page.getByTestId('add-part-side_panel').click();
+    await page.getByTestId('add-part-side_panel').click();
+    await page.getByTestId('add-part-shelf_panel').click();
+    await page.getByTestId('add-part-shelf_panel').click();
+    await page.getByTestId('add-part-top_panel').click();
+
+    await expect(page.getByTestId('library-part-side_panel')).toContainText('×2');
+    await expect(page.getByTestId('library-part-shelf_panel')).toContainText('×2');
+    await expect(page.getByTestId('library-part-top_panel')).toContainText('×1');
+
+    // Open Cut List & PDF -> verify 4'×8' sheet diagram renders placed parts, joinery overlay & checklist steps
+    await page.getByRole('button', { name: 'Cut List & PDF', exact: true }).click();
+    const sheetDiagrams = page.getByTestId('cutlist-sheet-diagrams');
+    await expect(sheetDiagrams).toBeVisible();
+
+    const sheetCards = page.getByTestId('sheet-cut-plan');
+    const sheetCountLocked = await sheetCards.count();
+    expect(sheetCountLocked).toBeGreaterThanOrEqual(1);
+
+    const firstSheet = sheetCards.first();
+    await expect(firstSheet).toContainText('3/4" Plywood');
+    await expect(firstSheet).toContainText("4'×8' sheet");
+    await expect(firstSheet.getByTestId('sheet-grain-badge')).toHaveText('Grain locked');
+    await expect(firstSheet.locator('svg')).toBeVisible();
+    expect(await sheetDiagrams.getByTestId('sheet-placed-part').count()).toBe(5);
+    expect(await sheetDiagrams.getByTestId('sheet-joinery-overlay').count()).toBeGreaterThanOrEqual(2);
+
+    const checklistText = (await sheetDiagrams.innerText()) ?? '';
+    expect(checklistText).toMatch(/Rip /);
+    expect(checklistText).toMatch(/Crosscut /);
+
+    // Wait for native PDF preview to settle, then toggle 90° sheet rotation ON and verify live re-pack
+    const pdfIframe = page.locator('iframe[title="Knifeline PDF Plan Preview"]');
+    await expect(pdfIframe).toBeVisible({ timeout: 15_000 });
+
+    const rotationToggle = page.getByTestId('cutlist-sheet-rotation-toggle');
+    await expect(rotationToggle).not.toBeChecked();
+    await rotationToggle.check();
+    await expect(rotationToggle).toBeChecked();
+
+    await expect(sheetCards.first().getByTestId('sheet-grain-badge')).toHaveText(
+      '90° rotation allowed',
+    );
+    const sheetCountRotated = await sheetCards.count();
+    expect(sheetCountRotated).toBeLessThanOrEqual(sheetCountLocked);
+    expect(await sheetDiagrams.getByTestId('sheet-placed-part').count()).toBe(5);
+
+    // Scroll sheet diagram neatly into view, wait for live PDF preview to settle, and capture screenshot
+    await sheetCards.first().scrollIntoViewIfNeeded();
+    await expect(page.getByText('Updating…')).toHaveCount(0, { timeout: 10_000 });
+    await page.waitForTimeout(450);
+    await maybeCaptureScreenshot(page, 'plywood-cutlist-sheet.png');
+
+    // Trigger PDF export and assert clean valid %PDF- download
+    const downloadPromise = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Export PDF Plan' }).click();
+    const download = await downloadPromise;
+    const downloadedPath = await download.path();
+    expect(downloadedPath).toBeTruthy();
+    const pdfBytes = fs.readFileSync(downloadedPath!);
+    expect(pdfBytes.byteLength).toBeGreaterThan(2000);
+    expect(pdfBytes.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+    expect(pdfBytes.toString('latin1')).toContain('%%EOF');
+
+    // 3. Drawing Mode: draw a wide 20" × 30" rectangle, Export [X] as Plywood (3/4"), verify `stock plywood 3/4"` evaluates with 0 errors
+    await page.getByRole('button', { name: 'Drawing', exact: true }).click();
+    await expect(page.getByTestId('drawing-workspace')).toBeVisible();
+    await page.waitForFunction(() => Boolean(window.__knifelineDrawingTest));
+
+    const toScreen = (wx: number, wy: number) =>
+      page.evaluate(
+        ([x, y]) => window.__knifelineDrawingTest!.worldToScreen(x, y),
+        [wx, wy] as const,
+      );
+
+    // Zoom out slightly so a 30" × 20" rectangle fits comfortably in view
+    const drawCanvasBox = await page.getByTestId('drawing-canvas').boundingBox();
+    expect(drawCanvasBox).not.toBeNull();
+    await page.mouse.move(
+      drawCanvasBox!.x + drawCanvasBox!.width * 0.5,
+      drawCanvasBox!.y + drawCanvasBox!.height * 0.5,
+    );
+    await page.mouse.wheel(0, 600);
+
+    await page.getByTestId('drawing-tool-rectangle').click();
+    const p1 = await toScreen(0, 0);
+    const p2 = await toScreen(30, 20);
+    await page.mouse.click(p1.x, p1.y);
+    await page.mouse.click(p2.x, p2.y);
+
+    // Activate Export [X] and click inside the 30" × 20" rectangle
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
+    await page.keyboard.press('x');
+    const rectCenter = await toScreen(15, 10);
+    await page.mouse.click(rectCenter.x, rectCenter.y);
+
+    const exportModal = page.getByTestId('drawing-export-modal');
+    await expect(exportModal).toBeVisible();
+    await expect(page.getByTestId('export-thickness-plywood')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect(page.getByTestId('export-plywood-thickness-row')).toBeVisible();
+    await expect(page.getByTestId('export-orient-on-edge')).toHaveCount(0);
+
+    // Verify preset switching works (1/2" then back to 3/4")
+    await page.getByTestId('export-plywood-preset-12').click();
+    await expect(page.getByTestId('drawing-export-dsl-preview')).toContainText(
+      'stock plywood 1/2"',
+    );
+    await page.getByTestId('export-plywood-preset-34').click();
+    await expect(page.getByTestId('drawing-export-dsl-preview')).toContainText(
+      'stock plywood 3/4"',
+    );
+
+    await page.getByTestId('drawing-export-part-name-input').fill('ply_panel_20x30');
+    await page.getByTestId('drawing-export-submit').click();
+    await expect(exportModal).toHaveCount(0);
+
+    // Cut Editor opens with `stock plywood 3/4"` appended and 0 errors
+    await expect(page.getByTestId('cut-dsl-editor')).toBeVisible();
+    const cmText = await page.locator('[data-testid="cut-dsl-editor"] .cm-content').innerText();
+    expect(cmText).toContain('stock plywood 3/4"');
+    expect(cmText).toContain('ply_panel_20x30');
+    await expect(page.getByTestId('cut-diagnostics-banner')).toHaveCount(0);
+    await expect(page.getByTestId('part-chip-ply_panel_20x30')).toBeVisible();
 
     await tracker.assertClean(page);
   });

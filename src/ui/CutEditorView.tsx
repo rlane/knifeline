@@ -76,10 +76,10 @@ const cutDslLanguage = StreamLanguage.define({
     // Separator and grouping punctuation
     if (stream.match(/^[,()]/)) return 'punctuation';
 
-    // Lumber stock profiles: 2x4, 1x6, 1.25"x4.5"
+    // Lumber stock profiles (2x4, 1x6, 1.25"x4.5", 3/4"x5-1/2") and plywood sheet sizes (4'x8', 2'x4', 5'x5', 24"x48")
     if (
       stream.match(
-        /^\d+(?:\.\d+)?(?:"|in)?x\d+(?:\.\d+)?(?:"|in)?(?=\s|$|#)/i,
+        /^\d+(?:-\d+\/\d+|\/\d+|\.\d+)?(?:'|"|in)?[x×]\d+(?:-\d+\/\d+|\/\d+|\.\d+)?(?:'|"|in)?(?=\s|$|#)/i,
       )
     ) {
       return 'typeName';
@@ -115,11 +115,12 @@ const cutDslLanguage = StreamLanguage.define({
       return 'def';
     }
 
-    // Keywords, modifiers, discarded names (`_`, `_offcut`), and part/variable identifiers
+    // Keywords, modifiers, plywood type keyword, discarded names (`_`, `_offcut`), and part/variable identifiers
     if (stream.match(/^[A-Za-z_][A-Za-z0-9_]*/)) {
       const word = stream.current();
       const lower = word.toLowerCase();
       if (PRIMARY_KEYWORDS.has(lower)) return 'keyword';
+      if (lower === 'plywood') return 'typeName';
       if (MODIFIER_KEYWORDS.has(lower)) return 'propertyName';
       if (word === '_' || word.startsWith('_')) return 'meta';
       return 'variableName';

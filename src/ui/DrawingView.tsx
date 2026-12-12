@@ -1328,7 +1328,25 @@ export function DrawingView() {
       const key = getExportTargetKey(target);
       const cached = exportAnalysisCache.get(key);
       if (cached) return cached;
-      const computed = analyzeExportTarget(target, drawing, cutScript);
+      let computed = analyzeExportTarget(target, drawing, cutScript);
+      if (!computed.ok && target.kind === 'polygon') {
+        const plywoodFallback = analyzeExportTarget(target, drawing, cutScript, {
+          thicknessFamily: 'plywood',
+          orientation: 'flat',
+          plywoodThickness: 0.75,
+        });
+        if (plywoodFallback.ok) {
+          computed = plywoodFallback;
+        } else if (
+          computed.errorTitle.includes('Lumber Width') &&
+          plywoodFallback.errorTitle.includes('Plywood Sheet Width')
+        ) {
+          computed = {
+            ...plywoodFallback,
+            reasons: [...plywoodFallback.reasons, ...computed.reasons],
+          };
+        }
+      }
       exportAnalysisCache.set(key, computed);
       return computed;
     },
@@ -2634,7 +2652,15 @@ export function DrawingView() {
         const analysis = analyzeExportTargetCached(target);
         setHoveredExport({ target, analysis });
         if (analysis.ok) {
-          setExportOptions({ thicknessFamily: '2x', orientation: 'flat' });
+          if (analysis.thicknessFamily === 'plywood') {
+            setExportOptions({
+              thicknessFamily: 'plywood',
+              orientation: 'flat',
+              plywoodThickness: analysis.partThickness,
+            });
+          } else {
+            setExportOptions({ thicknessFamily: '2x', orientation: 'flat' });
+          }
           setExportModalTarget(target);
         } else {
           setExportErrorDialog(analysis);

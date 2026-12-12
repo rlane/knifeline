@@ -36,6 +36,12 @@ import {
   updateOrbitPivotSphere,
   type OrbitPivotInfo,
 } from './orbitPivot';
+import {
+  BIRCH_PLYWOOD_HEX,
+  createBirchPlywoodTexture,
+  createPineWoodTexture,
+  PINE_LUMBER_HEX,
+} from './woodTexture';
 
 export interface SelectedPartInfo {
   partId: string;
@@ -79,10 +85,11 @@ interface PartEntry {
   mesh: THREE.Mesh;
   edges: THREE.LineSegments;
   isDiscarded: boolean;
+  isPlywood: boolean;
 }
 
 const STUDIO_BG_HEX = 0x14171c;
-const KEPT_WOOD_HEX = 0xd9b07e;
+const KEPT_WOOD_HEX = PINE_LUMBER_HEX;
 const DISCARDED_HEX = 0x6b7280;
 const AMBER_HEX = 0xe08e45;
 const AMBER_EDGE_HEX = 0xf5a962;
@@ -92,66 +99,6 @@ const EDGE_DARK_HEX = 0x1b1f26;
 const EDGE_DISCARDED_HEX = 0x94a3b8;
 
 const CLICK_DRAG_THRESHOLD_PX = 5;
-
-/**
- * Generates a subtle warm pine wood grain CanvasTexture so boards read clearly
- * as dimensional lumber without overpowering edge outlines.
- */
-function createPineWoodTexture(): THREE.CanvasTexture | null {
-  if (typeof document === 'undefined') return null;
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 128;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
-
-  // Base pine tone
-  ctx.fillStyle = '#D9B07E';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-  // Subtle horizontal grain bands (deterministic pseudo-random so renders are stable)
-  let seed = 1337;
-  const nextRand = () => {
-    seed = (seed * 16807) % 2147483647;
-    return (seed - 1) / 2147483646;
-  };
-
-  for (let i = 0; i < 42; i++) {
-    const y = nextRand() * canvas.height;
-    const h = 0.8 + nextRand() * 2.6;
-    const darker = nextRand() > 0.42;
-    const alpha = 0.04 + nextRand() * 0.075;
-    ctx.fillStyle = darker
-      ? `rgba(148, 98, 48, ${alpha.toFixed(3)})`
-      : `rgba(242, 214, 174, ${alpha.toFixed(3)})`;
-    ctx.fillRect(0, y, canvas.width, h);
-  }
-
-  // Soft wavy cathedral grain lines
-  ctx.lineWidth = 1;
-  for (let i = 0; i < 14; i++) {
-    const baseY = (i / 14) * canvas.height;
-    const amp = 1.5 + nextRand() * 3.5;
-    const freq = 0.008 + nextRand() * 0.01;
-    const phase = nextRand() * Math.PI * 2;
-    ctx.strokeStyle = `rgba(138, 90, 44, ${(0.05 + nextRand() * 0.06).toFixed(3)})`;
-    ctx.beginPath();
-    for (let x = 0; x <= canvas.width; x += 16) {
-      const y = baseY + Math.sin(x * freq + phase) * amp;
-      if (x === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    ctx.stroke();
-  }
-
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.RepeatWrapping;
-  texture.repeat.set(0.06, 0.14);
-  texture.needsUpdate = true;
-  return texture;
-}
 
 export class CutPreviewScene {
   private readonly container: HTMLElement;
@@ -177,8 +124,11 @@ export class CutPreviewScene {
 
   // Shared materials & textures (disposed in dispose())
   private readonly woodTexture: THREE.CanvasTexture | null;
+  private readonly birchTexture: THREE.CanvasTexture | null;
   private readonly keptMaterial: THREE.MeshStandardMaterial;
   private readonly keptSelectedMaterial: THREE.MeshStandardMaterial;
+  private readonly keptPlywoodMaterial: THREE.MeshStandardMaterial;
+  private readonly keptPlywoodSelectedMaterial: THREE.MeshStandardMaterial;
   private readonly discardedMaterial: THREE.MeshStandardMaterial;
   private readonly discardedSelectedMaterial: THREE.MeshStandardMaterial;
   private readonly keptEdgeMaterial: THREE.LineBasicMaterial;
@@ -271,7 +221,8 @@ export class CutPreviewScene {
     this.scene.add(this.gridHelper);
 
     // Shared materials
-    this.woodTexture = createPineWoodTexture();
+    this.woodTexture = createPineWoodTexture({ repeatX: 0.06, repeatY: 0.14 });
+    this.birchTexture = createBirchPlywoodTexture({ repeatX: 0.04, repeatY: 0.06 });
 
     this.keptMaterial = new THREE.MeshStandardMaterial({
       color: this.woodTexture ? 0xffffff : KEPT_WOOD_HEX,
@@ -290,6 +241,28 @@ export class CutPreviewScene {
       emissiveIntensity: 0.28,
       roughness: 0.65,
       metalness: 0.06,
+      polygonOffset: true,
+      polygonOffsetFactor: 1,
+      polygonOffsetUnits: 1,
+    });
+
+    this.keptPlywoodMaterial = new THREE.MeshStandardMaterial({
+      color: this.birchTexture ? 0xffffff : BIRCH_PLYWOOD_HEX,
+      map: this.birchTexture,
+      roughness: 0.62,
+      metalness: 0.03,
+      polygonOffset: true,
+      polygonOffsetFactor: 1,
+      polygonOffsetUnits: 1,
+    });
+
+    this.keptPlywoodSelectedMaterial = new THREE.MeshStandardMaterial({
+      color: this.birchTexture ? 0xfffaf0 : BIRCH_PLYWOOD_HEX,
+      map: this.birchTexture,
+      emissive: new THREE.Color(AMBER_HEX),
+      emissiveIntensity: 0.26,
+      roughness: 0.58,
+      metalness: 0.05,
       polygonOffset: true,
       polygonOffsetFactor: 1,
       polygonOffsetUnits: 1,
@@ -735,8 +708,11 @@ export class CutPreviewScene {
     }
 
     this.woodTexture?.dispose();
+    this.birchTexture?.dispose();
     this.keptMaterial.dispose();
     this.keptSelectedMaterial.dispose();
+    this.keptPlywoodMaterial.dispose();
+    this.keptPlywoodSelectedMaterial.dispose();
     this.discardedMaterial.dispose();
     this.discardedSelectedMaterial.dispose();
     this.keptEdgeMaterial.dispose();
@@ -792,9 +768,10 @@ export class CutPreviewScene {
     for (const part of evaluation.previewParts) {
       const { geometry, triangleToFaceId } = buildPartGeometry(part);
       const isDiscarded = Boolean(part.discarded);
+      const isPlywood = part.stockProfile.material === 'plywood';
       const isSelected = selectedPartId !== null && part.id === selectedPartId;
 
-      const meshMat = this.resolveMeshMaterial(isDiscarded, isSelected);
+      const meshMat = this.resolveMeshMaterial(isDiscarded, isSelected, isPlywood);
       const mesh = new THREE.Mesh(geometry, meshMat);
       mesh.userData.partId = part.id;
       mesh.userData.part = part;
@@ -816,6 +793,7 @@ export class CutPreviewScene {
         mesh,
         edges,
         isDiscarded,
+        isPlywood,
       });
     }
 
@@ -837,7 +815,11 @@ export class CutPreviewScene {
   private applySelectionMaterials(selectedPartId: string | null): void {
     for (const entry of this.partEntries) {
       const isSelected = selectedPartId !== null && entry.part.id === selectedPartId;
-      entry.mesh.material = this.resolveMeshMaterial(entry.isDiscarded, isSelected);
+      entry.mesh.material = this.resolveMeshMaterial(
+        entry.isDiscarded,
+        isSelected,
+        entry.isPlywood,
+      );
       entry.edges.material = this.resolveEdgeMaterial(entry.isDiscarded, isSelected);
     }
   }
@@ -845,9 +827,13 @@ export class CutPreviewScene {
   private resolveMeshMaterial(
     isDiscarded: boolean,
     isSelected: boolean,
+    isPlywood: boolean,
   ): THREE.MeshStandardMaterial {
     if (isDiscarded) {
       return isSelected ? this.discardedSelectedMaterial : this.discardedMaterial;
+    }
+    if (isPlywood) {
+      return isSelected ? this.keptPlywoodSelectedMaterial : this.keptPlywoodMaterial;
     }
     return isSelected ? this.keptSelectedMaterial : this.keptMaterial;
   }

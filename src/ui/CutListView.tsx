@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { optimizeCutList } from '../cutlist/optimizer.ts';
+import { formatPlywoodThickness } from '../dsl/lumber.ts';
 import {
   formatFeetInches,
   formatInches,
@@ -14,6 +15,8 @@ import type {
   ConvexPart,
   EndCutSpec,
   PartInstance,
+  SheetCutPlan,
+  SheetCutStep,
 } from '../types.ts';
 import {
   captureAssemblyViews,
@@ -614,10 +617,514 @@ function BoardDiagramCard({ board }: { board: BoardCutPlan }) {
   );
 }
 
+function parseSheetStepDisplay(step: SheetCutStep): {
+  bodyText: string;
+  badgePartName?: string;
+} {
+  if (!step.resultingPartName) {
+    return { bodyText: step.text };
+  }
+  const arrowToken = ` -> ${step.resultingPartName}`;
+  const idx = step.text.indexOf(arrowToken);
+  if (idx !== -1) {
+    const before = step.text.slice(0, idx).trim();
+    const after = step.text.slice(idx + arrowToken.length).trim();
+    const bodyText = after ? `${before} ${after}` : before;
+    return { bodyText, badgePartName: step.resultingPartName };
+  }
+  return { bodyText: step.text, badgePartName: step.resultingPartName };
+}
+
+function SheetDiagramCard({ sheet }: { sheet: SheetCutPlan }) {
+  const safeLen = Math.max(sheet.sheetLength, 1);
+  const safeWid = Math.max(sheet.sheetWidth, 1);
+
+  const svgW = 800;
+  const marginLeft = 46;
+  const marginRight = 18;
+  const marginTop = 30;
+  const marginBottom = 14;
+  const availW = svgW - marginLeft - marginRight;
+  const maxDrawH = 420;
+
+  const pxPerInch = Math.min(availW / safeLen, maxDrawH / safeWid);
+  const drawW = safeLen * pxPerInch;
+  const drawH = safeWid * pxPerInch;
+  const sheetX = marginLeft + (availW - drawW) * 0.5;
+  const sheetY = marginTop;
+  const svgH = Math.ceil(marginTop + drawH + marginBottom);
+
+  const usedPct =
+    sheet.totalArea > 1e-6
+      ? Math.max(0, Math.min(100, (sheet.usedArea / sheet.totalArea) * 100))
+      : 0;
+  const thicknessLabel = formatPlywoodThickness(sheet.stockProfile.thickness);
+
+  const birchGradId = `sheet-birch-grad-${sheet.sheetIndex}`;
+  const wasteHatchId = `sheet-waste-hatch-${sheet.sheetIndex}`;
+
+  const toSvgX = (inX: number) => sheetX + inX * pxPerInch;
+  const toSvgY = (inZ: number) => sheetY + inZ * pxPerInch;
+  const hasRotatedPart = sheet.placedParts.some((p) => p.rotated);
+
+  return (
+    <div
+      data-testid="sheet-cut-plan"
+      data-sheet-index={sheet.sheetIndex}
+      className="rounded-lg border border-[#2E3440] bg-[#20242B] p-3"
+    >
+      {/* Card Header */}
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-[#E6E8EC]">
+          <span className="font-semibold">Sheet #{sheet.sheetIndex}</span>
+          <span className="text-[#9AA2B1]">—</span>
+          <span>
+            {thicknessLabel} Plywood ({sheet.sheetLabel})
+          </span>
+          <span
+            data-testid="sheet-grain-badge"
+            className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ring-1 ${
+              sheet.grainRotationAllowed
+                ? 'bg-sky-500/15 text-sky-300 ring-sky-400/35'
+                : 'bg-[#E8D5B5]/15 text-[#E8D5B5] ring-[#E8D5B5]/35'
+            }`}
+          >
+            {sheet.grainRotationAllowed ? '90° rotation allowed' : 'Grain locked'}
+          </span>
+        </div>
+
+        <div
+          data-testid="sheet-utilization-pill"
+          className="rounded-full border border-[#2E3440] bg-[#181B20] px-2.5 py-0.5 font-mono text-[11px] text-[#9AA2B1]"
+        >
+          <span className="font-semibold text-[#E6E8EC]">{usedPct.toFixed(1)}%</span> used ·{' '}
+          <span>{sheet.wastePercent.toFixed(1)}% waste</span>
+        </div>
+      </div>
+
+      {/* 2D Proportional SVG Sheet Diagram */}
+      <svg
+        viewBox={`0 0 ${svgW} ${svgH}`}
+        className="block h-auto w-full select-none"
+        role="img"
+        aria-label={`Sheet #${sheet.sheetIndex} ${thicknessLabel} Plywood ${sheet.sheetLabel} 2D cutting diagram`}
+      >
+        <defs>
+          <linearGradient id={birchGradId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#F2E2C4" />
+            <stop offset="100%" stopColor="#DFC69B" />
+          </linearGradient>
+          <pattern
+            id={wasteHatchId}
+            width="9"
+            height="9"
+            patternUnits="userSpaceOnUse"
+            patternTransform="rotate(45)"
+          >
+            <rect width="9" height="9" fill="#252A34" />
+            <line x1="0" y1="0" x2="0" y2="9" stroke="#333A48" strokeWidth="1.6" />
+          </pattern>
+        </defs>
+
+        {/* Top X-axis outer dimension line + face grain indicator */}
+        <line
+          x1={sheetX}
+          y1={sheetY - 11}
+          x2={sheetX + drawW}
+          y2={sheetY - 11}
+          stroke="#596377"
+          strokeWidth="1"
+        />
+        <line
+          x1={sheetX}
+          y1={sheetY - 15}
+          x2={sheetX}
+          y2={sheetY - 7}
+          stroke="#596377"
+          strokeWidth="1"
+        />
+        <line
+          x1={sheetX + drawW}
+          y1={sheetY - 15}
+          x2={sheetX + drawW}
+          y2={sheetY - 7}
+          stroke="#596377"
+          strokeWidth="1"
+        />
+        <rect
+          x={sheetX + drawW * 0.5 - 32}
+          y={sheetY - 20}
+          width={64}
+          height={15}
+          rx={3}
+          fill="#20242B"
+        />
+        <text
+          x={sheetX + drawW * 0.5}
+          y={sheetY - 9}
+          textAnchor="middle"
+          fill="#CBD5E1"
+          fontSize="10.5"
+          fontWeight="600"
+          fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+        >
+          {formatFeetInches(sheet.sheetLength)}
+        </text>
+
+        {/* Subtle face-grain arrow indicator along +X */}
+        <g opacity="0.85">
+          <line
+            x1={sheetX + drawW - 108}
+            y1={sheetY - 21}
+            x2={sheetX + drawW - 10}
+            y2={sheetY - 21}
+            stroke="#C7B28E"
+            strokeWidth="1"
+          />
+          <polygon
+            points={`${sheetX + drawW - 10},${sheetY - 21} ${sheetX + drawW - 16},${sheetY - 24} ${sheetX + drawW - 16},${sheetY - 18}`}
+            fill="#C7B28E"
+          />
+          <text
+            x={sheetX + drawW - 60}
+            y={sheetY - 23}
+            textAnchor="middle"
+            fill="#C7B28E"
+            fontSize="8.5"
+            fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+          >
+            face grain
+          </text>
+        </g>
+
+        {/* Left Z-axis outer dimension line */}
+        <line
+          x1={sheetX - 14}
+          y1={sheetY}
+          x2={sheetX - 14}
+          y2={sheetY + drawH}
+          stroke="#596377"
+          strokeWidth="1"
+        />
+        <line
+          x1={sheetX - 18}
+          y1={sheetY}
+          x2={sheetX - 10}
+          y2={sheetY}
+          stroke="#596377"
+          strokeWidth="1"
+        />
+        <line
+          x1={sheetX - 18}
+          y1={sheetY + drawH}
+          x2={sheetX - 10}
+          y2={sheetY + drawH}
+          stroke="#596377"
+          strokeWidth="1"
+        />
+        <g
+          transform={`translate(${sheetX - 24}, ${sheetY + drawH * 0.5}) rotate(-90)`}
+        >
+          <text
+            x={0}
+            y={0}
+            textAnchor="middle"
+            fill="#CBD5E1"
+            fontSize="10.5"
+            fontWeight="600"
+            fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+          >
+            {formatFeetInches(sheet.sheetWidth)}
+          </text>
+        </g>
+
+        {/* Raw plywood sheet background with subtle diagonal waste/offcut hatch */}
+        <rect
+          x={sheetX}
+          y={sheetY}
+          width={drawW}
+          height={drawH}
+          rx={2}
+          fill={`url(#${wasteHatchId})`}
+          stroke="#64748B"
+          strokeWidth="1.2"
+        />
+
+        {/* Placed parts */}
+        {sheet.placedParts.map((part, idx) => {
+          const px = toSvgX(part.x);
+          const py = toSvgY(part.z);
+          const pw = Math.max(2, part.length * pxPerInch);
+          const ph = Math.max(2, part.width * pxPerInch);
+
+          const polyPts =
+            part.outline2D && part.outline2D.length >= 3
+              ? part.outline2D.map((pt) => ({
+                  x: px + pt.x * pxPerInch,
+                  y: py + pt.z * ph,
+                }))
+              : null;
+
+          const labelMetrics = computePolygonLabelMetrics(
+            polyPts ?? [],
+            px + pw * 0.5,
+            py + ph * 0.5,
+            pw,
+            py,
+            py + ph,
+          );
+          const cx = labelMetrics.cx;
+          const cy = labelMetrics.cy;
+          const availLabelW = labelMetrics.chordWidth;
+          const availLabelH = labelMetrics.maxY - labelMetrics.minY;
+
+          const dimsStr = `${formatInches(part.length)} × ${formatInches(part.width)}`;
+          const rotReserve = part.rotated ? 3 : 0;
+          const maxChars = Math.max(4, Math.floor((availLabelW - 8) / 6.2) - rotReserve);
+          const fittedName =
+            part.partName.length > maxChars
+              ? `${part.partName.slice(0, Math.max(3, maxChars - 1))}…`
+              : part.partName;
+          const nameFontSize = availLabelW >= 110 && availLabelH >= 48 ? 12 : 10.5;
+          const approxNameW = fittedName.length * (nameFontSize * 0.58);
+
+          return (
+            <g
+              key={`${part.partId}-${part.copyIndex}-${idx}`}
+              data-testid="sheet-placed-part"
+            >
+              <title>
+                {`${part.partName}: ${dimsStr} @ (${formatInches(part.x)}, ${formatInches(part.z)})${part.rotated ? ' · Rotated 90°' : ''}`}
+              </title>
+
+              {polyPts ? (
+                <polygon
+                  points={polyPts
+                    .map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`)
+                    .join(' ')}
+                  fill={`url(#${birchGradId})`}
+                  stroke="#3A2814"
+                  strokeWidth="1.25"
+                  strokeLinejoin="round"
+                />
+              ) : (
+                <rect
+                  x={px}
+                  y={py}
+                  width={pw}
+                  height={ph}
+                  fill={`url(#${birchGradId})`}
+                  stroke="#3A2814"
+                  strokeWidth="1.25"
+                />
+              )}
+
+              {/* Dashed joinery overlays (dados, grooves, rabbets, cutouts) */}
+              {part.joinery2D?.map((ov, oIdx) => {
+                const ox = px + ov.xMin * pxPerInch;
+                const ow = Math.max(2, (ov.xMax - ov.xMin) * pxPerInch);
+                const oy = py + ov.zMin * ph;
+                const oh = Math.max(2, (ov.zMax - ov.zMin) * ph);
+                const fill = ov.isThrough
+                  ? 'rgba(24, 27, 32, 0.34)'
+                  : 'rgba(120, 53, 15, 0.20)';
+                return (
+                  <rect
+                    key={`sjo-${oIdx}`}
+                    data-testid="sheet-joinery-overlay"
+                    x={ox}
+                    y={oy}
+                    width={ow}
+                    height={oh}
+                    fill={fill}
+                    stroke="#5C2808"
+                    strokeWidth="1.15"
+                    strokeDasharray="3 2"
+                  />
+                );
+              })}
+
+              {/* Part Name & L × W label */}
+              {availLabelW >= 54 && availLabelH >= 28 ? (
+                <>
+                  <text
+                    x={part.rotated ? cx - 6 : cx}
+                    y={cy - 2}
+                    textAnchor="middle"
+                    fill="#181B20"
+                    fontSize={nameFontSize}
+                    fontWeight="700"
+                  >
+                    {fittedName}
+                  </text>
+                  {part.rotated && (
+                    <g
+                      data-testid="sheet-part-rotated-icon"
+                      transform={`translate(${cx + approxNameW * 0.5 - 2}, ${cy - 11})`}
+                    >
+                      <path
+                        d="M 7.5 4.2 A 3.6 3.6 0 1 1 5.6 1.5"
+                        fill="none"
+                        stroke="#473016"
+                        strokeWidth="1.35"
+                        strokeLinecap="round"
+                      />
+                      <polygon points="8.6,4.5 5.8,3.6 7.4,1.6" fill="#473016" />
+                    </g>
+                  )}
+                  <text
+                    x={cx}
+                    y={cy + 12}
+                    textAnchor="middle"
+                    fill="#473016"
+                    fontSize={availLabelW >= 110 && availLabelH >= 48 ? '10.5' : '9.5'}
+                    fontWeight="600"
+                    fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                  >
+                    {dimsStr}
+                  </text>
+                </>
+              ) : availLabelW >= 28 && availLabelH >= 16 ? (
+                <text
+                  x={cx}
+                  y={cy + 3.5}
+                  textAnchor="middle"
+                  fill="#181B20"
+                  fontSize="9.5"
+                  fontWeight="700"
+                >
+                  {fittedName}
+                </text>
+              ) : null}
+            </g>
+          );
+        })}
+
+        {/* Guillotine rip & crosscut breakdown paths */}
+        {sheet.cutLines.map((line, idx) => {
+          const isRip = line.orientation === 'rip';
+          const x1 = toSvgX(line.x1);
+          const y1 = toSvgY(line.z1);
+          const x2 = toSvgX(line.x2);
+          const y2 = toSvgY(line.z2);
+          return (
+            <g key={`cutline-${idx}`} data-testid="sheet-cut-line">
+              <title>{line.label}</title>
+              <line
+                x1={x1}
+                y1={y1}
+                x2={x2}
+                y2={y2}
+                stroke="#0F1115"
+                strokeWidth="2.4"
+                strokeOpacity="0.65"
+              />
+              <line
+                x1={x1}
+                y1={y1}
+                x2={x2}
+                y2={y2}
+                stroke={isRip ? '#F59E0B' : '#38BDF8'}
+                strokeWidth="1.5"
+                strokeDasharray="6 3"
+              />
+            </g>
+          );
+        })}
+
+        {/* Crisp outer sheet border */}
+        <rect
+          x={sheetX}
+          y={sheetY}
+          width={drawW}
+          height={drawH}
+          rx={2}
+          fill="none"
+          stroke="#7C879C"
+          strokeWidth="1.25"
+          pointerEvents="none"
+        />
+      </svg>
+
+      {/* Compact Diagram Legend */}
+      <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[10.5px] text-[#9AA2B1]">
+        <span className="inline-flex items-center gap-1.5">
+          <span className="inline-block h-0.5 w-4 border-t-2 border-dashed border-[#F59E0B]" />
+          Rip cut
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="inline-block h-0.5 w-4 border-t-2 border-dashed border-[#38BDF8]" />
+          Crosscut
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="inline-block h-2.5 w-3.5 rounded-[2px] border border-[#64748B] bg-[#2B313D]" />
+          Offcut / waste
+        </span>
+        {hasRotatedPart && (
+          <span className="inline-flex items-center gap-1 text-[#CBD5E1]">
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 12 12"
+              className="h-3 w-3 shrink-0"
+            >
+              <path
+                d="M 9.2 5.4 A 4 4 0 1 1 7.1 2.3"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.4"
+                strokeLinecap="round"
+              />
+              <polygon points="10.4,5.7 7.3,4.7 9.1,2.5" fill="currentColor" />
+            </svg>
+            Rotated 90° across grain
+          </span>
+        )}
+      </div>
+
+      {/* Ordered Step-by-step Sheet Breakdown Checklist */}
+      {sheet.cutSteps.length > 0 && (
+        <div
+          data-testid="sheet-cut-steps"
+          className="mt-2.5 border-t border-[#2E3440] pt-2.5"
+        >
+          <div className="mb-1.5 text-[10.5px] font-semibold tracking-wide text-[#9AA2B1] uppercase">
+            Sheet Breakdown Steps
+          </div>
+          <ol className="space-y-1.5">
+            {sheet.cutSteps.map((step) => {
+              const { bodyText, badgePartName } = parseSheetStepDisplay(step);
+              return (
+                <li
+                  key={step.id}
+                  className="flex items-start gap-2 text-xs leading-snug text-[#CBD5E1]"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="mt-0.5 inline-block h-3 w-3 shrink-0 rounded-[2px] border border-[#6B7588]"
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span>{bodyText}</span>
+                    {badgePartName && (
+                      <span className="ml-1.5 inline-flex items-center rounded bg-[#E08E45]/15 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-[#F2C97D] ring-1 ring-[#E08E45]/35">
+                        → {badgePartName}
+                      </span>
+                    )}
+                  </span>
+                </li>
+              );
+            })}
+          </ol>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function CutListView() {
   const projectName = useProjectStore((s) => s.name);
   const kerf = useProjectStore((s) => s.settings.kerf);
   const allowSheetRotation = useProjectStore((s) => Boolean(s.settings.allowSheetRotation));
+  const setAllowSheetRotation = useProjectStore((s) => s.setAllowSheetRotation);
   const evaluation = useProjectStore((s) => s.evaluation);
   const partCache = useProjectStore((s) => s.partCache);
   const instances = useProjectStore((s) => s.instances);
@@ -747,11 +1254,17 @@ export function CutListView() {
   };
 
   const clampedYield = Math.max(0, Math.min(100, cutList.overallYieldPercent));
-  const offcutPct = cutList.boards.length > 0 ? Math.max(0, 100 - clampedYield) : 0;
+  const hasAnyStock = cutList.boards.length > 0 || cutList.sheetPlans.length > 0;
+  const offcutPct = hasAnyStock ? Math.max(0, 100 - clampedYield) : 0;
+  const totalSheetSqFt = useMemo(
+    () =>
+      cutList.sheetPlans.reduce((sum, s) => sum + (s.totalArea || 0) / 144, 0),
+    [cutList.sheetPlans],
+  );
 
   return (
     <div className="flex h-full w-full min-h-0 overflow-hidden bg-[#181B20] text-[#E6E8EC]">
-      {/* Left Column (~60%): Optimized Cut List, Shopping List, 1D SVG Diagrams & Parts Schedule */}
+      {/* Left Column (~60%): Optimized Cut List, Shopping List, 1D/2D SVG Diagrams & Parts Schedule */}
       <section className="flex min-w-0 flex-[3] flex-col overflow-y-auto border-r border-[#2E3440] p-5">
         {/* Header Row */}
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -760,10 +1273,29 @@ export function CutListView() {
               Optimized Cut List &amp; Shopping List
             </h1>
             <p className="text-xs text-[#9AA2B1]">
-              1D kerf-aware board packing computed from placed Assembly instances
+              {cutList.sheetPlans.length > 0 && cutList.boards.length > 0
+                ? 'Kerf-aware 1D board & 2D plywood sheet packing computed from placed Assembly instances'
+                : cutList.sheetPlans.length > 0
+                  ? '2D kerf-aware guillotine sheet packing computed from placed Assembly instances'
+                  : '1D kerf-aware board packing computed from placed Assembly instances'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
+            {cutList.sheetPlans.length > 0 && (
+              <label
+                title="Ignore plywood face grain direction to pack parts more tightly"
+                className="flex cursor-pointer items-center gap-2 rounded-md border border-[#2E3440] bg-[#20242B] px-3 py-1.5 text-xs text-[#E6E8EC] transition-colors hover:border-[#454E5E]"
+              >
+                <input
+                  type="checkbox"
+                  data-testid="cutlist-sheet-rotation-toggle"
+                  checked={allowSheetRotation}
+                  onChange={(e) => setAllowSheetRotation(e.target.checked)}
+                  className="h-3.5 w-3.5 cursor-pointer accent-[#E08E45]"
+                />
+                <span className="font-medium">Allow 90° sheet rotation</span>
+              </label>
+            )}
             <div
               data-testid="cutlist-overall-dims"
               title={
@@ -806,21 +1338,33 @@ export function CutListView() {
 
         {/* 3 Summary KPI Cards */}
         <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-3">
-          {/* Card 1: Raw Lumber Needed */}
+          {/* Card 1: Raw Lumber / Sheet Goods Needed */}
           <div className="rounded-lg border border-[#2E3440] bg-[#20242B] p-3.5">
-            <div className="text-xs font-medium text-[#9AA2B1]">Raw Lumber Needed</div>
+            <div className="text-xs font-medium text-[#9AA2B1]">
+              {cutList.sheetPlans.length > 0 && cutList.boards.length > 0
+                ? 'Raw Lumber & Sheets Needed'
+                : cutList.sheetPlans.length > 0
+                  ? 'Sheet Goods Needed'
+                  : 'Raw Lumber Needed'}
+            </div>
             <div className="mt-1.5 space-y-1">
               {cutList.bom.length === 0 ? (
                 <div className="text-sm font-medium text-[#9AA2B1]">No boards required</div>
               ) : (
                 cutList.bom.map((entry, idx) => (
                   <div
-                    key={`${entry.stockLabel}-${entry.boardLength}-${entry.rippedNote ?? ''}-${idx}`}
+                    key={`${entry.stockLabel}-${entry.boardLength}-${entry.boardLengthLabel}-${entry.rippedNote ?? ''}-${idx}`}
                     className="flex flex-wrap items-baseline gap-1.5 text-base font-semibold leading-tight text-[#E6E8EC]"
                   >
-                    <span>
-                      {entry.quantity} × {entry.stockLabel} @ {entry.boardLengthLabel}
-                    </span>
+                    {entry.material === 'plywood' ? (
+                      <span>
+                        {entry.quantity}× {entry.stockLabel} · {entry.boardLengthLabel}
+                      </span>
+                    ) : (
+                      <span>
+                        {entry.quantity} × {entry.stockLabel} @ {entry.boardLengthLabel}
+                      </span>
+                    )}
                     {entry.rippedNote && (
                       <span className="text-[11px] font-normal text-[#9AA2B1]">
                         ({entry.rippedNote})
@@ -836,8 +1380,26 @@ export function CutListView() {
               )}
             </div>
             <div className="mt-2 font-mono text-[11px] text-[#9AA2B1]">
-              Total: {formatFeetInches(cutList.totalBoardLength)} (
-              {(cutList.totalBoardLength / 12).toFixed(1)} lin. ft)
+              {cutList.boards.length > 0 && cutList.sheetPlans.length > 0 ? (
+                <>
+                  {formatFeetInches(cutList.totalBoardLength)} (
+                  {(cutList.totalBoardLength / 12).toFixed(1)} lin. ft) ·{' '}
+                  {cutList.sheetPlans.length}{' '}
+                  {cutList.sheetPlans.length === 1 ? 'sheet' : 'sheets'} (
+                  {totalSheetSqFt.toFixed(1)} sq. ft)
+                </>
+              ) : cutList.sheetPlans.length > 0 ? (
+                <>
+                  Total: {cutList.sheetPlans.length}{' '}
+                  {cutList.sheetPlans.length === 1 ? 'sheet' : 'sheets'} (
+                  {totalSheetSqFt.toFixed(1)} sq. ft)
+                </>
+              ) : (
+                <>
+                  Total: {formatFeetInches(cutList.totalBoardLength)} (
+                  {(cutList.totalBoardLength / 12).toFixed(1)} lin. ft)
+                </>
+              )}
             </div>
           </div>
 
@@ -871,7 +1433,11 @@ export function CutListView() {
             </div>
             <div className="mt-2 text-[11px] text-[#9AA2B1]">
               {totalPartsCount} cut {totalPartsCount === 1 ? 'part' : 'parts'} across{' '}
-              {cutList.boards.length} {cutList.boards.length === 1 ? 'board' : 'boards'}
+              {cutList.boards.length > 0 && cutList.sheetPlans.length > 0
+                ? `${cutList.boards.length} ${cutList.boards.length === 1 ? 'board' : 'boards'} & ${cutList.sheetPlans.length} ${cutList.sheetPlans.length === 1 ? 'sheet' : 'sheets'}`
+                : cutList.sheetPlans.length > 0
+                  ? `${cutList.sheetPlans.length} ${cutList.sheetPlans.length === 1 ? 'sheet' : 'sheets'}`
+                  : `${cutList.boards.length} ${cutList.boards.length === 1 ? 'board' : 'boards'}`}
             </div>
           </div>
         </div>
@@ -892,30 +1458,52 @@ export function CutListView() {
         )}
 
         {/* 1D Board Cutting Diagrams */}
-        <div className="mt-5">
-          <div className="mb-2.5 flex items-baseline justify-between">
-            <h2 className="text-sm font-semibold text-[#E6E8EC]">
-              1D Board Cutting Diagrams{' '}
-              <span className="font-normal text-[#9AA2B1]">(8&apos; Standard Stock)</span>
-            </h2>
-            <span className="text-[11px] text-[#9AA2B1]">
-              Hover any segment for exact tape-measure stops
-            </span>
-          </div>
-
-          {cutList.boards.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-[#2E3440] bg-[#20242B]/60 p-6 text-center text-xs text-[#9AA2B1]">
-              No parts placed in the Assembly yet. Add parts in the Assembly tab to generate
-              optimized 1D cutting diagrams.
+        {(cutList.boards.length > 0 || cutList.sheetPlans.length === 0) && (
+          <div className="mt-5">
+            <div className="mb-2.5 flex items-baseline justify-between">
+              <h2 className="text-sm font-semibold text-[#E6E8EC]">
+                1D Board Cutting Diagrams{' '}
+                <span className="font-normal text-[#9AA2B1]">(8&apos; Standard Stock)</span>
+              </h2>
+              <span className="text-[11px] text-[#9AA2B1]">
+                Hover any segment for exact tape-measure stops
+              </span>
             </div>
-          ) : (
+
+            {cutList.boards.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-[#2E3440] bg-[#20242B]/60 p-6 text-center text-xs text-[#9AA2B1]">
+                No parts placed in the Assembly yet. Add parts in the Assembly tab to generate
+                optimized cutting diagrams.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {cutList.boards.map((board) => (
+                  <BoardDiagramCard key={board.boardIndex} board={board} />
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 2D Plywood Sheet Diagrams */}
+        {cutList.sheetPlans.length > 0 && (
+          <div data-testid="cutlist-sheet-diagrams" className="mt-5">
+            <div className="mb-2.5 flex items-baseline justify-between">
+              <h2 className="text-sm font-semibold text-[#E6E8EC]">
+                Plywood Sheet Diagrams{' '}
+                <span className="font-normal text-[#9AA2B1]">(2D Guillotine Layouts)</span>
+              </h2>
+              <span className="text-[11px] text-[#9AA2B1]">
+                Hover any panel for coordinates &amp; cut lines
+              </span>
+            </div>
             <div className="space-y-3">
-              {cutList.boards.map((board) => (
-                <BoardDiagramCard key={board.boardIndex} board={board} />
+              {cutList.sheetPlans.map((sheet) => (
+                <SheetDiagramCard key={sheet.sheetIndex} sheet={sheet} />
               ))}
             </div>
-          )}
-        </div>
+          </div>
+        )}
 
         {/* Parts Schedule Table */}
         <div className="mt-5 pb-4">

@@ -667,4 +667,65 @@ crosscut 24" as slat`;
       'bridle_fork: Cutout 3 1/2" x 1/2" through at 0" from left, 1/2" from back (back edge (after Roll 90 deg))',
     );
   });
+
+  it('renders 2D plywood sheet cutting diagrams, sheet BOM rows, and breakdown checklists cleanly in PDF', () => {
+    const dsl = `
+      stock plywood 3/4"
+      rip 24" as _strip
+      select _strip
+      crosscut 36" as side_panel
+      crosscut 30" as shelf_panel
+      select side_panel
+      dado 12" width 3/4" depth 1/4"
+
+      stock plywood 1/4" 2'x4'
+      rip 20" as _back_strip
+      select _back_strip
+      crosscut 36" as back_panel
+    `;
+    const evalRes = evaluateCutScript(dsl, 0.125);
+    expect(evalRes.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
+
+    const instances: PartInstance[] = [
+      makeInstance('i-s1', 'side_panel', 'side_panel #1'),
+      makeInstance('i-s2', 'side_panel', 'side_panel #2'),
+      makeInstance('i-sh1', 'shelf_panel', 'shelf_panel #1'),
+      makeInstance('i-sh2', 'shelf_panel', 'shelf_panel #2'),
+      makeInstance('i-bk', 'back_panel', 'back_panel #1'),
+    ];
+    const cutList = optimizeCutList(evalRes.parts, instances, 0.125, {
+      allowSheetRotation: true,
+    });
+    expect(cutList.boards).toHaveLength(0);
+    expect(cutList.sheetPlans.length).toBeGreaterThanOrEqual(2);
+
+    const doc = generatePlanPdf({
+      projectName: 'Birch Cabinet',
+      kerf: 0.125,
+      cutList,
+      capturedViews: makeStubCapturedViews({ length: 30, width: 24, height: 36 }),
+      date: new Date('2026-12-12T12:00:00Z'),
+    });
+
+    const rawPdf = doc.output();
+    const decodedPdf = decodePdfStreams(rawPdf);
+    expect(rawPdf.startsWith('%PDF-')).toBe(true);
+    expect(doc.getNumberOfPages()).toBeGreaterThanOrEqual(3);
+
+    // BOM shows plywood sheets cleanly (not linear feet)
+    expect(decodedPdf).toContain('3/4" Plywood');
+    expect(decodedPdf).toContain('1/4" Plywood');
+    expect(decodedPdf).toContain("4'×8' sheet");
+    expect(decodedPdf).toContain("2'×4' panel");
+
+    // 2D Sheet Diagram pages & metadata
+    expect(decodedPdf).toContain('2D PLYWOOD SHEET DIAGRAMS');
+    expect(decodedPdf).toContain('Sheet #1');
+    expect(decodedPdf).toContain('90° rotation allowed');
+    expect(decodedPdf).toContain('side_panel');
+    expect(decodedPdf).toContain('shelf_panel');
+    expect(decodedPdf).toContain('back_panel');
+    expect(decodedPdf).toContain('Rip ');
+    expect(decodedPdf).toContain('Crosscut ');
+  });
 });

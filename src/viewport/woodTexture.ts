@@ -1,0 +1,160 @@
+import * as THREE from 'three';
+
+export const PINE_LUMBER_HEX = 0xd9b07e;
+export const BIRCH_PLYWOOD_HEX = 0xe8d5b5;
+export const BIRCH_PLYWOOD_TINT_HEX = 0xfaf2e4;
+export const BIRCH_PLYWOOD_PDF_ISO_HEX = 0xf3e6cc;
+
+export interface WoodTextureOptions {
+  repeatX?: number;
+  repeatY?: number;
+}
+
+/**
+ * Generates a subtle warm pine wood grain CanvasTexture so dimensional lumber
+ * boards read clearly without overpowering edge outlines.
+ */
+export function createPineWoodTexture(
+  options?: WoodTextureOptions,
+): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  // Warm medium pine/oak base tone
+  ctx.fillStyle = '#D9B07E';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Subtle horizontal grain bands (deterministic PRNG so renders are stable)
+  let seed = 1337;
+  const nextRand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  for (let i = 0; i < 42; i++) {
+    const y = nextRand() * canvas.height;
+    const h = 0.8 + nextRand() * 2.6;
+    const darker = nextRand() > 0.42;
+    const alpha = 0.04 + nextRand() * 0.075;
+    ctx.fillStyle = darker
+      ? `rgba(148, 98, 48, ${alpha.toFixed(3)})`
+      : `rgba(242, 214, 174, ${alpha.toFixed(3)})`;
+    ctx.fillRect(0, y, canvas.width, h);
+  }
+
+  // Soft wavy cathedral grain lines
+  ctx.lineWidth = 1;
+  for (let i = 0; i < 14; i++) {
+    const baseY = (i / 14) * canvas.height;
+    const amp = 1.5 + nextRand() * 3.5;
+    const freq = 0.008 + nextRand() * 0.01;
+    const phase = nextRand() * Math.PI * 2;
+    ctx.strokeStyle = `rgba(138, 90, 44, ${(0.05 + nextRand() * 0.06).toFixed(3)})`;
+    ctx.beginPath();
+    for (let x = 0; x <= canvas.width; x += 16) {
+      const y = baseY + Math.sin(x * freq + phase) * amp;
+      if (x === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(options?.repeatX ?? 0.06, options?.repeatY ?? 0.14);
+  texture.needsUpdate = true;
+  return texture;
+}
+
+/**
+ * Generates a warm pale Baltic birch plywood procedural CanvasTexture
+ * (base #E8D5B5 with delicate rotary-cut birch veneer grain and soft sheen),
+ * cleanly distinct from warmer medium pine/oak dimensional lumber.
+ */
+export function createBirchPlywoodTexture(
+  options?: WoodTextureOptions,
+): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  // Warm pale cream-birch base
+  ctx.fillStyle = '#E8D5B5';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Deterministic PRNG for stable visual snapshots
+  let seed = 4207;
+  const nextRand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  // Broad, very soft rotary-cut veneer figure bands
+  for (let i = 0; i < 28; i++) {
+    const y = nextRand() * canvas.height;
+    const h = 4 + nextRand() * 14;
+    const lighter = nextRand() > 0.45;
+    const alpha = 0.03 + nextRand() * 0.055;
+    ctx.fillStyle = lighter
+      ? `rgba(255, 248, 234, ${alpha.toFixed(3)})`
+      : `rgba(184, 150, 108, ${alpha.toFixed(3)})`;
+    ctx.fillRect(0, y, canvas.width, h);
+  }
+
+  // Fine straight birch veneer fibers along face grain (+X)
+  for (let y = 0; y < canvas.height; y += 3) {
+    const wave =
+      Math.sin(y * 0.19) * 0.5 +
+      Math.sin(y * 0.53 + 1.1) * 0.35 +
+      Math.sin(y * 1.13 + 0.4) * 0.15;
+    const alpha = 0.018 + Math.abs(wave) * 0.032;
+    ctx.fillStyle =
+      wave >= 0
+        ? `rgba(170, 136, 94, ${alpha.toFixed(3)})`
+        : `rgba(255, 250, 240, ${(alpha * 0.9).toFixed(3)})`;
+    ctx.fillRect(0, y, canvas.width, 1.5);
+  }
+
+  // Delicate elongated wavy rotary-cut birch swirls
+  ctx.lineWidth = 1;
+  for (let i = 0; i < 16; i++) {
+    const baseY = (i / 16) * canvas.height + 6;
+    const amp = 2 + nextRand() * 5;
+    const freq = 0.006 + nextRand() * 0.008;
+    const phase = nextRand() * Math.PI * 2;
+    ctx.strokeStyle = `rgba(168, 134, 92, ${(0.035 + nextRand() * 0.045).toFixed(3)})`;
+    ctx.beginPath();
+    for (let x = 0; x <= canvas.width; x += 16) {
+      const y = baseY + Math.sin(x * freq + phase) * amp;
+      if (x === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+
+  // Subtle fine pale birch mineral flecks
+  for (let i = 0; i < 36; i++) {
+    const x = nextRand() * canvas.width;
+    const y = nextRand() * canvas.height;
+    const len = 6 + nextRand() * 18;
+    ctx.fillStyle = `rgba(162, 128, 86, ${(0.03 + nextRand() * 0.04).toFixed(3)})`;
+    ctx.fillRect(x, y, len, 1);
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(options?.repeatX ?? 0.04, options?.repeatY ?? 0.06);
+  texture.needsUpdate = true;
+  return texture;
+}

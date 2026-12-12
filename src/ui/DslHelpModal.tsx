@@ -125,15 +125,34 @@ export function DslHelpModal({ open, onClose }: DslHelpModalProps) {
                     [<span className="text-[#D9B07E]">as</span> &lt;name&gt;]
                   </span>
                 </code>
+                <code className="mt-1 block font-mono text-[12px] text-[#E6E8EC]">
+                  <span className="font-semibold text-[#E08E45]">stock</span>{' '}
+                  <span className="text-[#7DD3FC]">plywood</span>{' '}
+                  <span className="text-[#F2C97D]">&lt;thickness&gt;</span>{' '}
+                  <span className="text-[#9AA2B1]">
+                    [<span className="text-[#7DD3FC]">&lt;W&gt;x&lt;L&gt;</span>]
+                  </span>{' '}
+                  <span className="text-[#9AA2B1]">
+                    [<span className="text-[#D9B07E]">as</span> &lt;name&gt;]
+                  </span>
+                </code>
                 <p className="mt-1 text-[#B0B7C5]">
                   Creates a rectangular board (grain along{' '}
                   <code className="font-mono text-[#E6E8EC]">+X</code>; defaults to{' '}
                   <code className="font-mono text-[#F2C97D]">8&apos;</code> /{' '}
                   <code className="font-mono text-[#F2C97D]">96&quot;</code> when{' '}
-                  <code className="font-mono text-[#F2C97D]">&lt;length&gt;</code> is omitted) and
-                  sets it as the active piece (anonymous if{' '}
-                  <code className="font-mono text-[#D9B07E]">as &lt;name&gt;</code> is omitted).
-                  Multiple <code className="font-mono text-[#E08E45]">stock</code> lines lay out
+                  <code className="font-mono text-[#F2C97D]">&lt;length&gt;</code> is omitted) or
+                  an exact-thickness plywood sheet (defaults to{' '}
+                  <code className="font-mono text-[#7DD3FC]">4&apos;x8&apos;</code>, e.g.{' '}
+                  <code className="rounded bg-[#181B20] px-1 py-0.5 font-mono text-[#E6E8EC]">
+                    stock plywood 3/4&quot;
+                  </code>{' '}
+                  or{' '}
+                  <code className="rounded bg-[#181B20] px-1 py-0.5 font-mono text-[#E6E8EC]">
+                    stock plywood 1/4&quot; 2&apos;x4&apos;
+                  </code>
+                  ) and sets it as the active piece. Multiple{' '}
+                  <code className="font-mono text-[#E08E45]">stock</code> lines lay out
                   side-by-side along <code className="font-mono text-[#E6E8EC]">+Z</code>.
                 </p>
               </div>
@@ -670,6 +689,31 @@ export function DslHelpModal({ open, onClose }: DslHelpModalProps) {
                 or{' '}
                 <code className="rounded bg-[#181B20] px-1.5 py-0.5 font-mono text-[#7DD3FC]">
                   stock 3/4&quot;x5-1/2&quot; 6&apos;
+                </code>
+                .
+              </div>
+              <div className="mt-2 border-t border-[#2E3440] pt-2 text-[11.5px] text-[#B0B7C5]">
+                <strong className="font-semibold text-[#E6E8EC]">
+                  Plywood Sheet Goods (<code className="font-mono text-[#7DD3FC]">stock plywood</code>):
+                </strong>{' '}
+                Exact thickness (no nominal shrinkage), defaults to{' '}
+                <code className="font-mono text-[#7DD3FC]">4&apos;x8&apos;</code> (face grain along{' '}
+                <code className="font-mono text-[#E6E8EC]">+X</code>) and packs onto 2D guillotine
+                sheet diagrams in Cut List &amp; PDF. Examples:{' '}
+                <code className="rounded bg-[#181B20] px-1.5 py-0.5 font-mono text-[#E6E8EC]">
+                  stock plywood 3/4&quot;
+                </code>
+                ,{' '}
+                <code className="rounded bg-[#181B20] px-1.5 py-0.5 font-mono text-[#E6E8EC]">
+                  stock plywood 23/32&quot;
+                </code>
+                ,{' '}
+                <code className="rounded bg-[#181B20] px-1.5 py-0.5 font-mono text-[#E6E8EC]">
+                  stock plywood 1/4&quot; 2&apos;x4&apos;
+                </code>
+                ,{' '}
+                <code className="rounded bg-[#181B20] px-1.5 py-0.5 font-mono text-[#E6E8EC]">
+                  stock plywood 1/2&quot; 5&apos;x5&apos;
                 </code>
                 .
               </div>

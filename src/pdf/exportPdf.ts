@@ -21,8 +21,11 @@ import type {
   BoardCutStep,
   CutListResult,
   EndCutSpec,
+  SheetCutPlan,
+  SheetCutStep,
 } from '../types.ts';
 import type { CapturedAssemblyViews, CapturedView } from '../viewport/PdfRenderer.ts';
+import { formatPlywoodThickness } from '../dsl/lumber.ts';
 import {
   formatFeetInches,
   formatInches,
@@ -71,9 +74,11 @@ const COLORS = {
   amberBar: [217, 119, 6] as Rgb,
   amberBg: [254, 243, 199] as Rgb,
   woodFill: [245, 230, 211] as Rgb,
+  birchFill: [248, 240, 222] as Rgb,
   woodStroke: [120, 53, 15] as Rgb,
   joineryFill: [233, 211, 184] as Rgb,
   joineryThroughFill: [215, 222, 232] as Rgb,
+  cutCrosscutBlue: [2, 132, 199] as Rgb,
   trackBg: [226, 232, 240] as Rgb,
   hatchStroke: [203, 213, 225] as Rgb,
   yieldGreen: [21, 128, 61] as Rgb,
@@ -589,21 +594,29 @@ function renderAssemblyPlanPage(doc: jsPDF, params: PlanPdfParams, planDate: Dat
  */
 function renderShoppingListAndSchedulePages(doc: jsPDF, params: PlanPdfParams): void {
   const { projectName, cutList } = params;
+  const hasSheets = cutList.sheetPlans.length > 0;
+  const totalBoards = cutList.boards.length;
+  const totalSheets = cutList.sheetPlans.length;
+  const totalSheetSqFt = cutList.sheetPlans.reduce(
+    (acc, sheet) => acc + sheet.totalArea / 144,
+    0,
+  );
   let y = drawPageHeader(
     doc,
     projectName,
     'SHOPPING LIST (BOM) & PARTS SCHEDULE',
-    'Raw dimensional lumber requirements and complete cut-part schedule',
+    hasSheets
+      ? 'Raw lumber, plywood sheet goods requirements, and complete cut-part schedule'
+      : 'Raw dimensional lumber requirements and complete cut-part schedule',
   );
 
   // KPI Summary Strip (3 cards)
   const kpiGap = 0.15;
   const kpiW = (CONTENT_W - kpiGap * 2) / 3;
   const kpiH = 0.72;
-  const totalBoards = cutList.boards.length;
   const totalPartsCount = cutList.schedule.reduce((acc, row) => acc + row.quantity, 0);
 
-  // KPI 1: Raw Lumber
+  // KPI 1: Raw Lumber / Sheet Goods
   const k1X = MARGIN_X;
   setFill(doc, COLORS.white);
   setDraw(doc, COLORS.border);
@@ -612,22 +625,34 @@ function renderShoppingListAndSchedulePages(doc: jsPDF, params: PlanPdfParams): 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7);
   setText(doc, COLORS.inkSubtle);
-  doc.text('RAW LUMBER TOTAL', k1X + 0.12, y + 0.18);
+  doc.text(
+    hasSheets && totalBoards > 0
+      ? 'RAW LUMBER & SHEETS'
+      : hasSheets
+        ? 'SHEET GOODS TOTAL'
+        : 'RAW LUMBER TOTAL',
+    k1X + 0.12,
+    y + 0.18,
+  );
   doc.setFontSize(12);
   setText(doc, COLORS.ink);
-  doc.text(
-    `${totalBoards} ${totalBoards === 1 ? 'Board' : 'Boards'}`,
-    k1X + 0.12,
-    y + 0.42,
-  );
+  const kpi1Main =
+    hasSheets && totalBoards > 0
+      ? `${totalBoards} ${totalBoards === 1 ? 'Board' : 'Boards'} + ${totalSheets} ${totalSheets === 1 ? 'Sheet' : 'Sheets'}`
+      : hasSheets
+        ? `${totalSheets} ${totalSheets === 1 ? 'Sheet' : 'Sheets'}`
+        : `${totalBoards} ${totalBoards === 1 ? 'Board' : 'Boards'}`;
+  doc.text(fitTextToWidth(doc, kpi1Main, kpiW - 0.24), k1X + 0.12, y + 0.42);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.5);
   setText(doc, COLORS.inkMuted);
-  doc.text(
-    `${formatFeetInches(cutList.totalBoardLength)} (${formatLinearFeet(cutList.totalBoardLength)})`,
-    k1X + 0.12,
-    y + 0.6,
-  );
+  const kpi1Sub =
+    hasSheets && totalBoards > 0
+      ? `${formatLinearFeet(cutList.totalBoardLength)} · ${totalSheetSqFt.toFixed(1)} sq ft`
+      : hasSheets
+        ? `${totalSheetSqFt.toFixed(1)} sq ft total sheet area`
+        : `${formatFeetInches(cutList.totalBoardLength)} (${formatLinearFeet(cutList.totalBoardLength)})`;
+  doc.text(fitTextToWidth(doc, kpi1Sub, kpiW - 0.24), k1X + 0.12, y + 0.6);
 
   // KPI 2: Material Yield %
   const k2X = MARGIN_X + kpiW + kpiGap;
@@ -723,15 +748,19 @@ function renderShoppingListAndSchedulePages(doc: jsPDF, params: PlanPdfParams): 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
   setText(doc, COLORS.ink);
-  doc.text('RAW LUMBER SHOPPING LIST (BOM)', MARGIN_X, y + 0.12);
+  doc.text(
+    hasSheets ? 'SHOPPING LIST (BOM — LUMBER & SHEET GOODS)' : 'RAW LUMBER SHOPPING LIST (BOM)',
+    MARGIN_X,
+    y + 0.12,
+  );
   y += 0.22;
 
   const bomCols = [
-    { label: 'Stock', width: 1.25, align: 'left' as const },
-    { label: 'Standard Length', width: 1.35, align: 'left' as const },
-    { label: 'Qty', width: 0.7, align: 'right' as const },
-    { label: 'Total Linear', width: 1.45, align: 'right' as const },
-    { label: 'Notes', width: 2.75, align: 'left' as const },
+    { label: 'Stock', width: 1.35, align: 'left' as const },
+    { label: hasSheets ? 'Size / Length' : 'Standard Length', width: 1.35, align: 'left' as const },
+    { label: 'Qty', width: 0.65, align: 'right' as const },
+    { label: hasSheets ? 'Total' : 'Total Linear', width: 1.5, align: 'right' as const },
+    { label: 'Notes', width: 2.65, align: 'left' as const },
   ];
 
   const drawBomTableHeader = (): void => {
@@ -780,13 +809,23 @@ function renderShoppingListAndSchedulePages(doc: jsPDF, params: PlanPdfParams): 
 
       const notes: string[] = [];
       if (entry.rippedNote) notes.push(entry.rippedNote);
-      if (entry.isCustomLength) notes.push('Custom length (> 16\')');
+      if (entry.isCustomLength) {
+        notes.push(entry.material === 'plywood' ? 'Custom sheet size' : 'Custom length (> 16\')');
+      }
+      if (entry.material === 'plywood' && notes.length === 0) {
+        notes.push('Sheet goods');
+      }
+
+      const totalCell =
+        entry.material === 'plywood'
+          ? `${(((entry.sheetWidth ?? 48) * (entry.sheetLength ?? entry.boardLength) * entry.quantity) / 144).toFixed(1)} sq ft`
+          : `${formatFeetInches(entry.boardLength * entry.quantity)} (${formatLinearFeet(entry.boardLength * entry.quantity)})`;
 
       const cells = [
         entry.stockLabel,
         entry.boardLengthLabel,
         String(entry.quantity),
-        `${formatFeetInches(entry.boardLength * entry.quantity)} (${formatLinearFeet(entry.boardLength * entry.quantity)})`,
+        totalCell,
         notes.join(' · ') || '—',
       ];
 
@@ -814,11 +853,20 @@ function renderShoppingListAndSchedulePages(doc: jsPDF, params: PlanPdfParams): 
     doc.setFontSize(8);
     setText(doc, COLORS.ink);
     doc.text('TOTAL', MARGIN_X + 0.1, y + 0.165);
-    doc.text(String(totalBoards), MARGIN_X + bomCols[0].width + bomCols[1].width + bomCols[2].width - 0.1, y + 0.165, {
-      align: 'right',
-    });
     doc.text(
-      `${formatFeetInches(cutList.totalBoardLength)} (${formatLinearFeet(cutList.totalBoardLength)})`,
+      String(totalBoards + totalSheets),
+      MARGIN_X + bomCols[0].width + bomCols[1].width + bomCols[2].width - 0.1,
+      y + 0.165,
+      { align: 'right' },
+    );
+    const totalSummaryStr =
+      hasSheets && totalBoards > 0
+        ? `${formatLinearFeet(cutList.totalBoardLength)} + ${totalSheetSqFt.toFixed(1)} sq ft`
+        : hasSheets
+          ? `${totalSheetSqFt.toFixed(1)} sq ft`
+          : `${formatFeetInches(cutList.totalBoardLength)} (${formatLinearFeet(cutList.totalBoardLength)})`;
+    doc.text(
+      fitTextToWidth(doc, totalSummaryStr, bomCols[3].width - 0.14),
       MARGIN_X + bomCols[0].width + bomCols[1].width + bomCols[2].width + bomCols[3].width - 0.1,
       y + 0.165,
       { align: 'right' },
@@ -1572,6 +1620,9 @@ function renderBoardCuttingDiagramPages(doc: jsPDF, params: PlanPdfParams): void
   const boards = cutList.boards;
 
   if (boards.length === 0) {
+    if (cutList.sheetPlans.length > 0) {
+      return;
+    }
     doc.addPage();
     const y = drawPageHeader(
       doc,
@@ -1624,6 +1675,493 @@ function renderBoardCuttingDiagramPages(doc: jsPDF, params: PlanPdfParams): void
         drawBoardDiagramCard(
           doc,
           chunk.board,
+          MARGIN_X,
+          chunk.y,
+          CONTENT_W,
+          chunk.height,
+          chunk.steps,
+          chunk.stepStartIdx,
+          chunk.stepEndIdx,
+        );
+      }
+    }
+  }
+}
+
+function sheetStepsToBoardSteps(steps: readonly SheetCutStep[]): BoardCutStep[] {
+  return steps.map((step) => {
+    const resultingPartName = step.resultingPartName;
+    let description = step.text;
+    if (resultingPartName) {
+      const token = ` -> ${resultingPartName}`;
+      const idx = description.indexOf(token);
+      if (idx !== -1) {
+        const before = description.slice(0, idx).trim();
+        const after = description.slice(idx + token.length).trim();
+        description = after ? `${before} ${after}` : before;
+      }
+    }
+    return {
+      kind: step.kind === 'joinery' ? 'dado' : step.kind,
+      description,
+      partId: resultingPartName ?? '',
+      ...(resultingPartName ? { finishedPartId: resultingPartName } : {}),
+    };
+  });
+}
+
+function computeSheetDiagramBlockHeight(sheet: SheetCutPlan): {
+  diagramBlockH: number;
+  drawW: number;
+  drawH: number;
+  scale: number;
+} {
+  const safeLen = Math.max(sheet.sheetLength, 1);
+  const safeWid = Math.max(sheet.sheetWidth, 1);
+  const maxDrawW = CONTENT_W - 0.86; // left Z-dim margin + right pad
+  const maxDrawH = 3.45;
+  const scale = Math.min(maxDrawW / safeLen, maxDrawH / safeWid);
+  const drawW = safeLen * scale;
+  const drawH = safeWid * scale;
+  // Header + top dim/grain + diagram + legend + divider
+  const diagramBlockH = CARD_HEADER_H + 0.34 + drawH + 0.24;
+  return { diagramBlockH, drawW, drawH, scale };
+}
+
+function drawSheetDiagramCard(
+  doc: jsPDF,
+  sheet: SheetCutPlan,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  steps: readonly BoardCutStep[],
+  stepStartIdx: number,
+  stepEndIdx: number,
+): void {
+  const { diagramBlockH, drawW, drawH, scale } = computeSheetDiagramBlockHeight(sheet);
+  const thicknessLabel = formatPlywoodThickness(sheet.stockProfile.thickness);
+  const usedPct =
+    sheet.totalArea > 1e-6
+      ? Math.max(0, Math.min(100, (sheet.usedArea / sheet.totalArea) * 100))
+      : 0;
+
+  // Card outer border
+  setFill(doc, COLORS.white);
+  setDraw(doc, COLORS.border);
+  doc.setLineWidth(0.01);
+  doc.rect(x, y, w, h, 'FD');
+
+  // Card header strip
+  setFill(doc, COLORS.headerBg);
+  doc.rect(x, y, w, CARD_HEADER_H, 'FD');
+
+  const sheetTitle = `Sheet #${sheet.sheetIndex} — ${thicknessLabel} Plywood (${sheet.sheetLabel})`;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.2);
+  setText(doc, COLORS.ink);
+  doc.text(fitTextToWidth(doc, sheetTitle, w * 0.54), x + 0.12, y + 0.165);
+
+  const grainNote = sheet.grainRotationAllowed ? '90° rotation allowed' : 'Grain locked';
+  const metrics = `${usedPct.toFixed(1)}% used · ${sheet.wastePercent.toFixed(1)}% waste · ${grainNote}`;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.2);
+  setText(doc, COLORS.inkMuted);
+  doc.text(fitTextToWidth(doc, metrics, w * 0.44), x + w - 0.12, y + 0.165, { align: 'right' });
+
+  // 2D scaled sheet box centered horizontally with left Z-dim space
+  const leftMargin = 0.54;
+  const rightMargin = 0.24;
+  const availW = w - leftMargin - rightMargin;
+  const sheetX = x + leftMargin + (availW - drawW) * 0.5;
+  const sheetY = y + CARD_HEADER_H + 0.3;
+
+  // Top X-axis outer dimension line
+  setDraw(doc, COLORS.inkSubtle);
+  doc.setLineWidth(0.006);
+  const topDimY = sheetY - 0.12;
+  doc.line(sheetX, topDimY, sheetX + drawW, topDimY);
+  doc.line(sheetX, topDimY - 0.04, sheetX, topDimY + 0.04);
+  doc.line(sheetX + drawW, topDimY - 0.04, sheetX + drawW, topDimY + 0.04);
+
+  const lenLabel = formatFeetInches(sheet.sheetLength);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7);
+  const lenTextW = doc.getTextWidth(lenLabel) + 0.12;
+  setFill(doc, COLORS.white);
+  doc.rect(sheetX + drawW * 0.5 - lenTextW * 0.5, topDimY - 0.065, lenTextW, 0.13, 'F');
+  setText(doc, COLORS.ink);
+  doc.text(lenLabel, sheetX + drawW * 0.5, topDimY + 0.03, { align: 'center' });
+
+  // Subtle face-grain indicator along +X
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(6.2);
+  setText(doc, COLORS.inkMuted);
+  doc.text('Face grain ->', sheetX + drawW, sheetY - 0.19, { align: 'right' });
+
+  // Left Z-axis outer dimension line
+  const leftDimX = sheetX - 0.12;
+  setDraw(doc, COLORS.inkSubtle);
+  doc.setLineWidth(0.006);
+  doc.line(leftDimX, sheetY, leftDimX, sheetY + drawH);
+  doc.line(leftDimX - 0.04, sheetY, leftDimX + 0.04, sheetY);
+  doc.line(leftDimX - 0.04, sheetY + drawH, leftDimX + 0.04, sheetY + drawH);
+
+  const widLabel = formatFeetInches(sheet.sheetWidth);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7);
+  setText(doc, COLORS.ink);
+  doc.text(widLabel, leftDimX - 0.07, sheetY + drawH * 0.5 + 0.025, { align: 'right' });
+
+  // Raw sheet background + hatched waste pattern
+  setFill(doc, COLORS.stripeBg);
+  setDraw(doc, COLORS.borderDark);
+  doc.setLineWidth(0.01);
+  doc.rect(sheetX, sheetY, drawW, drawH, 'FD');
+  drawHatchedRect(doc, sheetX, sheetY, drawW, drawH, 0.11);
+
+  // Placed parts
+  for (let i = 0; i < sheet.placedParts.length; i++) {
+    const part = sheet.placedParts[i];
+    const px = sheetX + part.x * scale;
+    const py = sheetY + part.z * scale;
+    const pw = Math.max(0.015, part.length * scale);
+    const ph = Math.max(0.015, part.width * scale);
+
+    const polyPts =
+      part.outline2D && part.outline2D.length >= 3
+        ? part.outline2D.map((pt) => ({
+            x: px + pt.x * scale,
+            y: py + pt.z * ph,
+          }))
+        : null;
+
+    setFill(doc, COLORS.birchFill);
+    setDraw(doc, COLORS.woodStroke);
+    doc.setLineWidth(0.009);
+    if (polyPts) {
+      const deltas: number[][] = [];
+      for (let k = 1; k < polyPts.length; k++) {
+        deltas.push([polyPts[k].x - polyPts[k - 1].x, polyPts[k].y - polyPts[k - 1].y]);
+      }
+      doc.lines(deltas, polyPts[0].x, polyPts[0].y, [1, 1], 'FD', true);
+    } else {
+      doc.rect(px, py, pw, ph, 'FD');
+    }
+
+    // Dashed joinery overlays (dados, grooves, rabbets, cutouts)
+    if (part.joinery2D && part.joinery2D.length > 0) {
+      setDraw(doc, COLORS.woodStroke);
+      doc.setLineWidth(0.008);
+      doc.setLineDashPattern([0.04, 0.025], 0);
+      for (const ov of part.joinery2D) {
+        const ox = px + ov.xMin * scale;
+        const ow = Math.max(0.015, (ov.xMax - ov.xMin) * scale);
+        const oy = py + ov.zMin * ph;
+        const oh = Math.max(0.015, (ov.zMax - ov.zMin) * ph);
+        setFill(doc, ov.isThrough ? COLORS.joineryThroughFill : COLORS.joineryFill);
+        doc.rect(ox, oy, ow, oh, 'FD');
+      }
+      doc.setLineDashPattern([], 0);
+    }
+
+    // Part label + L × W dimensions
+    const labelMetrics = computePdfPolygonLabelMetrics(
+      polyPts ?? [],
+      px + pw * 0.5,
+      py + ph * 0.5,
+      pw,
+      py,
+      py + ph,
+    );
+    const cx = labelMetrics.cx;
+    const cy = labelMetrics.cy;
+    const innerMaxW = labelMetrics.chordWidth - 0.06;
+    const innerMaxH = labelMetrics.maxY - labelMetrics.minY;
+    const partTitle = part.rotated ? `${part.partName} [90°]` : part.partName;
+    const dimsText = `${formatInches(part.length)} × ${formatInches(part.width)}`;
+
+    if (innerMaxW >= 0.42 && innerMaxH >= 0.3) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(innerMaxW >= 0.85 ? 7.8 : 6.8);
+      setText(doc, COLORS.ink);
+      doc.text(fitTextToWidth(doc, partTitle, innerMaxW), cx, cy - 0.02, { align: 'center' });
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(innerMaxW >= 0.85 ? 7.0 : 6.2);
+      setText(doc, COLORS.inkMuted);
+      doc.text(fitTextToWidth(doc, dimsText, innerMaxW), cx, cy + 0.115, { align: 'center' });
+    } else if (innerMaxW >= 0.22 && innerMaxH >= 0.16) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.2);
+      setText(doc, COLORS.ink);
+      doc.text(fitTextToWidth(doc, partTitle, innerMaxW), cx, cy + 0.025, { align: 'center' });
+    }
+  }
+
+  // Guillotine cut lines (dashed rip & crosscut paths)
+  if (sheet.cutLines.length > 0) {
+    doc.setLineWidth(0.011);
+    doc.setLineDashPattern([0.055, 0.032], 0);
+    for (const line of sheet.cutLines) {
+      setDraw(doc, line.orientation === 'rip' ? COLORS.amberBar : COLORS.cutCrosscutBlue);
+      doc.line(
+        sheetX + line.x1 * scale,
+        sheetY + line.z1 * scale,
+        sheetX + line.x2 * scale,
+        sheetY + line.z2 * scale,
+      );
+    }
+    doc.setLineDashPattern([], 0);
+  }
+
+  // Crisp outer sheet border redraw
+  setDraw(doc, COLORS.borderDark);
+  doc.setLineWidth(0.012);
+  doc.rect(sheetX, sheetY, drawW, drawH, 'S');
+
+  // Compact legend row beneath sheet diagram
+  const legendY = sheetY + drawH + 0.14;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(6.5);
+  setText(doc, COLORS.inkMuted);
+  let lx = x + 0.18;
+  setDraw(doc, COLORS.amberBar);
+  doc.setLineWidth(0.011);
+  doc.setLineDashPattern([0.04, 0.025], 0);
+  doc.line(lx, legendY - 0.025, lx + 0.22, legendY - 0.025);
+  doc.setLineDashPattern([], 0);
+  doc.text('Rip cut', lx + 0.27, legendY);
+
+  lx += 0.85;
+  setDraw(doc, COLORS.cutCrosscutBlue);
+  doc.setLineDashPattern([0.04, 0.025], 0);
+  doc.line(lx, legendY - 0.025, lx + 0.22, legendY - 0.025);
+  doc.setLineDashPattern([], 0);
+  doc.text('Crosscut', lx + 0.27, legendY);
+
+  lx += 0.95;
+  setFill(doc, COLORS.stripeBg);
+  setDraw(doc, COLORS.borderDark);
+  doc.setLineWidth(0.006);
+  doc.rect(lx, legendY - 0.075, 0.14, 0.085, 'FD');
+  doc.text('Offcut / waste', lx + 0.19, legendY);
+
+  // Subtle divider & checkboxed breakdown steps
+  if (stepEndIdx > stepStartIdx) {
+    const barX = x + 0.18;
+    const barW = w - 0.36;
+    const dividerY = y + diagramBlockH - 0.03;
+    setDraw(doc, COLORS.border);
+    doc.setLineWidth(0.005);
+    doc.line(barX, dividerY, barX + barW, dividerY);
+    drawCutChecklistSteps(doc, steps, stepStartIdx, stepEndIdx, barX, barW, y + diagramBlockH + 0.02);
+  }
+}
+
+function drawSheetContinuationCard(
+  doc: jsPDF,
+  sheet: SheetCutPlan,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  steps: readonly BoardCutStep[],
+  stepStartIdx: number,
+  stepEndIdx: number,
+): void {
+  const thicknessLabel = formatPlywoodThickness(sheet.stockProfile.thickness);
+
+  setFill(doc, COLORS.white);
+  setDraw(doc, COLORS.border);
+  doc.setLineWidth(0.01);
+  doc.rect(x, y, w, h, 'FD');
+
+  setFill(doc, COLORS.headerBg);
+  doc.rect(x, y, w, CONT_HEADER_H, 'FD');
+
+  const contTitle = `Sheet #${sheet.sheetIndex} — ${thicknessLabel} Plywood (${sheet.sheetLabel}) (continued)`;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.2);
+  setText(doc, COLORS.ink);
+  doc.text(fitTextToWidth(doc, contTitle, w * 0.68), x + 0.12, y + 0.165);
+
+  const rangeText = `Steps ${stepStartIdx + 1}–${stepEndIdx} of ${steps.length}`;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  setText(doc, COLORS.inkMuted);
+  doc.text(rangeText, x + w - 0.12, y + 0.165, { align: 'right' });
+
+  const barX = x + 0.18;
+  const barW = w - 0.36;
+  drawCutChecklistSteps(
+    doc,
+    steps,
+    stepStartIdx,
+    stepEndIdx,
+    barX,
+    barW,
+    y + CONT_HEADER_H + CONT_TOP_PAD,
+  );
+}
+
+interface PlannedSheetChunk {
+  sheet: SheetCutPlan;
+  steps: BoardCutStep[];
+  isContinuation: boolean;
+  stepStartIdx: number;
+  stepEndIdx: number;
+  y: number;
+  height: number;
+}
+
+interface PlannedSheetPage {
+  chunks: PlannedSheetChunk[];
+  firstSheetIndex: number;
+  lastSheetIndex: number;
+}
+
+function planSheetDiagramPages(sheets: readonly SheetCutPlan[]): PlannedSheetPage[] {
+  const pages: PlannedSheetPage[] = [];
+  let currentChunks: PlannedSheetChunk[] = [];
+  let y = DIAGRAM_PAGE_START_Y;
+
+  const flushPage = (): void => {
+    if (currentChunks.length === 0) return;
+    pages.push({
+      chunks: currentChunks,
+      firstSheetIndex: currentChunks[0].sheet.sheetIndex,
+      lastSheetIndex: currentChunks[currentChunks.length - 1].sheet.sheetIndex,
+    });
+    currentChunks = [];
+    y = DIAGRAM_PAGE_START_Y;
+  };
+
+  for (let i = 0; i < sheets.length; i++) {
+    const sheet = sheets[i];
+    const steps = sheetStepsToBoardSteps(sheet.cutSteps);
+    const { diagramBlockH } = computeSheetDiagramBlockHeight(sheet);
+    const fullH =
+      steps.length > 0
+        ? diagramBlockH + 0.02 + steps.length * STEP_LINE_H + CARD_BOTTOM_PAD
+        : diagramBlockH + 0.06;
+
+    // Case 1: Fits completely on the current page
+    if (y + fullH <= DIAGRAM_PAGE_MAX_Y + 1e-6) {
+      currentChunks.push({
+        sheet,
+        steps,
+        isContinuation: false,
+        stepStartIdx: 0,
+        stepEndIdx: steps.length,
+        y,
+        height: fullH,
+      });
+      y += fullH + CARD_GAP;
+      continue;
+    }
+
+    // Case 2: Start a fresh page if current page already has sheets
+    if (currentChunks.length > 0) {
+      flushPage();
+      if (y + fullH <= DIAGRAM_PAGE_MAX_Y + 1e-6) {
+        currentChunks.push({
+          sheet,
+          steps,
+          isContinuation: false,
+          stepStartIdx: 0,
+          stepEndIdx: steps.length,
+          y,
+          height: fullH,
+        });
+        y += fullH + CARD_GAP;
+        continue;
+      }
+    }
+
+    // Case 3: Split checklist across continuation pages
+    const firstAvail = DIAGRAM_PAGE_MAX_Y - y - diagramBlockH - 0.02 - CARD_BOTTOM_PAD;
+    const firstCount = Math.min(steps.length, Math.max(0, Math.floor(firstAvail / STEP_LINE_H)));
+    const firstH =
+      firstCount > 0
+        ? diagramBlockH + 0.02 + firstCount * STEP_LINE_H + CARD_BOTTOM_PAD
+        : diagramBlockH + 0.06;
+    currentChunks.push({
+      sheet,
+      steps,
+      isContinuation: false,
+      stepStartIdx: 0,
+      stepEndIdx: firstCount,
+      y,
+      height: firstH,
+    });
+
+    let cursor = firstCount;
+    while (cursor < steps.length) {
+      flushPage();
+      const contAvail = DIAGRAM_PAGE_MAX_Y - y - (CONT_HEADER_H + CONT_TOP_PAD) - CARD_BOTTOM_PAD;
+      const contCount = Math.min(
+        steps.length - cursor,
+        Math.max(1, Math.floor(contAvail / STEP_LINE_H)),
+      );
+      const contH = CONT_HEADER_H + CONT_TOP_PAD + contCount * STEP_LINE_H + CARD_BOTTOM_PAD;
+      currentChunks.push({
+        sheet,
+        steps,
+        isContinuation: true,
+        stepStartIdx: cursor,
+        stepEndIdx: cursor + contCount,
+        y,
+        height: contH,
+      });
+      cursor += contCount;
+      if (cursor >= steps.length) {
+        y += contH + CARD_GAP;
+      }
+    }
+  }
+
+  flushPage();
+  return pages;
+}
+
+/**
+ * Draw 2D Plywood Sheet Cutting Diagram pages with scaled vector layouts and breakdown checklists.
+ */
+function renderSheetCuttingDiagramPages(doc: jsPDF, params: PlanPdfParams): void {
+  const { projectName, kerf, cutList } = params;
+  const sheets = cutList.sheetPlans;
+  if (sheets.length === 0) return;
+
+  const plannedPages = planSheetDiagramPages(sheets);
+  for (let p = 0; p < plannedPages.length; p++) {
+    const page = plannedPages[p];
+    doc.addPage();
+    const sheetRange =
+      page.firstSheetIndex === page.lastSheetIndex
+        ? `Sheet ${page.firstSheetIndex} of ${sheets.length}`
+        : `Sheets ${page.firstSheetIndex}–${page.lastSheetIndex} of ${sheets.length}`;
+    const subtitle = `${sheetRange} · Saw Kerf ${formatInches(kerf)} · 2D guillotine sheet breakdown`;
+    drawPageHeader(doc, projectName, '2D PLYWOOD SHEET DIAGRAMS', subtitle);
+
+    for (let c = 0; c < page.chunks.length; c++) {
+      const chunk = page.chunks[c];
+      if (chunk.isContinuation) {
+        drawSheetContinuationCard(
+          doc,
+          chunk.sheet,
+          MARGIN_X,
+          chunk.y,
+          CONTENT_W,
+          chunk.height,
+          chunk.steps,
+          chunk.stepStartIdx,
+          chunk.stepEndIdx,
+        );
+      } else {
+        drawSheetDiagramCard(
+          doc,
+          chunk.sheet,
           MARGIN_X,
           chunk.y,
           CONTENT_W,
@@ -1694,6 +2232,9 @@ export function generatePlanPdf(params: PlanPdfParams): jsPDF {
 
   // Page 3+: 1D Board Cutting Diagrams (5 boards/page)
   renderBoardCuttingDiagramPages(doc, normalizedParams);
+
+  // Subsequent pages (when plywood sheets exist): 2D Plywood Sheet Cutting Diagrams
+  renderSheetCuttingDiagramPages(doc, normalizedParams);
 
   // Stamp Page X of Y footers across all pages
   renderFooters(doc, projectName, planDate);

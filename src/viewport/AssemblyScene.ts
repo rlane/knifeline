@@ -60,6 +60,12 @@ import {
   updateOrbitPivotSphere,
   type OrbitPivotInfo,
 } from './orbitPivot';
+import {
+  BIRCH_PLYWOOD_HEX,
+  BIRCH_PLYWOOD_TINT_HEX,
+  createBirchPlywoodTexture,
+  PINE_LUMBER_HEX,
+} from './woodTexture';
 
 export interface AssemblySceneState {
   instances: PartInstance[];
@@ -214,6 +220,7 @@ declare global {
 interface InstanceRenderEntry {
   instanceId: string;
   partRef: ConvexPart;
+  isPlywood: boolean;
   partEdges: PartEdge[];
   faceToEdgeIds: Map<string, string[]>;
   edgeToFaceIds: Map<string, string[]>;
@@ -270,7 +277,9 @@ const PICK_MENU_EDGE_NEARBY_PX = 14;
 const PICK_MENU_MAX_CANDIDATES = 24;
 
 const BG_COLOR = 0x14171c;
-const PINE_COLOR = 0xd9b07e;
+const PINE_COLOR = PINE_LUMBER_HEX;
+const BIRCH_COLOR = BIRCH_PLYWOOD_HEX;
+const BIRCH_TINT = BIRCH_PLYWOOD_TINT_HEX;
 const ORPHAN_COLOR = 0xe08e45;
 const EDGE_NORMAL_COLOR = 0x1e1a16;
 const EDGE_SELECTED_COLOR = 0xe08e45;
@@ -599,11 +608,13 @@ export class AssemblyScene {
   >;
 
   private woodTexture: THREE.CanvasTexture | null;
+  private birchTexture: THREE.CanvasTexture | null;
   private interferenceTexture: THREE.CanvasTexture | null;
   private normalEdgeMaterial: THREE.LineBasicMaterial;
   private orphanEdgeMaterial: THREE.LineBasicMaterial;
   private selectedEdgeMaterial: THREE.LineBasicMaterial;
   private hiddenWoodMaterial: THREE.MeshStandardMaterial;
+  private hiddenPlywoodMaterial: THREE.MeshStandardMaterial;
   private hiddenEdgeMaterial: THREE.LineBasicMaterial;
   private interferenceCount = 0;
   private entries = new Map<string, InstanceRenderEntry>();
@@ -710,6 +721,7 @@ export class AssemblyScene {
     this.scene.add(underLight);
 
     this.woodTexture = createPineGrainTexture();
+    this.birchTexture = createBirchPlywoodTexture({ repeatX: 0.045, repeatY: 0.045 });
     this.interferenceTexture = createInterferenceHatchTexture();
 
     this.normalEdgeMaterial = new THREE.LineBasicMaterial({
@@ -748,6 +760,18 @@ export class AssemblyScene {
       map: this.woodTexture ?? null,
       roughness: 0.82,
       metalness: 0.04,
+      transparent: true,
+      opacity: 0.1,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: 1,
+      polygonOffsetUnits: 1,
+    });
+    this.hiddenPlywoodMaterial = new THREE.MeshStandardMaterial({
+      color: this.birchTexture ? BIRCH_TINT : BIRCH_COLOR,
+      map: this.birchTexture ?? null,
+      roughness: 0.72,
+      metalness: 0.03,
       transparent: true,
       opacity: 0.1,
       depthWrite: false,
@@ -1176,7 +1200,9 @@ export class AssemblyScene {
     for (const [id, entry] of this.entries.entries()) {
       const isHidden = this.hiddenInstanceIds.has(id);
       entry.mesh.visible = true;
-      const isCurrentlyHidden = entry.mesh.material === this.hiddenWoodMaterial;
+      const isCurrentlyHidden =
+        entry.mesh.material === this.hiddenWoodMaterial ||
+        entry.mesh.material === this.hiddenPlywoodMaterial;
       if (isCurrentlyHidden !== isHidden) {
         appearanceChanged = true;
       }
@@ -1880,11 +1906,17 @@ export class AssemblyScene {
     this.orphanEdgeMaterial.dispose();
     this.selectedEdgeMaterial.dispose();
     this.hiddenWoodMaterial.dispose();
+    this.hiddenPlywoodMaterial.dispose();
     this.hiddenEdgeMaterial.dispose();
 
     if (this.woodTexture) {
       this.woodTexture.dispose();
       this.woodTexture = null;
+    }
+
+    if (this.birchTexture) {
+      this.birchTexture.dispose();
+      this.birchTexture = null;
     }
 
     if (this.interferenceTexture) {
@@ -1911,11 +1943,17 @@ export class AssemblyScene {
     part: ConvexPart,
   ): InstanceRenderEntry {
     const { geometry, triangleToFaceId } = buildPartGeometry(part);
+    const isPlywood = part.stockProfile.material === 'plywood';
+    const baseHex = isPlywood
+      ? this.birchTexture
+        ? BIRCH_TINT
+        : BIRCH_COLOR
+      : PINE_COLOR;
     const material = new THREE.MeshStandardMaterial({
-      color: PINE_COLOR,
-      map: this.woodTexture ?? null,
-      roughness: 0.72,
-      metalness: 0.04,
+      color: baseHex,
+      map: isPlywood ? (this.birchTexture ?? null) : (this.woodTexture ?? null),
+      roughness: isPlywood ? 0.62 : 0.72,
+      metalness: isPlywood ? 0.03 : 0.04,
       polygonOffset: true,
       polygonOffsetFactor: 1,
       polygonOffsetUnits: 1,
@@ -1994,6 +2032,7 @@ export class AssemblyScene {
     return {
       instanceId: inst.id,
       partRef: part,
+      isPlywood,
       partEdges,
       faceToEdgeIds,
       edgeToFaceIds,
@@ -2010,7 +2049,9 @@ export class AssemblyScene {
     isHidden: boolean,
   ): void {
     if (isHidden) {
-      entry.mesh.material = this.hiddenWoodMaterial;
+      entry.mesh.material = entry.isPlywood
+        ? this.hiddenPlywoodMaterial
+        : this.hiddenWoodMaterial;
       entry.mesh.castShadow = false;
       entry.mesh.receiveShadow = false;
       entry.mesh.renderOrder = 2;
@@ -2024,6 +2065,12 @@ export class AssemblyScene {
     entry.mesh.receiveShadow = true;
     entry.mesh.renderOrder = 0;
 
+    const baseColorHex = entry.isPlywood
+      ? this.birchTexture
+        ? BIRCH_TINT
+        : BIRCH_COLOR
+      : PINE_COLOR;
+
     if (isOrphaned) {
       entry.material.color.setHex(ORPHAN_COLOR);
       entry.material.emissive.setHex(isSelected ? 0x6b3a0c : 0x3b1f06);
@@ -2033,13 +2080,13 @@ export class AssemblyScene {
         : this.orphanEdgeMaterial;
       entry.edges.renderOrder = isSelected ? 5 : 1;
     } else if (isSelected) {
-      entry.material.color.setHex(PINE_COLOR);
+      entry.material.color.setHex(baseColorHex);
       entry.material.emissive.setHex(0x4a290a);
       entry.material.emissiveIntensity = 0.32;
       entry.edges.material = this.selectedEdgeMaterial;
       entry.edges.renderOrder = 5;
     } else {
-      entry.material.color.setHex(PINE_COLOR);
+      entry.material.color.setHex(baseColorHex);
       entry.material.emissive.setHex(0x000000);
       entry.material.emissiveIntensity = 0;
       entry.edges.material = this.normalEdgeMaterial;

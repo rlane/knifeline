@@ -658,4 +658,46 @@ describe('Cut Editor Safety, Tool-Capacity & Best-Practice Linter (17 Tier-1 rul
     expect(sanitized.routerDepthCap).toBe(DEFAULT_SHOP_PREFERENCES.routerDepthCap);
     expect(sanitized.tinyCrosscutSquareMin).toBe(DEFAULT_SHOP_PREFERENCES.tinyCrosscutSquareMin);
   });
+
+  it('skips solid-wood-only rules on plywood while keeping safety, angle, and structural joinery rules active', () => {
+    // 1. Full 4'x8' plywood sheet used cleanly without end trim -> skips no-end-trim-margin,
+    //    rip-long-stock-first, and square crosscut-exceeds-saw-width!
+    const cleanPlywood = evaluateCutScript(`
+      stock plywood 3/4" as full_sheet
+      stock plywood 3/4"
+      rip 18" as strip, _
+      select strip
+      crosscut 24" as panel_a
+      stock plywood 1/2"
+      crosscut 36" as wide_panel
+    `);
+    expect(cleanPlywood.diagnostics).toEqual([]);
+
+    // 2. Depth / structural / safety / angle rules STILL fire on plywood!
+    const badPlywood = evaluateCutScript(`
+      stock plywood 3/4"
+      rip 18" as _strip, _
+      select _strip
+      crosscut 24" as panel
+      select panel
+      dado 10" width 3/4" depth 1/2"
+      dado 1/4" width 3/4" depth 1/4"
+      cutout x 6" z 6" size 4" 4"
+      stock plywood 3/4"
+      crosscut 1" as tiny
+      stock plywood 3/4"
+      rip 1/4" as sliver, _
+      stock plywood 3/4"
+      crosscut 24" miter 50 as steep
+    `);
+    const codes = new Set(badPlywood.diagnostics.map((d) => d.code));
+    expect(codes.has('joinery-exceeds-third-depth')).toBe(true);
+    expect(codes.has('thin-remaining-wall')).toBe(true);
+    expect(codes.has('interior-cutout-corners')).toBe(true);
+    expect(codes.has('tiny-crosscut-piece')).toBe(true);
+    expect(codes.has('thin-rip-sliver')).toBe(true);
+    expect(codes.has('miter-exceeds-saw-stop')).toBe(true);
+    expect(codes.has('rip-long-stock-first')).toBe(false);
+    expect(codes.has('no-end-trim-margin')).toBe(false);
+  });
 });

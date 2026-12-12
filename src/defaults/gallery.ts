@@ -397,7 +397,9 @@ function buildShopTableProject(): ProjectFile {
     'crosscut table_w as tabletop',
     '',
     '# 3/4" plywood lower shelf resting cleanly on the 3 lower cross-rails (1x)',
-    'stock 0.75"x17" 8\'',
+    'stock plywood 3/4"',
+    'rip short_len as shelf_strip, _',
+    'select shelf_strip',
     'crosscut shelf_len as lower_shelf',
   ].join('\n');
 
@@ -1824,7 +1826,7 @@ function buildDadoBookshelfProject(): ProjectFile {
     'crosscut shelf_len as shelf',
     '',
     '# Real 1/4" plywood back panel (33 1/2" H x 23" W) seated cleanly inside rear 1/4" side grooves',
-    'stock 1/4"x24" 4\'',
+    "stock plywood 1/4\" 2'x4'",
     'rip shelf_len as back_stock, _',
     'select back_stock',
     'crosscut back_h as back_panel',

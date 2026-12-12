@@ -788,6 +788,35 @@ describe('analyzeAssemblyHealth — Tier B Rules', () => {
     ]);
     expect(plyRep.issues.filter((i) => i.code === 'cross-grain-movement')).toHaveLength(0);
   });
+
+  it('skips B5 (Cross-Grain Wood Movement) and A7b (Cross-Grain Cantilever) for 3/4" plywood panels', () => {
+    const plyParts = evalParts(`
+      stock plywood 3/4"
+      rip 18" as _strip, _
+      select _strip
+      crosscut 24" as ply_top
+
+      stock 2x4 8'
+      crosscut 18" as batten
+
+      stock 2x4 8'
+      crosscut 24" as narrow_support
+    `);
+
+    // B5 skipped even though 3/4" plywood is >= 5/8" thick and contacts perpendicular 2x4 across 18" >= 8"
+    const b5Report = analyzeAssemblyHealth(plyParts, [
+      makeInst('ply', 'ply_top', [0, 1.875, 0], Q_ID, 'Plywood Top'),
+      makeInst('bat', 'batten', [0, 0.75, 0], Q_RY_90, 'Cross Batten'),
+    ]);
+    expect(b5Report.issues.filter((i) => i.code === 'cross-grain-movement')).toHaveLength(0);
+
+    // A7b skipped even though 18"-wide plywood overhangs 7.25" on each side past a 3.5"-wide center support
+    const a7bReport = analyzeAssemblyHealth(plyParts, [
+      makeInst('ply', 'ply_top', [0, 1.875, 0], Q_ID, 'Plywood Top'),
+      makeInst('sup', 'narrow_support', [0, 0.75, 0], Q_ID, 'Center Support'),
+    ]);
+    expect(a7bReport.issues.filter((i) => i.code === 'cross-grain-cantilever')).toHaveLength(0);
+  });
 });
 
 describe('analyzeAssemblyHealth — 7 Upgraded Gallery Projects Zero-Warning Gate', () => {

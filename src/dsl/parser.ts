@@ -23,7 +23,13 @@ import {
   type ExprVarValue,
   type ExternalVariable,
 } from './expr.ts';
-import { parseStockProfile } from './lumber.ts';
+import {
+  createPlywoodProfile,
+  DEFAULT_PLYWOOD_SHEET_LENGTH,
+  DEFAULT_PLYWOOD_SHEET_WIDTH,
+  parseSheetSize,
+  parseStockProfile,
+} from './lumber.ts';
 import { ANGLE_LIMIT_DEG } from './units.ts';
 
 export interface ParseCutScriptOptions {
@@ -313,17 +319,83 @@ function consumeAngleArg(
 
 export const DEFAULT_STOCK_LENGTH = 96; // 8'
 
+const SHEET_SIZE_TOKEN_RE = /^[+-]?[\d.].*[xX×]/;
+
+function parsePlywoodStockLine(
+  tokens: string[],
+  lineNumber: number,
+  vars: ReadonlyMap<string, ExprVarValue>,
+): StockStatement {
+  // stock plywood <thickness_expr> [<W>x<L>] [as <name>]
+  let endIdx = tokens.length;
+  let name: string | undefined;
+
+  const asIdx = tokens.findIndex((t, i) => i >= 2 && t.toLowerCase() === 'as');
+  if (asIdx !== -1) {
+    if (asIdx !== tokens.length - 2) {
+      throw new Error('Expected a single part name after "as"');
+    }
+    name = validateIdentifier(tokens[asIdx + 1], 'part name');
+    endIdx = asIdx;
+  }
+
+  const argTokens = tokens.slice(2, endIdx);
+  if (argTokens.length === 0) {
+    throw new Error('Syntax: stock plywood <thickness> [<W>x<L>] [as <name>]');
+  }
+
+  let sheetWidth = DEFAULT_PLYWOOD_SHEET_WIDTH;
+  let sheetLength = DEFAULT_PLYWOOD_SHEET_LENGTH;
+  let thicknessTokens = argTokens;
+
+  const lastToken = argTokens[argTokens.length - 1];
+  if (SHEET_SIZE_TOKEN_RE.test(lastToken)) {
+    if (argTokens.length === 1) {
+      throw new Error(
+        `Missing plywood thickness before sheet size "${lastToken}" (syntax: stock plywood <thickness> [<W>x<L>] [as <name>])`,
+      );
+    }
+    const parsedSize = parseSheetSize(lastToken);
+    sheetWidth = parsedSize.width;
+    sheetLength = parsedSize.length;
+    thicknessTokens = argTokens.slice(0, -1);
+  }
+
+  const thickness = evaluateNumericExpression(
+    thicknessTokens.join(' '),
+    vars,
+    'length',
+  );
+  if (thickness <= 0) {
+    throw new Error(`Plywood thickness must be positive (got ${thickness}")`);
+  }
+
+  const profile = createPlywoodProfile(thickness, sheetWidth);
+  return {
+    kind: 'stock',
+    lineNumber,
+    profile,
+    length: sheetLength,
+    name,
+  };
+}
+
 function parseStockLine(
   tokens: string[],
   lineNumber: number,
   vars: ReadonlyMap<string, ExprVarValue>,
 ): StockStatement {
   // stock <profile> [<length_expr...>] [as <name>]
+  // stock plywood <thickness_expr> [<W>x<L>] [as <name>]
   if (tokens.some((t) => t.includes('->') || t.includes('@'))) {
     throw new Error(LEGACY_SYNTAX_ERROR);
   }
   if (tokens.length < 2) {
     throw new Error('Syntax: stock <profile> [<length>] [as <name>]');
+  }
+
+  if (tokens[1].toLowerCase() === 'plywood') {
+    return parsePlywoodStockLine(tokens, lineNumber, vars);
   }
 
   const profile = parseStockProfile(tokens[1]);

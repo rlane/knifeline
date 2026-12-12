@@ -698,6 +698,7 @@ export function evaluateCutScript(
           thickness: stmt.profile.thickness,
           width: stmt.profile.width,
           isNominal: Boolean(stmt.profile.isNominal),
+          material: stmt.profile.material ?? 'lumber',
         });
         break;
       }

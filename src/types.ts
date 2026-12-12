@@ -9,15 +9,19 @@ export interface Vec3 {
   z: number;
 }
 
+export type StockMaterial = 'lumber' | 'plywood';
+
 export interface StockProfile {
-  /** Nominal label (e.g. "2x4") or custom dimension label (e.g. '1.25"x4.5"') */
+  /** Nominal label (e.g. "2x4"), custom dimension label (e.g. '1.25"x4.5"'), or plywood (e.g. '3/4" plywood') */
   label: string;
-  /** Actual thickness along stock +Y in inches (e.g. 1.5 for 2x4) */
+  /** Actual thickness along stock +Y in inches (e.g. 1.5 for 2x4, 0.75 for 3/4" plywood) */
   thickness: number;
-  /** Actual width along stock +Z in inches (e.g. 3.5 for 2x4) */
+  /** Actual width along stock +Z in inches (e.g. 3.5 for 2x4, 48 for 4'x8' plywood) */
   width: number;
   /** True when matched from the US S4S nominal dimensional lumber table */
   isNominal?: boolean;
+  /** Stock material category ('lumber' | 'plywood'); omitted defaults to 'lumber' */
+  material?: StockMaterial;
 }
 
 export interface CutMeta {
@@ -109,6 +113,8 @@ export interface ConvexPart {
   sourceLine?: number;
   /** 0-based stock board index for multi-stock Cut Editor layout */
   stockIndex?: number;
+  /** Original raw stock length in inches (e.g. 96 for 8' board or 4'x8' sheet, 48 for 2'x4' sheet) */
+  stockLength?: number;
   /** True for `_`, `_name`, or anonymous pieces shown only in Cut Editor preview */
   discarded?: boolean;
 }
@@ -146,6 +152,8 @@ export interface ProjectSettings {
   angleSnap: AngleSnapSettings;
   /** Optional list of project-wide muted Cut Editor lint rule codes */
   mutedLintRules?: string[];
+  /** When true, plywood parts may rotate 90° on sheet goods ignoring face grain direction (default false) */
+  allowSheetRotation?: boolean;
 }
 
 export interface ShopPreferences {
@@ -529,14 +537,83 @@ export interface BoardCutPlan {
   yieldPercent: number;
 }
 
+export interface SheetPlacedPart {
+  partId: string;
+  partName: string;
+  /** 1-based copy index for multiple instances of the same part */
+  copyIndex: number;
+  /** Left edge X coordinate on the sheet in inches [0, sheetLength] */
+  x: number;
+  /** Top edge Z coordinate on the sheet in inches [0, sheetWidth] */
+  z: number;
+  /** Placed X span on the sheet in inches (equals part width if rotated) */
+  length: number;
+  /** Placed Z span on the sheet in inches (equals part length if rotated) */
+  width: number;
+  /** True if rotated 90° relative to sheet face grain (X) */
+  rotated: boolean;
+  /** Optional top-down 2D convex hull polygon in placed-part frame (x in [0, length], z normalized in [0, 1] across width) */
+  outline2D?: OutlinePoint2D[];
+  /** Optional dashed top-down joinery overlays in placed-part frame (xMin/xMax in [0, length], zMin/zMax normalized in [0, 1] across width) */
+  joinery2D?: JoineryOverlay2D[];
+  leftCut?: EndCutSpec;
+  rightCut?: EndCutSpec;
+}
+
+export interface SheetCutLine {
+  orientation: 'rip' | 'crosscut';
+  x1: number;
+  z1: number;
+  x2: number;
+  z2: number;
+  /** Cut coordinate in sheet inches (Z for 'rip', X for 'crosscut') */
+  position: number;
+  label: string;
+}
+
+export interface SheetCutStep {
+  id: string;
+  text: string;
+  kind: 'rip' | 'crosscut' | 'trim' | 'joinery';
+  resultingPartName?: string;
+}
+
+export interface SheetCutPlan {
+  /** 1-based sheet display index */
+  sheetIndex: number;
+  stockProfile: StockProfile;
+  /** Sheet length along face grain (X) in inches (e.g. 96 for 4'×8') */
+  sheetLength: number;
+  /** Sheet width across grain (Z) in inches (e.g. 48 for 4'×8') */
+  sheetWidth: number;
+  /** Human-readable sheet label (e.g. "4'×8' sheet", "2'×4' panel", "5'×5' sheet") */
+  sheetLabel: string;
+  placedParts: SheetPlacedPart[];
+  cutLines: SheetCutLine[];
+  cutSteps: SheetCutStep[];
+  /** Sum of placed part areas in square inches */
+  usedArea: number;
+  /** Total sheet area (sheetLength * sheetWidth) in square inches */
+  totalArea: number;
+  /** Unused sheet area in square inches */
+  wasteArea: number;
+  /** Unused area percentage (0–100) */
+  wastePercent: number;
+  /** Whether 90° grain rotation was permitted during packing */
+  grainRotationAllowed: boolean;
+}
+
 export interface BomEntry {
   stockLabel: string;
   boardLength: number;
-  /** Formatted feet-inches label, e.g. "8'-0\"" */
+  /** Formatted feet-inches label (e.g. "8'-0\"") or sheet label (e.g. "4'×8' sheet") */
   boardLengthLabel: string;
   quantity: number;
   rippedNote?: string;
   isCustomLength?: boolean;
+  material?: StockMaterial;
+  sheetWidth?: number;
+  sheetLength?: number;
 }
 
 export interface PartsScheduleRow {
@@ -555,6 +632,7 @@ export interface PartsScheduleRow {
 export interface CutListResult {
   kerf: number;
   boards: BoardCutPlan[];
+  sheetPlans: SheetCutPlan[];
   bom: BomEntry[];
   schedule: PartsScheduleRow[];
   totalPartLength: number;

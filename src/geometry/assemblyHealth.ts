@@ -1963,7 +1963,12 @@ export function analyzeAssemblyHealth(
       }
 
       // A7b: Cross-grain cantilever (> 2.0" perpendicular to grain past outermost underside support)
-      if (wi.part.dimensions.width >= 3.0 && undersideIntervalsW.length > 0) {
+      // Skip for plywood (cross-laminated sheet goods do not split along a single cross-grain plane)
+      if (
+        wi.part.stockProfile.material !== 'plywood' &&
+        wi.part.dimensions.width >= 3.0 &&
+        undersideIntervalsW.length > 0
+      ) {
         let supWMin = Infinity;
         let supWMax = -Infinity;
         for (const iv of undersideIntervalsW) {
@@ -2740,6 +2745,14 @@ export function analyzeAssemblyHealth(
 
     // Check perpendicular grain directions
     if (Math.abs(vecDot(A.worldAxes.x, B.worldAxes.x)) >= 0.25) continue;
+
+    // Skip when either part is plywood (cross-laminated sheet goods are dimensionally stable)
+    if (
+      A.part.stockProfile.material === 'plywood' ||
+      B.part.stockProfile.material === 'plywood'
+    ) {
+      continue;
+    }
 
     // Both must be solid-like stock (isNominal === true or thickness >= 5/8")
     const aSolidLike =

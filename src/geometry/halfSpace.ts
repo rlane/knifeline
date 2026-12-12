@@ -379,6 +379,7 @@ export function createBoxPart(
     },
     sourceLine: options?.sourceLine,
     stockIndex: options?.stockIndex,
+    stockLength: L,
     discarded: options?.discarded,
   };
 }

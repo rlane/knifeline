@@ -57,6 +57,7 @@ describe('Knifeline scaffold smoke test', () => {
     const cutList: CutListResult = {
       kerf: project.settings.kerf,
       boards: [board],
+      sheetPlans: [],
       bom: [],
       schedule: [],
       totalPartLength: 0,

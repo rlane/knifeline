@@ -617,6 +617,7 @@ function BoardDiagramCard({ board }: { board: BoardCutPlan }) {
 export function CutListView() {
   const projectName = useProjectStore((s) => s.name);
   const kerf = useProjectStore((s) => s.settings.kerf);
+  const allowSheetRotation = useProjectStore((s) => Boolean(s.settings.allowSheetRotation));
   const evaluation = useProjectStore((s) => s.evaluation);
   const partCache = useProjectStore((s) => s.partCache);
   const instances = useProjectStore((s) => s.instances);
@@ -630,8 +631,8 @@ export function CutListView() {
   }, [partCache, evaluation.parts]);
 
   const cutList = useMemo(
-    () => optimizeCutList(resolvedPartsMap, instances, kerf),
-    [resolvedPartsMap, instances, kerf],
+    () => optimizeCutList(resolvedPartsMap, instances, kerf, { allowSheetRotation }),
+    [resolvedPartsMap, instances, kerf, allowSheetRotation],
   );
 
   const totalPartsCount = useMemo(

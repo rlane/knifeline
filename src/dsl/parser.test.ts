@@ -1685,3 +1685,139 @@ describe('Cut DSL joinery commands (dado, groove, cutout)', () => {
     expect(backGroovePlane.size.height).toBeCloseTo(24, 4);
   });
 });
+
+describe('Plywood sheet goods syntax (`stock plywood`)', () => {
+  it('parses default 4\'x8\', explicit <W>x<L>, fractional 1/32" thicknesses, expressions, and `as <name>`', () => {
+    const script = `
+      ply_t = 3/4"
+      stock plywood 3/4"
+      crosscut 30" as default_panel
+
+      stock plywood 1/4" 2'x4'
+      rip 23" as _s1, _
+      select _s1
+      crosscut 33 1/2" as back_panel
+
+      stock plywood 1/2" 5'×5'
+      crosscut 40" as birch_panel
+
+      stock plywood 23/32" as panel
+
+      stock plywood ply_t 24"x48" as var_sheet
+    `;
+
+    const parsed = parseCutScript(script);
+    expect(parsed.diagnostics).toEqual([]);
+    const stockStmts = parsed.statements.filter((s) => s.kind === 'stock');
+    expect(stockStmts).toHaveLength(5);
+
+    expect(stockStmts[0]).toMatchObject({
+      kind: 'stock',
+      length: 96,
+      name: undefined,
+      profile: {
+        label: '3/4" plywood',
+        thickness: 0.75,
+        width: 48,
+        isNominal: false,
+        material: 'plywood',
+      },
+    });
+    expect(stockStmts[1]).toMatchObject({
+      kind: 'stock',
+      length: 48,
+      profile: {
+        label: '1/4" plywood',
+        thickness: 0.25,
+        width: 24,
+        isNominal: false,
+        material: 'plywood',
+      },
+    });
+    expect(stockStmts[2]).toMatchObject({
+      kind: 'stock',
+      length: 60,
+      profile: {
+        label: '1/2" plywood',
+        thickness: 0.5,
+        width: 60,
+        isNominal: false,
+        material: 'plywood',
+      },
+    });
+    expect(stockStmts[3]).toMatchObject({
+      kind: 'stock',
+      length: 96,
+      name: 'panel',
+      profile: {
+        label: '23/32" plywood',
+        thickness: 23 / 32,
+        width: 48,
+        isNominal: false,
+        material: 'plywood',
+      },
+    });
+    expect(stockStmts[4]).toMatchObject({
+      kind: 'stock',
+      length: 48,
+      name: 'var_sheet',
+      profile: {
+        label: '3/4" plywood',
+        thickness: 0.75,
+        width: 24,
+        isNominal: false,
+        material: 'plywood',
+      },
+    });
+
+    const evalRes = evaluateCutScript(script, 0.125);
+    expect(evalRes.diagnostics).toEqual([]);
+
+    const panel = evalRes.parts.get('panel')!;
+    expect(panel.stockProfile.material).toBe('plywood');
+    expect(panel.stockProfile.isNominal).toBe(false);
+    expect(panel.dimensions.thickness).toBeCloseTo(23 / 32, 6);
+    expect(panel.dimensions.width).toBeCloseTo(48, 6);
+    expect(panel.dimensions.length).toBeCloseTo(96, 6);
+    expect(panel.stockLength).toBeCloseTo(96, 6);
+
+    const backPanel = evalRes.parts.get('back_panel')!;
+    expect(backPanel.stockProfile.material).toBe('plywood');
+    expect(backPanel.stockProfile.width).toBeCloseTo(24, 6);
+    expect(backPanel.stockLength).toBeCloseTo(48, 6);
+    expect(backPanel.dimensions.thickness).toBeCloseTo(0.25, 6);
+    expect(backPanel.dimensions.width).toBeCloseTo(23, 6);
+    expect(backPanel.dimensions.length).toBeCloseTo(33.5, 6);
+  });
+
+  it('keeps `plywood` usable as a variable or part name outside `stock plywood`', () => {
+    const script = `
+      plywood = 3/4"
+      stock plywood plywood 2'x4' as shelf
+    `;
+    const evalRes = evaluateCutScript(script, 0.125);
+    expect(evalRes.diagnostics).toEqual([]);
+    expect(evalRes.parts.get('shelf')?.dimensions.thickness).toBeCloseTo(0.75, 6);
+    expect(evalRes.parts.get('shelf')?.stockProfile.material).toBe('plywood');
+  });
+
+  it('reports clear errors for invalid `stock plywood` declarations', () => {
+    const badLines = [
+      'stock plywood',
+      'stock plywood 0"',
+      'stock plywood -1/4"',
+      "stock plywood 4'x8'",
+      "stock plywood 3/4\" 0'x8'",
+      "stock plywood 3/4\" 4'x-2'",
+      'stock plywood 3/4" 4\'xbad',
+      'stock plywood 3/4" as',
+      'stock plywood 3/4" as a b',
+    ];
+    for (const line of badLines) {
+      const parsed = parseCutScript(line);
+      expect(parsed.diagnostics, `Expected error for "${line}"`).toHaveLength(1);
+      expect(parsed.diagnostics[0].severity).toBe('error');
+      expect(parsed.diagnostics[0].lineNumber).toBe(1);
+    }
+  });
+});

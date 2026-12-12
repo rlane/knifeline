@@ -29,8 +29,22 @@ import type {
   OutlinePoint2D,
   PartInstance,
   PartsScheduleRow,
+  SheetCutLine,
+  SheetCutPlan,
+  SheetCutStep,
+  SheetPlacedPart,
   StockProfile,
 } from '../types';
+import {
+  DEFAULT_PLYWOOD_SHEET_LENGTH,
+  DEFAULT_PLYWOOD_SHEET_WIDTH,
+  formatPlywoodThickness,
+} from '../dsl/lumber.ts';
+
+export interface OptimizeCutListOptions {
+  /** When true, plywood parts may rotate 90° on sheet goods ignoring face grain direction (default false). */
+  allowSheetRotation?: boolean;
+}
 
 export const DEFAULT_BOARD_LENGTH = 96;
 export const OVERSIZED_STANDARD_LENGTHS = [120, 144, 168, 192] as const;
@@ -2000,16 +2014,1061 @@ function getRipFaceMeta(
   return { bevelDeg, rollDeg };
 }
 
+// ---------------------------------------------------------------------------
+// 2D Kerf-Aware Guillotine Sheet Packer (Plywood / Sheet Goods)
+// ---------------------------------------------------------------------------
+
+interface PlywoodDemandItem {
+  partId: string;
+  partName: string;
+  copyIndex: number;
+  origLength: number; // along face grain (X)
+  origWidth: number; // across grain (Z)
+  leftEnd: EndCutSpec;
+  rightEnd: EndCutSpec;
+  secondaryTrims: SecondaryTrimSpec[];
+  outline?: OutlinePoint2D[];
+  joineryOverlays?: JoineryOverlay2D[];
+  joineryFeatures?: JoineryFeatureMeta[];
+  allowRotation: boolean;
+}
+
+interface PlywoodDemandGroup {
+  groupKey: string;
+  stockProfile: StockProfile;
+  thickness: number;
+  sheetWidth: number;
+  sheetLength: number;
+  sheetLabel: string;
+  items: PlywoodDemandItem[];
+}
+
+type GuillotineNode =
+  | {
+      kind: 'split';
+      orientation: 'rip' | 'crosscut';
+      x: number;
+      z: number;
+      length: number;
+      width: number;
+      cutPosition: number;
+      cutOffset: number;
+      kerfUsed: number;
+      first: GuillotineNode;
+      second: GuillotineNode;
+    }
+  | {
+      kind: 'part';
+      x: number;
+      z: number;
+      length: number;
+      width: number;
+      item: PlywoodDemandItem;
+      rotated: boolean;
+    }
+  | {
+      kind: 'waste';
+      x: number;
+      z: number;
+      length: number;
+      width: number;
+    };
+
+type SheetStripDirection = 'rip-first' | 'crosscut-first';
+type SheetOrderMode = 'max-side' | 'width-first' | 'length-first' | 'area';
+type SheetOrientMode = 'keep' | 'wide-strip' | 'narrow-strip';
+
+function formatSheetDimension(inches: number): string {
+  const safe = Math.max(0, inches);
+  if (safe >= 12 - 1e-3 && Math.abs(safe - Math.round(safe / 12) * 12) < 1e-3) {
+    return `${Math.round(safe / 12)}'`;
+  }
+  return formatInchesFraction(safe);
+}
+
 /**
- * Main entry point: generates a strictly 1D kerf-aware cut list, shopping BOM,
- * and parts schedule from all instantiated Assembly parts.
+ * Formats a sheet size label from (sheetWidth, sheetLength), e.g.
+ *   (48, 96) -> "4'×8' sheet"
+ *   (24, 48) -> "2'×4' panel"
+ *   (48, 48) -> "4'×4' panel"
+ *   (60, 60) -> "5'×5' sheet"
+ */
+export function formatSheetLabel(sheetWidth: number, sheetLength: number): string {
+  const wStr = formatSheetDimension(sheetWidth);
+  const lStr = formatSheetDimension(sheetLength);
+  const noun = sheetWidth * sheetLength <= 48 * 48 + 1 ? 'panel' : 'sheet';
+  return `${wStr}×${lStr} ${noun}`;
+}
+
+function transformOutlineForSheet(
+  outline: OutlinePoint2D[] | undefined,
+  origLength: number,
+  origWidth: number,
+  rotated: boolean,
+): OutlinePoint2D[] | undefined {
+  if (!outline || outline.length < 3 || origLength <= 1e-6 || origWidth <= 1e-6) {
+    return undefined;
+  }
+  if (!rotated) {
+    return outline.map((pt) => ({
+      x: round5(Math.max(0, Math.min(origLength, pt.x))),
+      z: round5(clamp01(pt.z)),
+    }));
+  }
+  // 90° clockwise rotation in top-down (+X right, +Z down) sheet plane:
+  // (px, pz) -> (rx = origWidth - pz, rz = px), with rz normalized over [0, origLength].
+  return outline.map((pt) => {
+    const px = pt.x;
+    const pz = pt.z * origWidth;
+    return {
+      x: round5(Math.max(0, Math.min(origWidth, origWidth - pz))),
+      z: round5(clamp01(px / origLength)),
+    };
+  });
+}
+
+function transformJoineryForSheet(
+  overlays: JoineryOverlay2D[] | undefined,
+  origLength: number,
+  origWidth: number,
+  rotated: boolean,
+): JoineryOverlay2D[] | undefined {
+  if (!overlays || overlays.length === 0 || origLength <= 1e-6 || origWidth <= 1e-6) {
+    return undefined;
+  }
+  if (!rotated) {
+    return overlays.map((ov) => ({ ...ov }));
+  }
+  const transformed: JoineryOverlay2D[] = [];
+  for (let i = 0; i < overlays.length; i++) {
+    const ov = overlays[i];
+    const rxMin = round5(Math.max(0, Math.min(origWidth, origWidth - ov.zMax * origWidth)));
+    const rxMax = round5(Math.max(0, Math.min(origWidth, origWidth - ov.zMin * origWidth)));
+    const rzMin = round5(clamp01(ov.xMin / origLength));
+    const rzMax = round5(clamp01(ov.xMax / origLength));
+    if (rxMax - rxMin <= 1e-4 || rzMax - rzMin <= 1e-4) continue;
+    transformed.push({
+      kind: ov.kind,
+      xMin: rxMin,
+      xMax: rxMax,
+      zMin: rzMin,
+      zMax: rzMax,
+      isThrough: ov.isThrough,
+      ...(ov.miterDeg !== undefined ? { miterDeg: ov.miterDeg } : {}),
+    });
+  }
+  return transformed.length > 0 ? transformed : undefined;
+}
+
+interface ItemOrientationOption {
+  pL: number;
+  pW: number;
+  rotated: boolean;
+}
+
+function getFittingOrientations(
+  item: PlywoodDemandItem,
+  rectL: number,
+  rectW: number,
+): ItemOrientationOption[] {
+  const opts: ItemOrientationOption[] = [];
+  if (item.origLength <= rectL + FIT_EPSILON && item.origWidth <= rectW + FIT_EPSILON) {
+    opts.push({ pL: item.origLength, pW: item.origWidth, rotated: false });
+  }
+  if (
+    item.allowRotation &&
+    Math.abs(item.origLength - item.origWidth) > FIT_EPSILON &&
+    item.origWidth <= rectL + FIT_EPSILON &&
+    item.origLength <= rectW + FIT_EPSILON
+  ) {
+    opts.push({ pL: item.origWidth, pW: item.origLength, rotated: true });
+  }
+  return opts;
+}
+
+function pickSeedForStrip(
+  remaining: number[],
+  items: readonly PlywoodDemandItem[],
+  rectL: number,
+  rectW: number,
+  stripDir: SheetStripDirection,
+  orientMode: SheetOrientMode,
+): { remPos: number; itemIdx: number; pL: number; pW: number; rotated: boolean } | null {
+  for (let r = 0; r < remaining.length; r++) {
+    const itemIdx = remaining[r];
+    const opts = getFittingOrientations(items[itemIdx], rectL, rectW);
+    if (opts.length === 0) continue;
+
+    let chosen = opts[0];
+    if (opts.length === 2) {
+      if (stripDir === 'rip-first') {
+        if (orientMode === 'wide-strip') {
+          chosen = opts[1].pW > opts[0].pW ? opts[1] : opts[0];
+        } else if (orientMode === 'narrow-strip') {
+          chosen = opts[1].pW < opts[0].pW ? opts[1] : opts[0];
+        }
+      } else {
+        if (orientMode === 'wide-strip') {
+          chosen = opts[1].pL > opts[0].pL ? opts[1] : opts[0];
+        } else if (orientMode === 'narrow-strip') {
+          chosen = opts[1].pL < opts[0].pL ? opts[1] : opts[0];
+        }
+      }
+    }
+    return {
+      remPos: r,
+      itemIdx,
+      pL: chosen.pL,
+      pW: chosen.pW,
+      rotated: chosen.rotated,
+    };
+  }
+  return null;
+}
+
+function pickNextInRipStrip(
+  remaining: number[],
+  items: readonly PlywoodDemandItem[],
+  remL: number,
+  stripW: number,
+): { remPos: number; itemIdx: number; pL: number; pW: number; rotated: boolean } | null {
+  let best:
+    | {
+        remPos: number;
+        itemIdx: number;
+        pL: number;
+        pW: number;
+        rotated: boolean;
+        wGap: number;
+        area: number;
+      }
+    | null = null;
+
+  for (let r = 0; r < remaining.length; r++) {
+    const itemIdx = remaining[r];
+    const opts = getFittingOrientations(items[itemIdx], remL, stripW);
+    for (let o = 0; o < opts.length; o++) {
+      const opt = opts[o];
+      const wGap = Math.max(0, stripW - opt.pW);
+      const area = opt.pL * opt.pW;
+      if (
+        !best ||
+        wGap < best.wGap - 1e-4 ||
+        (Math.abs(wGap - best.wGap) <= 1e-4 && area > best.area + 1e-4) ||
+        (Math.abs(wGap - best.wGap) <= 1e-4 &&
+          Math.abs(area - best.area) <= 1e-4 &&
+          !opt.rotated &&
+          best.rotated)
+      ) {
+        best = {
+          remPos: r,
+          itemIdx,
+          pL: opt.pL,
+          pW: opt.pW,
+          rotated: opt.rotated,
+          wGap,
+          area,
+        };
+      }
+    }
+  }
+  return best;
+}
+
+function pickNextInCrosscutColumn(
+  remaining: number[],
+  items: readonly PlywoodDemandItem[],
+  colL: number,
+  remW: number,
+): { remPos: number; itemIdx: number; pL: number; pW: number; rotated: boolean } | null {
+  let best:
+    | {
+        remPos: number;
+        itemIdx: number;
+        pL: number;
+        pW: number;
+        rotated: boolean;
+        lGap: number;
+        area: number;
+      }
+    | null = null;
+
+  for (let r = 0; r < remaining.length; r++) {
+    const itemIdx = remaining[r];
+    const opts = getFittingOrientations(items[itemIdx], colL, remW);
+    for (let o = 0; o < opts.length; o++) {
+      const opt = opts[o];
+      const lGap = Math.max(0, colL - opt.pL);
+      const area = opt.pL * opt.pW;
+      if (
+        !best ||
+        lGap < best.lGap - 1e-4 ||
+        (Math.abs(lGap - best.lGap) <= 1e-4 && area > best.area + 1e-4) ||
+        (Math.abs(lGap - best.lGap) <= 1e-4 &&
+          Math.abs(area - best.area) <= 1e-4 &&
+          !opt.rotated &&
+          best.rotated)
+      ) {
+        best = {
+          remPos: r,
+          itemIdx,
+          pL: opt.pL,
+          pW: opt.pW,
+          rotated: opt.rotated,
+          lGap,
+          area,
+        };
+      }
+    }
+  }
+  return best;
+}
+
+function packRipStripTail(
+  x: number,
+  z: number,
+  remL: number,
+  stripW: number,
+  firstChoice: { itemIdx: number; pL: number; pW: number; rotated: boolean },
+  remaining: number[],
+  items: readonly PlywoodDemandItem[],
+  kerf: number,
+  orientMode: SheetOrientMode,
+): GuillotineNode {
+  const item = items[firstChoice.itemIdx];
+  const pL = Math.min(firstChoice.pL, remL);
+  const pW = Math.min(firstChoice.pW, stripW);
+  const partNode: GuillotineNode = {
+    kind: 'part',
+    x: round5(x),
+    z: round5(z),
+    length: round5(pL),
+    width: round5(pW),
+    item,
+    rotated: firstChoice.rotated,
+  };
+
+  let cellNode: GuillotineNode = partNode;
+  const cellRemW = stripW - pW;
+  if (cellRemW > FIT_EPSILON) {
+    const kerfUsed = Math.min(kerf, cellRemW);
+    const subW = cellRemW - kerfUsed;
+    const belowNode: GuillotineNode =
+      subW > FIT_EPSILON
+        ? packRectGuillotine(
+            x,
+            z + pW + kerfUsed,
+            pL,
+            subW,
+            remaining,
+            items,
+            kerf,
+            'rip-first',
+            orientMode,
+          )
+        : {
+            kind: 'waste',
+            x: round5(x),
+            z: round5(z + pW + kerfUsed),
+            length: round5(pL),
+            width: 0,
+          };
+    cellNode = {
+      kind: 'split',
+      orientation: 'rip',
+      x: round5(x),
+      z: round5(z),
+      length: round5(pL),
+      width: round5(stripW),
+      cutPosition: round5(z + pW),
+      cutOffset: round5(pW),
+      kerfUsed: round5(kerfUsed),
+      first: partNode,
+      second: belowNode,
+    };
+  }
+
+  const afterL = remL - pL;
+  if (afterL <= FIT_EPSILON) {
+    return cellNode;
+  }
+
+  const kerfUsed = Math.min(kerf, afterL);
+  const nextRemL = afterL - kerfUsed;
+  const nextX = x + pL + kerfUsed;
+
+  let rightNode: GuillotineNode;
+  if (nextRemL > FIT_EPSILON) {
+    const nextChoice = pickNextInRipStrip(remaining, items, nextRemL, stripW);
+    if (nextChoice) {
+      remaining.splice(nextChoice.remPos, 1);
+      rightNode = packRipStripTail(
+        nextX,
+        z,
+        nextRemL,
+        stripW,
+        nextChoice,
+        remaining,
+        items,
+        kerf,
+        orientMode,
+      );
+    } else {
+      rightNode = {
+        kind: 'waste',
+        x: round5(nextX),
+        z: round5(z),
+        length: round5(nextRemL),
+        width: round5(stripW),
+      };
+    }
+  } else {
+    rightNode = {
+      kind: 'waste',
+      x: round5(nextX),
+      z: round5(z),
+      length: 0,
+      width: round5(stripW),
+    };
+  }
+
+  return {
+    kind: 'split',
+    orientation: 'crosscut',
+    x: round5(x),
+    z: round5(z),
+    length: round5(remL),
+    width: round5(stripW),
+    cutPosition: round5(x + pL),
+    cutOffset: round5(pL),
+    kerfUsed: round5(kerfUsed),
+    first: cellNode,
+    second: rightNode,
+  };
+}
+
+function packCrosscutColumnTail(
+  x: number,
+  z: number,
+  colL: number,
+  remW: number,
+  firstChoice: { itemIdx: number; pL: number; pW: number; rotated: boolean },
+  remaining: number[],
+  items: readonly PlywoodDemandItem[],
+  kerf: number,
+  orientMode: SheetOrientMode,
+): GuillotineNode {
+  const item = items[firstChoice.itemIdx];
+  const pL = Math.min(firstChoice.pL, colL);
+  const pW = Math.min(firstChoice.pW, remW);
+  const partNode: GuillotineNode = {
+    kind: 'part',
+    x: round5(x),
+    z: round5(z),
+    length: round5(pL),
+    width: round5(pW),
+    item,
+    rotated: firstChoice.rotated,
+  };
+
+  let cellNode: GuillotineNode = partNode;
+  const cellRemL = colL - pL;
+  if (cellRemL > FIT_EPSILON) {
+    const kerfUsed = Math.min(kerf, cellRemL);
+    const subL = cellRemL - kerfUsed;
+    const rightSubNode: GuillotineNode =
+      subL > FIT_EPSILON
+        ? packRectGuillotine(
+            x + pL + kerfUsed,
+            z,
+            subL,
+            pW,
+            remaining,
+            items,
+            kerf,
+            'crosscut-first',
+            orientMode,
+          )
+        : {
+            kind: 'waste',
+            x: round5(x + pL + kerfUsed),
+            z: round5(z),
+            length: 0,
+            width: round5(pW),
+          };
+    cellNode = {
+      kind: 'split',
+      orientation: 'crosscut',
+      x: round5(x),
+      z: round5(z),
+      length: round5(colL),
+      width: round5(pW),
+      cutPosition: round5(x + pL),
+      cutOffset: round5(pL),
+      kerfUsed: round5(kerfUsed),
+      first: partNode,
+      second: rightSubNode,
+    };
+  }
+
+  const afterW = remW - pW;
+  if (afterW <= FIT_EPSILON) {
+    return cellNode;
+  }
+
+  const kerfUsed = Math.min(kerf, afterW);
+  const nextRemW = afterW - kerfUsed;
+  const nextZ = z + pW + kerfUsed;
+
+  let belowNode: GuillotineNode;
+  if (nextRemW > FIT_EPSILON) {
+    const nextChoice = pickNextInCrosscutColumn(remaining, items, colL, nextRemW);
+    if (nextChoice) {
+      remaining.splice(nextChoice.remPos, 1);
+      belowNode = packCrosscutColumnTail(
+        x,
+        nextZ,
+        colL,
+        nextRemW,
+        nextChoice,
+        remaining,
+        items,
+        kerf,
+        orientMode,
+      );
+    } else {
+      belowNode = {
+        kind: 'waste',
+        x: round5(x),
+        z: round5(nextZ),
+        length: round5(colL),
+        width: round5(nextRemW),
+      };
+    }
+  } else {
+    belowNode = {
+      kind: 'waste',
+      x: round5(x),
+      z: round5(nextZ),
+      length: round5(colL),
+      width: 0,
+    };
+  }
+
+  return {
+    kind: 'split',
+    orientation: 'rip',
+    x: round5(x),
+    z: round5(z),
+    length: round5(colL),
+    width: round5(remW),
+    cutPosition: round5(z + pW),
+    cutOffset: round5(pW),
+    kerfUsed: round5(kerfUsed),
+    first: cellNode,
+    second: belowNode,
+  };
+}
+
+function packRectGuillotine(
+  x: number,
+  z: number,
+  L: number,
+  W: number,
+  remaining: number[],
+  items: readonly PlywoodDemandItem[],
+  kerf: number,
+  stripDir: SheetStripDirection,
+  orientMode: SheetOrientMode,
+): GuillotineNode {
+  if (L <= FIT_EPSILON || W <= FIT_EPSILON || remaining.length === 0) {
+    return { kind: 'waste', x: round5(x), z: round5(z), length: round5(L), width: round5(W) };
+  }
+
+  const seed = pickSeedForStrip(remaining, items, L, W, stripDir, orientMode);
+  if (!seed) {
+    return { kind: 'waste', x: round5(x), z: round5(z), length: round5(L), width: round5(W) };
+  }
+  remaining.splice(seed.remPos, 1);
+
+  if (stripDir === 'rip-first') {
+    const stripW = Math.min(seed.pW, W);
+    const stripNode = packRipStripTail(
+      x,
+      z,
+      L,
+      stripW,
+      seed,
+      remaining,
+      items,
+      kerf,
+      orientMode,
+    );
+    const afterW = W - stripW;
+    if (afterW <= FIT_EPSILON) {
+      return stripNode;
+    }
+    const kerfUsed = Math.min(kerf, afterW);
+    const remW = afterW - kerfUsed;
+    const secondNode: GuillotineNode =
+      remW > FIT_EPSILON
+        ? packRectGuillotine(
+            x,
+            z + stripW + kerfUsed,
+            L,
+            remW,
+            remaining,
+            items,
+            kerf,
+            stripDir,
+            orientMode,
+          )
+        : {
+            kind: 'waste',
+            x: round5(x),
+            z: round5(z + stripW + kerfUsed),
+            length: round5(L),
+            width: 0,
+          };
+    return {
+      kind: 'split',
+      orientation: 'rip',
+      x: round5(x),
+      z: round5(z),
+      length: round5(L),
+      width: round5(W),
+      cutPosition: round5(z + stripW),
+      cutOffset: round5(stripW),
+      kerfUsed: round5(kerfUsed),
+      first: stripNode,
+      second: secondNode,
+    };
+  }
+
+  // crosscut-first
+  const colL = Math.min(seed.pL, L);
+  const colNode = packCrosscutColumnTail(
+    x,
+    z,
+    colL,
+    W,
+    seed,
+    remaining,
+    items,
+    kerf,
+    orientMode,
+  );
+  const afterL = L - colL;
+  if (afterL <= FIT_EPSILON) {
+    return colNode;
+  }
+  const kerfUsed = Math.min(kerf, afterL);
+  const remL = afterL - kerfUsed;
+  const secondNode: GuillotineNode =
+    remL > FIT_EPSILON
+      ? packRectGuillotine(
+          x + colL + kerfUsed,
+          z,
+          remL,
+          W,
+          remaining,
+          items,
+          kerf,
+          stripDir,
+          orientMode,
+        )
+      : {
+          kind: 'waste',
+          x: round5(x + colL + kerfUsed),
+          z: round5(z),
+          length: 0,
+          width: round5(W),
+        };
+  return {
+    kind: 'split',
+    orientation: 'crosscut',
+    x: round5(x),
+    z: round5(z),
+    length: round5(L),
+    width: round5(W),
+    cutPosition: round5(x + colL),
+    cutOffset: round5(colL),
+    kerfUsed: round5(kerfUsed),
+    first: colNode,
+    second: secondNode,
+  };
+}
+
+function sortPlywoodItemIndices(
+  indices: readonly number[],
+  items: readonly PlywoodDemandItem[],
+  mode: SheetOrderMode,
+): number[] {
+  return indices.slice().sort((ai, bi) => {
+    const a = items[ai];
+    const b = items[bi];
+    if (mode === 'width-first') {
+      if (Math.abs(b.origWidth - a.origWidth) > 1e-4) return b.origWidth - a.origWidth;
+      if (Math.abs(b.origLength - a.origLength) > 1e-4) return b.origLength - a.origLength;
+    } else if (mode === 'length-first') {
+      if (Math.abs(b.origLength - a.origLength) > 1e-4) return b.origLength - a.origLength;
+      if (Math.abs(b.origWidth - a.origWidth) > 1e-4) return b.origWidth - a.origWidth;
+    } else if (mode === 'area') {
+      const areaDiff = b.origLength * b.origWidth - a.origLength * a.origWidth;
+      if (Math.abs(areaDiff) > 1e-4) return areaDiff;
+    } else {
+      // max-side
+      const maxDiff = Math.max(b.origLength, b.origWidth) - Math.max(a.origLength, a.origWidth);
+      if (Math.abs(maxDiff) > 1e-4) return maxDiff;
+      const areaDiff = b.origLength * b.origWidth - a.origLength * a.origWidth;
+      if (Math.abs(areaDiff) > 1e-4) return areaDiff;
+    }
+    const nameCmp = a.partName.localeCompare(b.partName);
+    if (nameCmp !== 0) return nameCmp;
+    return a.copyIndex - b.copyIndex;
+  });
+}
+
+function measureGuillotineMetrics(root: GuillotineNode): {
+  partCount: number;
+  usedArea: number;
+  maxWasteArea: number;
+  cutCount: number;
+} {
+  let partCount = 0;
+  let usedArea = 0;
+  let maxWasteArea = 0;
+  let cutCount = 0;
+
+  const walk = (node: GuillotineNode): void => {
+    if (node.kind === 'part') {
+      partCount += 1;
+      usedArea += node.length * node.width;
+    } else if (node.kind === 'waste') {
+      const a = node.length * node.width;
+      if (a > maxWasteArea) maxWasteArea = a;
+    } else {
+      cutCount += 1;
+      walk(node.first);
+      walk(node.second);
+    }
+  };
+  walk(root);
+  return { partCount, usedArea, maxWasteArea, cutCount };
+}
+
+interface SheetCandidateSolution {
+  roots: GuillotineNode[];
+  sheetCount: number;
+  totalWasteArea: number;
+  maxWasteOffcut: number;
+  totalCuts: number;
+}
+
+function packPlywoodGroupToTrees(
+  items: readonly PlywoodDemandItem[],
+  itemIndices: readonly number[],
+  sheetLength: number,
+  sheetWidth: number,
+  kerf: number,
+  allowSheetRotation: boolean,
+): GuillotineNode[] {
+  if (itemIndices.length === 0) return [];
+
+  const stripDirs: SheetStripDirection[] = ['rip-first', 'crosscut-first'];
+  const orderModes: SheetOrderMode[] = ['max-side', 'width-first', 'length-first', 'area'];
+  const orientModes: SheetOrientMode[] = allowSheetRotation
+    ? ['keep', 'wide-strip', 'narrow-strip']
+    : ['keep'];
+
+  let best: SheetCandidateSolution | null = null;
+  const totalSheetArea = sheetLength * sheetWidth;
+
+  for (let d = 0; d < stripDirs.length; d++) {
+    const stripDir = stripDirs[d];
+    for (let m = 0; m < orderModes.length; m++) {
+      const orderMode = orderModes[m];
+      for (let o = 0; o < orientModes.length; o++) {
+        const orientMode = orientModes[o];
+        const remaining = sortPlywoodItemIndices(itemIndices, items, orderMode);
+        const roots: GuillotineNode[] = [];
+        let totalUsedArea = 0;
+        let maxWasteOffcut = 0;
+        let totalCuts = 0;
+        let stalled = false;
+
+        while (remaining.length > 0) {
+          const beforeLen = remaining.length;
+          const root = packRectGuillotine(
+            0,
+            0,
+            sheetLength,
+            sheetWidth,
+            remaining,
+            items,
+            kerf,
+            stripDir,
+            orientMode,
+          );
+          if (remaining.length === beforeLen) {
+            stalled = true;
+            break;
+          }
+          const metrics = measureGuillotineMetrics(root);
+          totalUsedArea += metrics.usedArea;
+          if (metrics.maxWasteArea > maxWasteOffcut) {
+            maxWasteOffcut = metrics.maxWasteArea;
+          }
+          totalCuts += metrics.cutCount;
+          roots.push(root);
+        }
+
+        if (stalled || roots.length === 0) continue;
+
+        const candidate: SheetCandidateSolution = {
+          roots,
+          sheetCount: roots.length,
+          totalWasteArea: Math.max(0, roots.length * totalSheetArea - totalUsedArea),
+          maxWasteOffcut,
+          totalCuts,
+        };
+
+        if (
+          !best ||
+          candidate.sheetCount < best.sheetCount ||
+          (candidate.sheetCount === best.sheetCount &&
+            candidate.totalWasteArea < best.totalWasteArea - 1e-3) ||
+          (candidate.sheetCount === best.sheetCount &&
+            Math.abs(candidate.totalWasteArea - best.totalWasteArea) <= 1e-3 &&
+            candidate.maxWasteOffcut > best.maxWasteOffcut + 1e-3) ||
+          (candidate.sheetCount === best.sheetCount &&
+            Math.abs(candidate.totalWasteArea - best.totalWasteArea) <= 1e-3 &&
+            Math.abs(candidate.maxWasteOffcut - best.maxWasteOffcut) <= 1e-3 &&
+            candidate.totalCuts < best.totalCuts)
+        ) {
+          best = candidate;
+        }
+      }
+    }
+  }
+
+  return best ? best.roots : [];
+}
+
+function buildSheetCutPlanFromTree(
+  sheetIndex: number,
+  stockProfile: StockProfile,
+  sheetLength: number,
+  sheetWidth: number,
+  sheetLabel: string,
+  root: GuillotineNode,
+  grainRotationAllowed: boolean,
+): SheetCutPlan {
+  const placedParts: SheetPlacedPart[] = [];
+  const cutLines: SheetCutLine[] = [];
+  const cutSteps: SheetCutStep[] = [];
+  const announcedNodes = new Set<GuillotineNode>();
+
+  const pushStep = (
+    kind: SheetCutStep['kind'],
+    text: string,
+    resultingPartName?: string,
+  ): void => {
+    cutSteps.push({
+      id: `step-${cutSteps.length + 1}`,
+      text,
+      kind,
+      ...(resultingPartName ? { resultingPartName } : {}),
+    });
+  };
+
+  const emitPostCutOperations = (node: Extract<GuillotineNode, { kind: 'part' }>): void => {
+    const item = node.item;
+    if (!item.leftEnd.isSquare) {
+      pushStep(
+        'trim',
+        `Trim left end of ${item.partName} (${item.leftEnd.label.replace(/°/g, ' deg')})`,
+        item.partName,
+      );
+    }
+    if (!item.rightEnd.isSquare) {
+      pushStep(
+        'trim',
+        `Trim right end of ${item.partName} (${item.rightEnd.label.replace(/°/g, ' deg')})`,
+        item.partName,
+      );
+    }
+    for (let t = 0; t < item.secondaryTrims.length; t++) {
+      const st = item.secondaryTrims[t];
+      pushStep(
+        'trim',
+        `Trim ${st.side} corner of ${item.partName} (${st.spec.label.replace(/°/g, ' deg')})`,
+        item.partName,
+      );
+    }
+    if (item.joineryFeatures && item.joineryFeatures.length > 0) {
+      for (let j = 0; j < item.joineryFeatures.length; j++) {
+        const feat = item.joineryFeatures[j];
+        pushStep('joinery', `${item.partName}: ${feat.stepDescription}`, item.partName);
+      }
+    }
+  };
+
+  const walk = (node: GuillotineNode, isRoot: boolean): void => {
+    if (node.kind === 'waste') return;
+
+    if (node.kind === 'part') {
+      const item = node.item;
+      const outline2D = transformOutlineForSheet(
+        item.outline,
+        item.origLength,
+        item.origWidth,
+        node.rotated,
+      );
+      const joinery2D = transformJoineryForSheet(
+        item.joineryOverlays,
+        item.origLength,
+        item.origWidth,
+        node.rotated,
+      );
+      placedParts.push({
+        partId: item.partId,
+        partName: item.partName,
+        copyIndex: item.copyIndex,
+        x: round5(node.x),
+        z: round5(node.z),
+        length: round5(node.length),
+        width: round5(node.width),
+        rotated: node.rotated,
+        ...(outline2D ? { outline2D } : {}),
+        ...(joinery2D ? { joinery2D } : {}),
+        leftCut: item.leftEnd,
+        rightCut: item.rightEnd,
+      });
+
+      if (!announcedNodes.has(node)) {
+        if (isRoot) {
+          pushStep(
+            'trim',
+            `Use full ${sheetLabel} -> ${item.partName}`,
+            item.partName,
+          );
+        } else {
+          pushStep(
+            'trim',
+            `Keep remaining ${formatInchesFraction(node.length)} x ${formatInchesFraction(node.width)} -> ${item.partName}${node.rotated ? ' (rotated 90 deg)' : ''}`,
+            item.partName,
+          );
+        }
+      }
+      emitPostCutOperations(node);
+      return;
+    }
+
+    // Guillotine split node
+    const offsetStr = formatInchesFraction(node.cutOffset);
+    if (node.orientation === 'rip') {
+      cutLines.push({
+        orientation: 'rip',
+        x1: round5(node.x),
+        z1: round5(node.cutPosition),
+        x2: round5(node.x + node.length),
+        z2: round5(node.cutPosition),
+        position: round5(node.cutPosition),
+        label: `Rip ${offsetStr}`,
+      });
+      if (node.first.kind === 'part') {
+        announcedNodes.add(node.first);
+        const rotNote = node.first.rotated ? ' (rotated 90 deg)' : '';
+        pushStep(
+          'rip',
+          `Rip ${offsetStr} wide -> ${node.first.item.partName}${rotNote}`,
+          node.first.item.partName,
+        );
+      } else {
+        pushStep(
+          'rip',
+          `Rip strip at ${offsetStr} wide (${formatInchesFraction(node.length)} long)`,
+        );
+      }
+    } else {
+      cutLines.push({
+        orientation: 'crosscut',
+        x1: round5(node.cutPosition),
+        z1: round5(node.z),
+        x2: round5(node.cutPosition),
+        z2: round5(node.z + node.width),
+        position: round5(node.cutPosition),
+        label: `Crosscut ${offsetStr}`,
+      });
+      if (node.first.kind === 'part') {
+        announcedNodes.add(node.first);
+        const rotNote = node.first.rotated ? ' (rotated 90 deg)' : '';
+        pushStep(
+          'crosscut',
+          `Crosscut ${offsetStr} -> ${node.first.item.partName}${rotNote}`,
+          node.first.item.partName,
+        );
+      } else {
+        pushStep(
+          'crosscut',
+          `Crosscut ${offsetStr} section (${formatInchesFraction(node.width)} wide)`,
+        );
+      }
+    }
+
+    walk(node.first, false);
+    walk(node.second, false);
+  };
+
+  walk(root, true);
+
+  // Sort placedParts deterministically top-to-bottom (z), then left-to-right (x)
+  placedParts.sort((a, b) => {
+    if (Math.abs(a.z - b.z) > 1e-4) return a.z - b.z;
+    if (Math.abs(a.x - b.x) > 1e-4) return a.x - b.x;
+    return a.partName.localeCompare(b.partName) || a.copyIndex - b.copyIndex;
+  });
+
+  const totalArea = round5(sheetLength * sheetWidth);
+  let usedArea = 0;
+  for (let i = 0; i < placedParts.length; i++) {
+    usedArea += placedParts[i].length * placedParts[i].width;
+  }
+  usedArea = round5(usedArea);
+  const wasteArea = round5(Math.max(0, totalArea - usedArea));
+  const wastePercent =
+    totalArea > 0 ? Math.min(100, Math.max(0, (wasteArea / totalArea) * 100)) : 0;
+
+  return {
+    sheetIndex,
+    stockProfile,
+    sheetLength: round5(sheetLength),
+    sheetWidth: round5(sheetWidth),
+    sheetLabel,
+    placedParts,
+    cutLines,
+    cutSteps,
+    usedArea,
+    totalArea,
+    wasteArea,
+    wastePercent,
+    grainRotationAllowed,
+  };
+}
+
+/**
+ * Main entry point: generates a kerf-aware cut list (1D lumber boards + 2D guillotine
+ * plywood sheets), shopping BOM, and parts schedule from all instantiated Assembly parts.
  */
 export function optimizeCutList(
   parts: Map<string, ConvexPart>,
   instances: PartInstance[],
   kerf: number,
+  options?: OptimizeCutListOptions,
 ): CutListResult {
   const safeKerf = Number.isFinite(kerf) && kerf >= 0 ? kerf : 0.125;
+  const allowSheetRotation = Boolean(options?.allowSheetRotation);
   const warnings: string[] = [];
   const warningSet = new Set<string>();
 
@@ -2024,6 +3083,7 @@ export function optimizeCutList(
     return {
       kerf: safeKerf,
       boards: [],
+      sheetPlans: [],
       bom: [],
       schedule: [],
       totalPartLength: 0,
@@ -2034,6 +3094,8 @@ export function optimizeCutList(
   }
 
   const groupsMap = new Map<string, DemandGroup>();
+  const plywoodGroupsMap = new Map<string, PlywoodDemandGroup>();
+  const plywoodCopyCounters = new Map<string, number>();
   const scheduleMap = new Map<string, PartsScheduleRow>();
   const endCutsCache = new Map<
     string,
@@ -2070,11 +3132,126 @@ export function optimizeCutList(
       endCutsCache.set(part.id, endCuts);
     }
 
+    const isPlywood = part.stockProfile.material === 'plywood';
     const isWidthRipped =
       hasWidthRipFace(part) && part.stockProfile.width - part.dimensions.width > RIP_TOLERANCE;
     const isThicknessRipped =
       hasThicknessRipFace(part) &&
       part.stockProfile.thickness - part.dimensions.thickness > RIP_TOLERANCE;
+    const rippedWidth = isWidthRipped
+      ? Math.round(part.dimensions.width * RIP_BUCKET_SCALE) / RIP_BUCKET_SCALE
+      : undefined;
+    const rippedThickness = isThicknessRipped
+      ? Math.round(part.dimensions.thickness * RIP_BUCKET_SCALE) / RIP_BUCKET_SCALE
+      : undefined;
+
+    // Always record in Parts Schedule (both lumber and plywood)
+    const existingRow = scheduleMap.get(part.id);
+    if (existingRow) {
+      existingRow.quantity += 1;
+    } else {
+      scheduleMap.set(part.id, {
+        partId: part.id,
+        quantity: 1,
+        stockLabel: part.stockProfile.label,
+        ...(rippedWidth !== undefined ? { rippedWidth } : {}),
+        ...(rippedThickness !== undefined ? { rippedThickness } : {}),
+        cutLength,
+        leftEnd: endCuts.leftEnd,
+        rightEnd: endCuts.rightEnd,
+        endCutsLabel: formatEndCutsSummary(
+          endCuts.leftEnd,
+          endCuts.rightEnd,
+          endCuts.secondaryTrims,
+        ),
+      });
+    }
+
+    if (isPlywood) {
+      const partWidth = round5(part.dimensions.width);
+      if (!Number.isFinite(partWidth) || partWidth <= FIT_EPSILON) {
+        addWarning(`Skipped plywood part "${part.id}" with non-positive width.`);
+        continue;
+      }
+
+      const thickness = part.stockProfile.thickness;
+      const sheetWidth =
+        part.stockProfile.width > FIT_EPSILON
+          ? part.stockProfile.width
+          : DEFAULT_PLYWOOD_SHEET_WIDTH;
+      const sheetLength =
+        part.stockLength !== undefined && part.stockLength > FIT_EPSILON
+          ? part.stockLength
+          : DEFAULT_PLYWOOD_SHEET_LENGTH;
+
+      const plyGroupKey = `${Math.round(thickness * 10000)}|${Math.round(sheetWidth * 1000)}|${Math.round(sheetLength * 1000)}`;
+      let plyGroup = plywoodGroupsMap.get(plyGroupKey);
+      if (!plyGroup) {
+        plyGroup = {
+          groupKey: plyGroupKey,
+          stockProfile: part.stockProfile,
+          thickness,
+          sheetWidth,
+          sheetLength,
+          sheetLabel: formatSheetLabel(sheetWidth, sheetLength),
+          items: [],
+        };
+        plywoodGroupsMap.set(plyGroupKey, plyGroup);
+      }
+
+      const shapeKey = `ply:${part.id}`;
+      let shape = outlineCache.get(shapeKey);
+      if (!shape) {
+        // Normalize outline across the part's own width (not raw sheet width)
+        shape = extractTopDownOutline(part, true);
+        outlineCache.set(shapeKey, shape);
+      }
+
+      const stockCenterX = part.previewTransform?.stockCenter?.x;
+      const stockMinX =
+        typeof stockCenterX === 'number' && Number.isFinite(stockCenterX)
+          ? stockCenterX - part.dimensions.length / 2
+          : 0;
+      const stockCenterZ = part.previewTransform?.stockCenter?.z;
+      const stockMinZ =
+        typeof stockCenterZ === 'number' && Number.isFinite(stockCenterZ)
+          ? stockCenterZ - part.dimensions.width / 2
+          : 0;
+      const stockMaxZ = stockMinZ + part.dimensions.width;
+      const joineryFeatures =
+        part.joineryFeatures && part.joineryFeatures.length > 0
+          ? part.joineryFeatures.slice().sort((a, b) => a.lineNumber - b.lineNumber)
+          : undefined;
+      const joineryOverlays = extractJoineryOverlays(
+        part,
+        true,
+        stockMinX,
+        stockMinZ,
+        stockMaxZ,
+        cutLength,
+      );
+
+      const nextCopy = (plywoodCopyCounters.get(part.id) ?? 0) + 1;
+      plywoodCopyCounters.set(part.id, nextCopy);
+
+      plyGroup.items.push({
+        partId: part.id,
+        partName: part.id,
+        copyIndex: nextCopy,
+        origLength: cutLength,
+        origWidth: partWidth,
+        leftEnd: endCuts.leftEnd,
+        rightEnd: endCuts.rightEnd,
+        secondaryTrims: endCuts.secondaryTrims,
+        outline: shape.outline,
+        ...(joineryOverlays.length > 0 ? { joineryOverlays } : {}),
+        ...(joineryFeatures ? { joineryFeatures } : {}),
+        allowRotation: allowSheetRotation,
+      });
+      continue;
+    }
+
+    // Lumber (1D Stock-Unit pipeline — unchanged)
     const widthRipMeta = isWidthRipped ? getRipFaceMeta(part, 'width') : undefined;
     const thicknessRipMeta = isThicknessRipped ? getRipFaceMeta(part, 'thickness') : undefined;
     let shape = outlineCache.get(part.id);
@@ -2082,12 +3259,6 @@ export function optimizeCutList(
       shape = extractTopDownOutline(part, isWidthRipped);
       outlineCache.set(part.id, shape);
     }
-    const rippedWidth = isWidthRipped
-      ? Math.round(part.dimensions.width * RIP_BUCKET_SCALE) / RIP_BUCKET_SCALE
-      : undefined;
-    const rippedThickness = isThicknessRipped
-      ? Math.round(part.dimensions.thickness * RIP_BUCKET_SCALE) / RIP_BUCKET_SCALE
-      : undefined;
 
     let rippedNote: string | undefined;
     if (rippedWidth !== undefined && rippedThickness !== undefined) {
@@ -2191,27 +3362,6 @@ export function optimizeCutList(
       group.partDemands.set(part.id, partDemand);
     }
     partDemand.instanceIds.push(inst.id);
-
-    const existingRow = scheduleMap.get(part.id);
-    if (existingRow) {
-      existingRow.quantity += 1;
-    } else {
-      scheduleMap.set(part.id, {
-        partId: part.id,
-        quantity: 1,
-        stockLabel: part.stockProfile.label,
-        ...(rippedWidth !== undefined ? { rippedWidth } : {}),
-        ...(rippedThickness !== undefined ? { rippedThickness } : {}),
-        cutLength,
-        leftEnd: endCuts.leftEnd,
-        rightEnd: endCuts.rightEnd,
-        endCutsLabel: formatEndCutsSummary(
-          endCuts.leftEnd,
-          endCuts.rightEnd,
-          endCuts.secondaryTrims,
-        ),
-      });
-    }
   }
 
   // Sort groups deterministically: stockLabel asc, unripped before ripped, wider/thicker rips first
@@ -2310,7 +3460,127 @@ export function optimizeCutList(
     }
   }
 
-  // Aggregate BOM entries
+  // Pack 2D plywood sheet goods groups via recursive guillotine bin packer
+  const sortedPlywoodGroups = Array.from(plywoodGroupsMap.values()).sort((a, b) => {
+    if (Math.abs(b.thickness - a.thickness) > 1e-5) return b.thickness - a.thickness;
+    const areaDiff = b.sheetLength * b.sheetWidth - a.sheetLength * a.sheetWidth;
+    if (Math.abs(areaDiff) > 1e-4) return areaDiff;
+    return b.sheetWidth - a.sheetWidth;
+  });
+
+  const sheetPlans: SheetCutPlan[] = [];
+  const plywoodBomEntries: BomEntry[] = [];
+  let nextSheetIndex = 1;
+
+  for (let g = 0; g < sortedPlywoodGroups.length; g++) {
+    const plyGroup = sortedPlywoodGroups[g];
+    const standardIndices: number[] = [];
+    const oversizedIndices: number[] = [];
+
+    for (let i = 0; i < plyGroup.items.length; i++) {
+      const item = plyGroup.items[i];
+      const fitsUnrotated =
+        item.origLength <= plyGroup.sheetLength + FIT_EPSILON &&
+        item.origWidth <= plyGroup.sheetWidth + FIT_EPSILON;
+      const fitsRotated =
+        item.origWidth <= plyGroup.sheetLength + FIT_EPSILON &&
+        item.origLength <= plyGroup.sheetWidth + FIT_EPSILON;
+
+      if (fitsUnrotated) {
+        standardIndices.push(i);
+      } else if (fitsRotated) {
+        if (!item.allowRotation) {
+          item.allowRotation = true;
+          addWarning(
+            `Part "${item.partName}" (${formatInchesFraction(item.origLength)} × ${formatInchesFraction(item.origWidth)}) only fits on ${plyGroup.sheetLabel} when rotated 90° across grain.`,
+          );
+        }
+        standardIndices.push(i);
+      } else {
+        oversizedIndices.push(i);
+      }
+    }
+
+    const groupTrees = packPlywoodGroupToTrees(
+      plyGroup.items,
+      standardIndices,
+      plyGroup.sheetLength,
+      plyGroup.sheetWidth,
+      safeKerf,
+      allowSheetRotation,
+    );
+
+    const groupSheetPlans: SheetCutPlan[] = [];
+    for (let s = 0; s < groupTrees.length; s++) {
+      const plan = buildSheetCutPlanFromTree(
+        nextSheetIndex++,
+        plyGroup.stockProfile,
+        plyGroup.sheetLength,
+        plyGroup.sheetWidth,
+        plyGroup.sheetLabel,
+        groupTrees[s],
+        allowSheetRotation,
+      );
+      sheetPlans.push(plan);
+      groupSheetPlans.push(plan);
+    }
+
+    if (groupSheetPlans.length > 0) {
+      plywoodBomEntries.push({
+        stockLabel: `${formatPlywoodThickness(plyGroup.thickness)} Plywood`,
+        boardLength: plyGroup.sheetLength,
+        boardLengthLabel: plyGroup.sheetLabel,
+        quantity: groupSheetPlans.length,
+        material: 'plywood',
+        sheetWidth: plyGroup.sheetWidth,
+        sheetLength: plyGroup.sheetLength,
+      });
+    }
+
+    // Handle any plywood parts exceeding the declared sheet dimensions
+    for (let i = 0; i < oversizedIndices.length; i++) {
+      const item = plyGroup.items[oversizedIndices[i]];
+      const customL = Math.max(plyGroup.sheetLength, Math.ceil(item.origLength - FIT_EPSILON));
+      const customW = Math.max(plyGroup.sheetWidth, Math.ceil(item.origWidth - FIT_EPSILON));
+      const customLabel = `${formatSheetLabel(customW, customL)} (custom)`;
+      addWarning(
+        `Part "${item.partName}" (${formatInchesFraction(item.origLength)} × ${formatInchesFraction(item.origWidth)}) exceeds ${plyGroup.sheetLabel}; using custom ${formatSheetLabel(customW, customL)}.`,
+      );
+      const customTrees = packPlywoodGroupToTrees(
+        plyGroup.items,
+        [oversizedIndices[i]],
+        customL,
+        customW,
+        safeKerf,
+        allowSheetRotation,
+      );
+      for (let s = 0; s < customTrees.length; s++) {
+        sheetPlans.push(
+          buildSheetCutPlanFromTree(
+            nextSheetIndex++,
+            plyGroup.stockProfile,
+            customL,
+            customW,
+            customLabel,
+            customTrees[s],
+            allowSheetRotation,
+          ),
+        );
+      }
+      plywoodBomEntries.push({
+        stockLabel: `${formatPlywoodThickness(plyGroup.thickness)} Plywood`,
+        boardLength: customL,
+        boardLengthLabel: customLabel,
+        quantity: 1,
+        isCustomLength: true,
+        material: 'plywood',
+        sheetWidth: customW,
+        sheetLength: customL,
+      });
+    }
+  }
+
+  // Aggregate BOM entries (lumber first, then plywood sheets)
   const bomMap = new Map<string, BomEntry>();
   for (let i = 0; i < boards.length; i++) {
     const board = boards[i];
@@ -2331,7 +3601,7 @@ export function optimizeCutList(
     }
   }
 
-  const bom = Array.from(bomMap.values()).sort((a, b) => {
+  const lumberBom = Array.from(bomMap.values()).sort((a, b) => {
     const stockCmp = a.stockLabel.localeCompare(b.stockLabel);
     if (stockCmp !== 0) return stockCmp;
     if (!a.rippedNote && b.rippedNote) return -1;
@@ -2342,6 +3612,8 @@ export function optimizeCutList(
     }
     return a.boardLength - b.boardLength;
   });
+
+  const bom: BomEntry[] = [...lumberBom, ...plywoodBomEntries];
 
   // Sort parts schedule deterministically
   const schedule = Array.from(scheduleMap.values()).sort((a, b) => {
@@ -2354,22 +3626,52 @@ export function optimizeCutList(
   // Overall totals & yield
   let totalPartLength = 0;
   let totalBoardLength = 0;
+  let totalLumberUsedArea = 0;
+  let totalLumberStockArea = 0;
   for (let i = 0; i < boards.length; i++) {
     const board = boards[i];
     totalBoardLength += board.boardLength;
+    const boardW = board.stockProfile.width;
+    totalLumberStockArea += board.boardLength * boardW;
+    const segW = board.rippedWidth ?? boardW;
     for (let s = 0; s < board.segments.length; s++) {
       totalPartLength += board.segments[s].cutLength;
+      totalLumberUsedArea += board.segments[s].cutLength * segW;
     }
   }
   totalPartLength = round5(totalPartLength);
-  const overallYieldPercent =
-    totalBoardLength > 0
-      ? Math.min(100, Math.max(0, (totalPartLength / totalBoardLength) * 100))
-      : 0;
+
+  let totalSheetUsedArea = 0;
+  let totalSheetStockArea = 0;
+  for (let i = 0; i < sheetPlans.length; i++) {
+    totalSheetUsedArea += sheetPlans[i].usedArea;
+    totalSheetStockArea += sheetPlans[i].totalArea;
+  }
+
+  let overallYieldPercent = 0;
+  if (boards.length > 0 && sheetPlans.length === 0) {
+    overallYieldPercent =
+      totalBoardLength > 0
+        ? Math.min(100, Math.max(0, (totalPartLength / totalBoardLength) * 100))
+        : 0;
+  } else if (sheetPlans.length > 0 && boards.length === 0) {
+    overallYieldPercent =
+      totalSheetStockArea > 0
+        ? Math.min(100, Math.max(0, (totalSheetUsedArea / totalSheetStockArea) * 100))
+        : 0;
+  } else if (boards.length > 0 && sheetPlans.length > 0) {
+    const combinedStockArea = totalLumberStockArea + totalSheetStockArea;
+    const combinedUsedArea = totalLumberUsedArea + totalSheetUsedArea;
+    overallYieldPercent =
+      combinedStockArea > 0
+        ? Math.min(100, Math.max(0, (combinedUsedArea / combinedStockArea) * 100))
+        : 0;
+  }
 
   return {
     kerf: safeKerf,
     boards,
+    sheetPlans,
     bom,
     schedule,
     totalPartLength,

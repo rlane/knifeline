@@ -736,6 +736,15 @@ export function validateProjectFile(data: unknown): ProjectFile {
     );
   }
 
+  if (
+    rawSettings.allowSheetRotation !== undefined &&
+    typeof rawSettings.allowSheetRotation !== 'boolean'
+  ) {
+    throw new ProjectValidationError(
+      'Invalid project file: "settings.allowSheetRotation" must be a boolean.',
+    );
+  }
+
   let mutedLintRules: string[] | undefined;
   if (rawSettings.mutedLintRules !== undefined) {
     if (!Array.isArray(rawSettings.mutedLintRules)) {
@@ -859,6 +868,9 @@ export function validateProjectFile(data: unknown): ProjectFile {
   };
   if (mutedLintRules !== undefined) {
     settings.mutedLintRules = mutedLintRules;
+  }
+  if (rawSettings.allowSheetRotation !== undefined) {
+    settings.allowSheetRotation = rawSettings.allowSheetRotation;
   }
 
   const projectFile: ProjectFile = {

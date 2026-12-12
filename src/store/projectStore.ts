@@ -11,6 +11,7 @@ import {
   resolveFaceSignature,
   swapAssemblyConstraint,
 } from '../assembly/constraints';
+import { optimizeCutList } from '../cutlist/optimizer';
 import {
   createDefaultProjectSettings,
   createDefaultSawhorseInstances,
@@ -84,6 +85,7 @@ import type {
   AssemblyHealthReport,
   AssemblyTool,
   ConvexPart,
+  CutListResult,
   DrawingCircle,
   DrawingConstraint,
   DrawingDocument,
@@ -219,6 +221,7 @@ export interface ProjectStoreState {
   isPartOrphaned: (partId: string) => boolean;
   getResolvedPart: (partId: string) => ConvexPart | undefined;
   isInstanceFixed: (instanceId: string) => boolean;
+  getCutList: () => CutListResult;
 
   // Project & Cut Editor actions
   setCutScript: (script: string) => void;
@@ -228,6 +231,7 @@ export interface ProjectStoreState {
   ) => void;
   setProjectName: (name: string) => void;
   setKerf: (kerf: number) => void;
+  setAllowSheetRotation: (allow: boolean) => void;
   updateShopPreferences: (patch: Partial<ShopPreferences>) => void;
   resetShopPreferences: () => void;
   setCutEditorCamera: (cam: SavedCamera3DState | null) => void;
@@ -1025,6 +1029,9 @@ function buildLoadedProjectPatch(
       ...(project.settings.mutedLintRules && project.settings.mutedLintRules.length > 0
         ? { mutedLintRules: [...project.settings.mutedLintRules] }
         : {}),
+      ...(project.settings.allowSheetRotation !== undefined
+        ? { allowSheetRotation: Boolean(project.settings.allowSheetRotation) }
+        : {}),
     },
     cutScript: project.cutScript,
     activeCursorLine: 1,
@@ -1093,6 +1100,17 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
 
   isInstanceFixed: (instanceId: string) => {
     return hasFixConstraint(get().assemblyConstraints, instanceId);
+  },
+
+  getCutList: (): CutListResult => {
+    const state = get();
+    const resolved = new Map<string, ConvexPart>(state.partCache);
+    for (const [id, part] of state.evaluation.parts.entries()) {
+      resolved.set(id, part);
+    }
+    return optimizeCutList(resolved, state.instances, state.settings.kerf, {
+      allowSheetRotation: Boolean(state.settings.allowSheetRotation),
+    });
   },
 
   setCutScript: (script: string) => {
@@ -1306,6 +1324,23 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     });
   },
 
+  setAllowSheetRotation: (allow: boolean) => {
+    const next = Boolean(allow);
+    set((state) => {
+      if (Boolean(state.settings.allowSheetRotation) === next) {
+        return state;
+      }
+      const nextSettings: ProjectSettings = {
+        ...state.settings,
+        allowSheetRotation: next,
+      };
+      return {
+        settings: nextSettings,
+        ...markDirty(state),
+      };
+    });
+  },
+
   updateShopPreferences: (patch: Partial<ShopPreferences>) => {
     set((state) => {
       const nextPrefs = resolveShopPreferences({
@@ -1461,6 +1496,9 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         kerf: state.settings.kerf,
         gridSnap: { ...state.settings.gridSnap },
         angleSnap: { ...state.settings.angleSnap },
+        ...(state.settings.allowSheetRotation !== undefined
+          ? { allowSheetRotation: state.settings.allowSheetRotation }
+          : {}),
       };
       const evaluation = evaluateCutScript(state.cutScript, {
         kerf: nextSettings.kerf,
@@ -4055,6 +4093,9 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         angleSnap: { ...state.settings.angleSnap },
         ...(state.settings.mutedLintRules && state.settings.mutedLintRules.length > 0
           ? { mutedLintRules: [...state.settings.mutedLintRules] }
+          : {}),
+        ...(state.settings.allowSheetRotation !== undefined
+          ? { allowSheetRotation: Boolean(state.settings.allowSheetRotation) }
           : {}),
       },
       cutScript: state.cutScript,

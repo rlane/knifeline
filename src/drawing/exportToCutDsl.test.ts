@@ -1425,4 +1425,111 @@ rip 2 1/2" from back as rail
       expect(res.reasons.join(' ').toLowerCase()).toContain('concave');
     }
   });
+
+  it('exports a wide 30" x 20" panel (with dado pocket and orthogonal corner notch) as 3/4" and 1/2" plywood', () => {
+    // 30" x 20" panel with a 4" x 4" corner notch at top-right (x in [26, 30], y in [16, 20])
+    // and a full-width 3/4" dado strip at x in [12, 12.75] tagged depth = 1/4"
+    const doc = createEmptyDrawing();
+    addPolygonToDrawing(
+      doc,
+      [
+        { x: 0, y: 0 },
+        { x: 30, y: 0 },
+        { x: 30, y: 16 },
+        { x: 26, y: 16 },
+        { x: 26, y: 20 },
+        { x: 0, y: 20 },
+      ],
+      'ply_panel',
+    );
+    doc.points.push(
+      { id: 'pd_b1', x: 12, y: 0 },
+      { id: 'pd_t1', x: 12, y: 20 },
+      { id: 'pd_b2', x: 12.75, y: 0 },
+      { id: 'pd_t2', x: 12.75, y: 20 },
+    );
+    doc.lines.push(
+      { id: 'pd_l', p1Id: 'pd_b1', p2Id: 'pd_t1' },
+      { id: 'pd_r', p1Id: 'pd_b2', p2Id: 'pd_t2' },
+    );
+
+    const regions = extractPlanarRegions(doc);
+    const dadoRegion = regions.find(
+      (r) => r.centroid.x > 12 && r.centroid.x < 12.75,
+    )!;
+    expect(dadoRegion).toBeDefined();
+    doc.regionDepths = [
+      { id: 'rd-ply-dado', edgeIds: dadoRegion.edgeIds, depth: 0.25 },
+    ];
+
+    const hit = hitTestDrawingExportTarget(doc, 4, 10);
+    expect(hit?.kind).toBe('polygon');
+
+    // Rejected as 2x lumber (> 11.25" wide)
+    const lumberRes = analyzeExportTarget(hit!, doc, '', { thicknessFamily: '2x' });
+    expect(lumberRes.ok).toBe(false);
+
+    // Succeeds as 3/4" plywood!
+    const plyRes = analyzeExportTarget(hit!, doc, '', { thicknessFamily: 'plywood' });
+    expect(plyRes.ok).toBe(true);
+    if (!plyRes.ok) return;
+
+    expect(plyRes.thicknessFamily).toBe('plywood');
+    expect(plyRes.stockLabel).toBe('plywood 3/4"');
+    expect(plyRes.partLength).toBeCloseTo(30, 4);
+    expect(plyRes.partWidth).toBeCloseTo(20, 4);
+    expect(plyRes.partThickness).toBeCloseTo(0.75, 4);
+    expect(plyRes.needsRip).toBe(true);
+    expect(plyRes.canExportOnEdge).toBe(false);
+
+    const dsl = plyRes.buildDsl('cabinet_side');
+    expect(dsl).toContain('stock plywood 3/4"');
+    expect(dsl).toContain('rip ');
+    expect(dsl).toContain('crosscut ');
+    expect(dsl).toContain('dado ');
+    expect(dsl).toContain('cutout ');
+
+    const extVars = new Map<string, ExternalVariable>(
+      extractDrawingVariables(plyRes.updatedDrawing ?? doc).map((v) => [
+        v.name,
+        { value: v.value, unit: v.unit },
+      ]),
+    );
+    const evalRes = evaluateCutScript(dsl, DEFAULT_KERF, { externalVars: extVars });
+    expect(evalRes.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
+    const part = evalRes.parts.get('cabinet_side')!;
+    expect(part).toBeDefined();
+    expect(part.stockProfile.material).toBe('plywood');
+    expect(part.dimensions.thickness).toBeCloseTo(0.75, 4);
+    const expectedVol = (30 * 20 - 4 * 4) * 0.75 - 0.75 * 20 * 0.25;
+    expect(computePartVolume(part)).toBeCloseTo(expectedVol, 2);
+
+    // Also supports explicit plywoodThickness = 0.5 (1/2")
+    const halfInchRes = analyzeExportTarget(hit!, doc, '', {
+      thicknessFamily: 'plywood',
+      plywoodThickness: 0.5,
+    });
+    expect(halfInchRes.ok).toBe(true);
+    if (halfInchRes.ok) {
+      expect(halfInchRes.stockLabel).toBe('plywood 1/2"');
+      expect(halfInchRes.partThickness).toBeCloseTo(0.5, 4);
+      expect(halfInchRes.buildDsl('half_panel')).toContain('stock plywood 1/2"');
+    }
+
+    // Rejects panel exceeding 48" sheet width
+    const tooWideDoc = docFromPolygon([
+      { x: 0, y: 0 },
+      { x: 60, y: 0 },
+      { x: 60, y: 50 },
+      { x: 0, y: 50 },
+    ]);
+    const wideHit = hitTestDrawingExportTarget(tooWideDoc, 10, 10);
+    const wideRes = analyzeExportTarget(wideHit!, tooWideDoc, '', {
+      thicknessFamily: 'plywood',
+    });
+    expect(wideRes.ok).toBe(false);
+    if (!wideRes.ok) {
+      expect(wideRes.errorTitle).toContain('Plywood Sheet Width');
+    }
+  });
 });

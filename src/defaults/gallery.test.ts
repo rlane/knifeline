@@ -374,6 +374,7 @@ describe('Project Gallery (GALLERY_PROJECTS)', () => {
       expect(evaluation.parts.get('lower_shelf')?.dimensions.length).toBeCloseTo(37, 4);
       expect(evaluation.parts.get('lower_shelf')?.dimensions.width).toBeCloseTo(17, 4);
       expect(evaluation.parts.get('lower_shelf')?.dimensions.thickness).toBeCloseTo(0.75, 4);
+      expect(evaluation.parts.get('lower_shelf')?.stockProfile.material).toBe('plywood');
 
       // Exact 48" × 24" × 34" overall assembly envelope
       const bounds = computeAssemblyBounds(
@@ -736,6 +737,7 @@ describe('Project Gallery (GALLERY_PROJECTS)', () => {
       expect(shelf.dimensions.thickness).toBeCloseTo(0.75, 4);
 
       // Real 1/4" plywood back panel (33 1/2" H × 23" W) & 1x3 front toe kick (22 1/2" × 2 1/2")
+      expect(backPanel.stockProfile.material).toBe('plywood');
       expect(backPanel.dimensions.thickness).toBeCloseTo(0.25, 4);
       expect(backPanel.dimensions.length).toBeCloseTo(33.5, 4);
       expect(backPanel.dimensions.width).toBeCloseTo(23, 4);
@@ -785,6 +787,13 @@ describe('Project Gallery (GALLERY_PROJECTS)', () => {
         .filter((b) => b.stockLabel.startsWith('1x10'))
         .reduce((sum, b) => sum + b.quantity, 0);
       expect(oneByTenQty).toBe(2);
+      expect(cutList.sheetPlans).toHaveLength(1);
+      expect(cutList.sheetPlans[0].sheetLabel).toBe("2'×4' panel");
+      expect(cutList.bom.find((b) => b.material === 'plywood')).toMatchObject({
+        stockLabel: '1/4" Plywood',
+        boardLengthLabel: "2'×4' panel",
+        quantity: 1,
+      });
       const uprightSegments = cutList.boards
         .flatMap((b) => b.segments)
         .filter((s) => s.partId === 'upright_l' || s.partId === 'upright_r');

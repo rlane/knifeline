@@ -12,6 +12,7 @@ import type {
   DiagnosticCategory,
   DiagnosticSeverity,
   ShopPreferences,
+  StockMaterial,
 } from '../types.ts';
 import { formatAngle, formatInches } from './units.ts';
 
@@ -155,6 +156,7 @@ export interface StockAuditEvent {
   thickness: number;
   width: number;
   isNominal: boolean;
+  material?: StockMaterial;
 }
 
 export interface StockSummaryAuditEvent {
@@ -404,6 +406,9 @@ export function lintCutEvents(
   };
 
   // State tracked across events for multi-statement rules (15, 16, 17)
+  const stockMaterialByIndex = new Map<number, StockMaterial>();
+  const isPlywoodStock = (stockIndex: number): boolean =>
+    stockMaterialByIndex.get(stockIndex) === 'plywood';
   const trimmedStocks = new Set<number>();
   const stockSummaries: StockSummaryAuditEvent[] = [];
   const dadosByPieceFace = new Map<string, DadoAuditEvent[]>();
@@ -469,13 +474,17 @@ export function lintCutEvents(
     bevelDeg: number,
     sawT: number,
     sawW: number,
+    isPlywood: boolean,
     negativeTrimOffcutLength?: number,
   ): void => {
     const absMiter = Math.abs(miterDeg);
     const absBevel = Math.abs(bevelDeg);
 
     // Rule 4: crosscut-exceeds-saw-width
+    // For plywood, square crosscuts (|miterDeg| <= 0.5°) are cut on a circular/track/table saw,
+    // not a miter saw, so only angled miters are checked against miterSawWidthCap.
     if (absMiter > ANGLED_MITER_MIN_DEG) {
+      void isPlywood;
       const miterRad = (absMiter * Math.PI) / 180;
       const fullSpan = sawW / Math.max(Math.cos(miterRad), 1e-4);
       const cutSpan =
@@ -545,6 +554,7 @@ export function lintCutEvents(
   for (const ev of events) {
     switch (ev.kind) {
       case 'stock': {
+        stockMaterialByIndex.set(ev.stockIndex, ev.material ?? 'lumber');
         break;
       }
 
@@ -569,6 +579,7 @@ export function lintCutEvents(
           ev.bevelDeg,
           ev.sawT,
           ev.sawW,
+          isPlywoodStock(ev.stockIndex),
           ev.distance < -EPS ? ev.offcutLength : undefined,
         );
 
@@ -601,7 +612,14 @@ export function lintCutEvents(
 
       case 'crosscut': {
         checkMiterAndBevel(ev.lineNumber, ev.miterDeg, ev.bevelDeg, true);
-        checkCrosscutCapacity(ev.lineNumber, ev.miterDeg, ev.bevelDeg, ev.sawT, ev.sawW);
+        checkCrosscutCapacity(
+          ev.lineNumber,
+          ev.miterDeg,
+          ev.bevelDeg,
+          ev.sawT,
+          ev.sawW,
+          isPlywoodStock(ev.stockIndex),
+        );
 
         // Rule 9: tiny-crosscut-piece
         const isAngled =
@@ -622,8 +640,10 @@ export function lintCutEvents(
           );
         }
 
-        // Rule 17: rip-long-stock-first
-        const parentRip = originRipByKey.get(ev.pieceKey);
+        // Rule 17: rip-long-stock-first (skipped for plywood — full-sheet breakdown rips are normal)
+        const parentRip = !isPlywoodStock(ev.stockIndex)
+          ? originRipByKey.get(ev.pieceKey)
+          : undefined;
         if (parentRip) {
           originRipByKey.set(ev.outAKey, parentRip);
           originRipByKey.set(ev.outBKey, parentRip);
@@ -682,15 +702,17 @@ export function lintCutEvents(
           );
         }
 
-        // Track long-stock rip lineage for Rule 17
-        if (ev.sawL >= RIP_LONG_STOCK_MIN - EPS) {
-          originRipByKey.set(ev.outAKey, ev);
-          originRipByKey.set(ev.outBKey, ev);
-        } else {
-          const parentRip = originRipByKey.get(ev.pieceKey);
-          if (parentRip) {
-            originRipByKey.set(ev.outAKey, parentRip);
-            originRipByKey.set(ev.outBKey, parentRip);
+        // Track long-stock rip lineage for Rule 17 (lumber only)
+        if (!isPlywoodStock(ev.stockIndex)) {
+          if (ev.sawL >= RIP_LONG_STOCK_MIN - EPS) {
+            originRipByKey.set(ev.outAKey, ev);
+            originRipByKey.set(ev.outBKey, ev);
+          } else {
+            const parentRip = originRipByKey.get(ev.pieceKey);
+            if (parentRip) {
+              originRipByKey.set(ev.outAKey, parentRip);
+              originRipByKey.set(ev.outBKey, parentRip);
+            }
           }
         }
         break;
@@ -925,9 +947,10 @@ export function lintCutEvents(
     }
   }
 
-  // Rule 16: no-end-trim-margin
+  // Rule 16: no-end-trim-margin (skipped for plywood — factory sheet edges are already square)
   for (const summary of stockSummaries) {
     if (
+      !isPlywoodStock(summary.stockIndex) &&
       summary.hasKeptParts &&
       summary.stockLength >= STANDARD_LONG_STOCK_MIN - EPS &&
       !trimmedStocks.has(summary.stockIndex) &&

@@ -21,7 +21,12 @@ import type {
 } from '../types.ts';
 import { DEFAULT_KERF, evaluateCutScript } from '../dsl/evaluator.ts';
 import type { ExternalVariable } from '../dsl/expr.ts';
-import { NOMINAL_LUMBER_TABLE } from '../dsl/lumber.ts';
+import {
+  DEFAULT_PLYWOOD_SHEET_LENGTH,
+  DEFAULT_PLYWOOD_SHEET_WIDTH,
+  formatPlywoodThickness,
+  NOMINAL_LUMBER_TABLE,
+} from '../dsl/lumber.ts';
 import { parseCutScript } from '../dsl/parser.ts';
 import {
   formatDecimalInches,
@@ -50,13 +55,15 @@ export interface Point2D {
   y: number;
 }
 
-export type StockThicknessFamily = '2x' | '1x';
+export type StockThicknessFamily = '2x' | '1x' | 'plywood';
 export type ExportOrientation = 'flat' | 'on-edge';
 
 export interface DrawingExportOptions {
   thicknessFamily?: StockThicknessFamily;
   orientation?: ExportOrientation;
   onEdgeStockLabel?: string;
+  /** Exact plywood thickness in inches when thicknessFamily === 'plywood' (default 0.75) */
+  plywoodThickness?: number;
 }
 
 export interface PlanarRegion {
@@ -169,6 +176,9 @@ const ZERO_MITER_DEG = 0.05;
 const MAX_MITER_DEG = 84;
 const MAX_STOCK_WIDTH = 11.25;
 const MAX_STOCK_LENGTH = 192;
+const DEFAULT_PLYWOOD_EXPORT_THICKNESS = 0.75;
+const MAX_PLYWOOD_WIDTH = DEFAULT_PLYWOOD_SHEET_WIDTH; // 48" (4')
+const MAX_PLYWOOD_LENGTH = DEFAULT_PLYWOOD_SHEET_LENGTH; // 96" (8')
 const ON_EDGE_THICKNESS_TOL = 0.02;
 
 const CIRCLE_UNSUPPORTED_REASON =
@@ -179,6 +189,7 @@ const EXPORT_STOCK_LABELS_BY_FAMILY: Readonly<
 > = {
   '2x': ['2x2', '2x3', '2x4', '2x6', '2x8', '2x10', '2x12'],
   '1x': ['1x2', '1x3', '1x4', '1x6', '1x8', '1x10', '1x12'],
+  plywood: [],
 };
 
 const ON_EDGE_STOCK_LABELS_BY_FAMILY: Readonly<
@@ -186,6 +197,7 @@ const ON_EDGE_STOCK_LABELS_BY_FAMILY: Readonly<
 > = {
   '2x': ['2x4', '2x6', '2x8', '2x10', '2x12'],
   '1x': ['1x4', '1x6', '1x8', '1x10', '1x12'],
+  plywood: [],
 };
 
 const DEFAULT_ON_EDGE_STOCK_BY_FAMILY: Readonly<
@@ -193,13 +205,33 @@ const DEFAULT_ON_EDGE_STOCK_BY_FAMILY: Readonly<
 > = {
   '2x': '2x4',
   '1x': '1x6',
+  plywood: '',
 };
 
-function getFamilyThickness(family: StockThicknessFamily): number {
+function resolvePlywoodThickness(raw?: number): number {
+  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0
+    ? raw
+    : DEFAULT_PLYWOOD_EXPORT_THICKNESS;
+}
+
+function getFamilyThickness(
+  family: StockThicknessFamily,
+  plywoodThickness?: number,
+): number {
+  if (family === 'plywood') return resolvePlywoodThickness(plywoodThickness);
   return family === '1x' ? 0.75 : 1.5;
 }
 
+function getFamilyMaxWidth(family: StockThicknessFamily): number {
+  return family === 'plywood' ? MAX_PLYWOOD_WIDTH : MAX_STOCK_WIDTH;
+}
+
+function getFamilyMaxLength(family: StockThicknessFamily): number {
+  return family === 'plywood' ? MAX_PLYWOOD_LENGTH : MAX_STOCK_LENGTH;
+}
+
 function getFamilyMaxStockLabel(family: StockThicknessFamily): string {
+  if (family === 'plywood') return "4'×8' plywood";
   return family === '1x' ? '1x12' : '2x12';
 }
 
@@ -1322,7 +1354,23 @@ function isConvexCCWPolygon(poly: readonly Point2D[]): boolean {
 function selectStockProfileForWidth(
   W: number,
   thicknessFamily: StockThicknessFamily = '2x',
+  plywoodThickness?: number,
 ): { label: string; width: number; needsRip: boolean } | null {
+  if (thicknessFamily === 'plywood') {
+    const sw = MAX_PLYWOOD_WIDTH;
+    if (W > sw + 1e-3) return null;
+    const needsRip = Math.abs(W - sw) > NO_RIP_TOL;
+    if (needsRip && W > sw - DEFAULT_KERF - 0.002) {
+      return null;
+    }
+    const plyT = resolvePlywoodThickness(plywoodThickness);
+    return {
+      label: `plywood ${formatPlywoodThickness(plyT)}`,
+      width: sw,
+      needsRip,
+    };
+  }
+
   const labels = EXPORT_STOCK_LABELS_BY_FAMILY[thicknessFamily];
   for (const label of labels) {
     const dims = NOMINAL_LUMBER_TABLE[label];
@@ -2102,6 +2150,7 @@ function evaluateOrientationCandidate(
     thicknessFamily: StockThicknessFamily;
     orientation: ExportOrientation;
     onEdgeStockLabel?: string;
+    plywoodThickness?: number;
   },
 ): {
   W: number;
@@ -2110,8 +2159,10 @@ function evaluateOrientationCandidate(
   nonOrthogonalConcave: boolean;
   candidate: OrientationCandidate | null;
 } {
-  const { thicknessFamily, orientation } = options;
-  const familyThickness = getFamilyThickness(thicknessFamily);
+  const { thicknessFamily, orientation, plywoodThickness } = options;
+  const familyThickness = getFamilyThickness(thicknessFamily, plywoodThickness);
+  const maxWidth = getFamilyMaxWidth(thicknessFamily);
+  const maxLength = getFamilyMaxLength(thicknessFamily);
   const polygon = shape.outerPoly;
   // v = +90° CCW from u in drawing space -> z = maxV - dot(p, v) preserves visual orientation
   const v: Point2D = { x: -u.y, y: u.x };
@@ -2367,15 +2418,16 @@ function evaluateOrientationCandidate(
   // Validate orientation-specific size & miter limits
   if (orientation === 'on-edge') {
     if (
+      thicknessFamily === 'plywood' ||
       Math.abs(W - familyThickness) > ON_EDGE_THICKNESS_TOL ||
-      L > MAX_STOCK_LENGTH + 1e-3 ||
+      L > maxLength + 1e-3 ||
       maxMiterDeg > ZERO_MITER_DEG
     ) {
       return { W, L, maxMiterDeg, nonOrthogonalConcave: false, candidate: null };
     }
   } else if (
-    W > MAX_STOCK_WIDTH + 1e-3 ||
-    L > MAX_STOCK_LENGTH + 1e-3 ||
+    W > maxWidth + 1e-3 ||
+    L > maxLength + 1e-3 ||
     maxMiterDeg > MAX_MITER_DEG + 1e-6
   ) {
     return { W, L, maxMiterDeg, nonOrthogonalConcave: false, candidate: null };
@@ -2394,14 +2446,19 @@ function evaluateOrientationCandidate(
     }
     stockChoice = { label: desired, width: dims.width, needsRip: false };
   } else {
-    stockChoice = selectStockProfileForWidth(W, thicknessFamily);
+    stockChoice = selectStockProfileForWidth(W, thicknessFamily, plywoodThickness);
   }
 
   if (!stockChoice) {
     return { W, L, maxMiterDeg, nonOrthogonalConcave: false, candidate: null };
   }
 
-  const initialLenChoice = selectStandardLength(L);
+  const initialLenChoice =
+    thicknessFamily === 'plywood'
+      ? L <= MAX_PLYWOOD_LENGTH + 1e-3
+        ? { inches: MAX_PLYWOOD_LENGTH, label: "4'×8'", index: 0 }
+        : null
+      : selectStandardLength(L);
   if (!initialLenChoice) {
     return { W, L, maxMiterDeg, nonOrthogonalConcave: false, candidate: null };
   }
@@ -2920,12 +2977,15 @@ function evaluateOrientationCandidate(
     if (Math.abs(L - lenChoice.inches) <= NO_RIP_TOL) {
       // Exact standard length (e.g., 8' = 96") -> use full stock without crosscut
       useFullStock = true;
-    } else if (lenChoice.index + 1 < STANDARD_STOCK_LENGTHS.length) {
+    } else if (
+      thicknessFamily !== 'plywood' &&
+      lenChoice.index + 1 < STANDARD_STOCK_LENGTHS.length
+    ) {
       // Within kerf of standard length -> bump to next standard length for clean crosscut
       const next = STANDARD_STOCK_LENGTHS[lenChoice.index + 1];
       lenChoice = { ...next, index: lenChoice.index + 1 };
     } else {
-      // Near 16' max (e.g., 191.95"): use 16' stock + trim right (trim allows < kerf sliver)
+      // Near max stock/sheet length (e.g., 191.95" lumber or 95.95" plywood): use full stock + trim right
       useFullStock = true;
     }
   }
@@ -3124,7 +3184,8 @@ function evaluateOrientationCandidate(
     commands.push(jCmd);
   }
 
-  const stockLenSuffix = S === 96 ? '' : ` ${lenChoice.label}`;
+  const stockLenSuffix =
+    thicknessFamily === 'plywood' || S === 96 ? '' : ` ${lenChoice.label}`;
   const stockNeedsName = useFullStock && !stockChoice.needsRip;
 
   const buildDsl = (partName: string): string =>
@@ -4013,8 +4074,13 @@ export function analyzeRegionForExport(
   const thicknessFamily: StockThicknessFamily =
     exportOptions?.thicknessFamily ?? '2x';
   const requestedOrientation: ExportOrientation =
-    exportOptions?.orientation ?? 'flat';
-  const familyThickness = getFamilyThickness(thicknessFamily);
+    thicknessFamily === 'plywood'
+      ? 'flat'
+      : (exportOptions?.orientation ?? 'flat');
+  const plywoodThickness = exportOptions?.plywoodThickness;
+  const familyThickness = getFamilyThickness(thicknessFamily, plywoodThickness);
+  const maxWidth = getFamilyMaxWidth(thicknessFamily);
+  const maxLength = getFamilyMaxLength(thicknessFamily);
   const maxStockLabel = getFamilyMaxStockLabel(thicknessFamily);
   const availableOnEdgeStocks = [...ON_EDGE_STOCK_LABELS_BY_FAMILY[thicknessFamily]];
 
@@ -4091,13 +4157,14 @@ export function analyzeRegionForExport(
         thicknessFamily,
         orientation: passOrientation,
         onEdgeStockLabel: exportOptions?.onEdgeStockLabel,
+        plywoodThickness,
       });
 
       if (res.nonOrthogonalConcave) {
         hadNonOrthogonalConcave = true;
         if (
-          res.W <= MAX_STOCK_WIDTH + 1e-3 &&
-          res.L <= MAX_STOCK_LENGTH + 1e-3
+          res.W <= maxWidth + 1e-3 &&
+          res.L <= maxLength + 1e-3
         ) {
           hadSizeFittingNonOrthogonalConcave = true;
         }
@@ -4106,11 +4173,11 @@ export function analyzeRegionForExport(
         if (res.W < minWidthAcrossAll) minWidthAcrossAll = res.W;
         if (res.L < minLengthAcrossAll) minLengthAcrossAll = res.L;
 
-        if (res.W <= MAX_STOCK_WIDTH + 1e-3) {
+        if (res.W <= maxWidth + 1e-3) {
           if (res.L < minLengthAmongWidthFitting) {
             minLengthAmongWidthFitting = res.L;
           }
-          if (res.L <= MAX_STOCK_LENGTH + 1e-3) {
+          if (res.L <= maxLength + 1e-3) {
             if (res.maxMiterDeg < minMaxMiterAmongSizeFitting) {
               minMaxMiterAmongSizeFitting = res.maxMiterDeg;
             }
@@ -4203,24 +4270,33 @@ export function analyzeRegionForExport(
       };
     }
 
-    if (pass.minWidthAcrossAll > MAX_STOCK_WIDTH + 1e-3) {
+    if (pass.minWidthAcrossAll > maxWidth + 1e-3) {
+      const maxWidthText = thicknessFamily === 'plywood' ? '48"' : '11 1/4"';
       return {
         ok: false,
         polygon,
-        errorTitle: `Exceeds ${maxStockLabel} Lumber Width`,
+        errorTitle:
+          thicknessFamily === 'plywood'
+            ? 'Exceeds Plywood Sheet Width'
+            : `Exceeds ${maxStockLabel} Lumber Width`,
         reasons: [
-          `Shape width (${formatReadableInch(pass.minWidthAcrossAll)}) exceeds maximum ${maxStockLabel} stock width (11 1/4").`,
+          `Shape width (${formatReadableInch(pass.minWidthAcrossAll)}) exceeds maximum ${maxStockLabel} stock width (${maxWidthText}).`,
         ],
       };
     }
 
-    if (pass.minLengthAmongWidthFitting > MAX_STOCK_LENGTH + 1e-3) {
+    if (pass.minLengthAmongWidthFitting > maxLength + 1e-3) {
+      const maxLenText =
+        thicknessFamily === 'plywood' ? `8' (96") plywood sheet` : `16' (192") standard stock`;
       return {
         ok: false,
         polygon,
-        errorTitle: "Exceeds 16' Stock Length",
+        errorTitle:
+          thicknessFamily === 'plywood'
+            ? "Exceeds 8' Plywood Sheet Length"
+            : "Exceeds 16' Stock Length",
         reasons: [
-          `Shape length (${formatReadableInch(pass.minLengthAmongWidthFitting)}) exceeds maximum 16' (192") standard stock length.`,
+          `Shape length (${formatReadableInch(pass.minLengthAmongWidthFitting)}) exceeds maximum ${maxLenText} length.`,
         ],
       };
     }
@@ -4237,12 +4313,13 @@ export function analyzeRegionForExport(
     }
 
     if (pass.hadKerfDeadZoneOnly) {
+      const maxWidthText = thicknessFamily === 'plywood' ? '48"' : '11 1/4"';
       return {
         ok: false,
         polygon,
         errorTitle: 'Insufficient Rip Kerf Clearance',
         reasons: [
-          `Shape width (${formatReadableInch(pass.minWidthAcrossAll)}) is too close to ${maxStockLabel} stock width (11 1/4") to rip with a 1/8" saw kerf.`,
+          `Shape width (${formatReadableInch(pass.minWidthAcrossAll)}) is too close to ${maxStockLabel} stock width (${maxWidthText}) to rip with a 1/8" saw kerf.`,
         ],
       };
     }
@@ -4270,6 +4347,7 @@ export function analyzeRegionForExport(
         : null;
 
       const canExportOnEdge =
+        thicknessFamily !== 'plywood' &&
         Math.abs(candidate.drawnWidth - familyThickness) <= ON_EDGE_THICKNESS_TOL &&
         candidate.maxMiterDeg <= ZERO_MITER_DEG;
 

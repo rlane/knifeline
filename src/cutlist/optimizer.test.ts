@@ -1562,3 +1562,257 @@ crosscut 20" miter 30 as flipped`;
     expect(edgeSeg.joineryOverlays![0].miterDeg).toBeUndefined();
   });
 });
+
+describe('optimizeCutList — 2D Guillotine Sheet Packer for plywood', () => {
+  function assertValidSheetPacking(
+    result: CutListResult,
+    kerf: number,
+  ): void {
+    for (const sheet of result.sheetPlans) {
+      expect(sheet.sheetLength).toBeGreaterThan(0);
+      expect(sheet.sheetWidth).toBeGreaterThan(0);
+      expect(sheet.totalArea).toBeCloseTo(sheet.sheetLength * sheet.sheetWidth, 3);
+      expect(sheet.usedArea + sheet.wasteArea).toBeCloseTo(sheet.totalArea, 3);
+      expect(sheet.wastePercent).toBeGreaterThanOrEqual(0);
+      expect(sheet.wastePercent).toBeLessThanOrEqual(100);
+
+      for (const p of sheet.placedParts) {
+        expect(p.x).toBeGreaterThanOrEqual(-1e-4);
+        expect(p.z).toBeGreaterThanOrEqual(-1e-4);
+        expect(p.x + p.length).toBeLessThanOrEqual(sheet.sheetLength + 1e-4);
+        expect(p.z + p.width).toBeLessThanOrEqual(sheet.sheetWidth + 1e-4);
+      }
+
+      // Pairwise zero-overlap WITH kerf clearance along at least one axis
+      for (let i = 0; i < sheet.placedParts.length; i++) {
+        for (let j = i + 1; j < sheet.placedParts.length; j++) {
+          const a = sheet.placedParts[i];
+          const b = sheet.placedParts[j];
+          const gapX = Math.max(b.x - (a.x + a.length), a.x - (b.x + b.length));
+          const gapZ = Math.max(b.z - (a.z + a.width), a.z - (b.z + b.width));
+          expect(
+            Math.max(gapX, gapZ),
+            `Parts ${a.partName}#${a.copyIndex} and ${b.partName}#${b.copyIndex} overlap or violate kerf`,
+          ).toBeGreaterThanOrEqual(kerf - 1e-4);
+        }
+      }
+
+      for (const cl of sheet.cutLines) {
+        expect(cl.x1).toBeGreaterThanOrEqual(-1e-4);
+        expect(cl.x2).toBeLessThanOrEqual(sheet.sheetLength + 1e-4);
+        expect(cl.z1).toBeGreaterThanOrEqual(-1e-4);
+        expect(cl.z2).toBeLessThanOrEqual(sheet.sheetWidth + 1e-4);
+      }
+      expect(sheet.cutSteps.length).toBeGreaterThan(0);
+    }
+  }
+
+  it('packs multi-part 4\'x8\' plywood panels with exact kerf clearance, zero overlap, BOM, and shop steps', () => {
+    const dsl = `
+      stock plywood 3/4"
+      rip 18" as _strip_a, _
+      select _strip_a
+      crosscut 36" as side_panel
+
+      stock plywood 3/4"
+      rip 18" as _strip_b, _
+      select _strip_b
+      crosscut 24" as shelf_panel
+
+      stock plywood 3/4"
+      rip 10" as _strip_c, _
+      select _strip_c
+      crosscut 20" as divider
+    `;
+    const evalRes = evaluateCutScript(dsl, 0.125);
+    expect(evalRes.diagnostics).toEqual([]);
+
+    const instances = [
+      ...makeInstances('side_panel', 2),
+      ...makeInstances('shelf_panel', 3),
+      ...makeInstances('divider', 2),
+    ];
+    const cutList = optimizeCutList(evalRes.parts, instances, 0.125);
+    expect(cutList.boards).toEqual([]);
+    expect(cutList.sheetPlans).toHaveLength(1);
+    assertValidSheetPacking(cutList, 0.125);
+
+    const sheet = cutList.sheetPlans[0];
+    expect(sheet.sheetIndex).toBe(1);
+    expect(sheet.sheetLength).toBeCloseTo(96, 4);
+    expect(sheet.sheetWidth).toBeCloseTo(48, 4);
+    expect(sheet.sheetLabel).toBe("4'×8' sheet");
+    expect(sheet.grainRotationAllowed).toBe(false);
+    expect(sheet.placedParts).toHaveLength(7);
+    expect(sheet.placedParts.every((p) => p.rotated === false)).toBe(true);
+    expect(sheet.cutLines.length).toBeGreaterThan(0);
+    expect(sheet.cutSteps.some((s) => s.resultingPartName === 'side_panel')).toBe(true);
+    expect(sheet.cutSteps.some((s) => s.resultingPartName === 'shelf_panel')).toBe(true);
+    expect(sheet.cutSteps.some((s) => s.resultingPartName === 'divider')).toBe(true);
+
+    expect(cutList.bom).toEqual([
+      {
+        stockLabel: '3/4" Plywood',
+        boardLength: 96,
+        boardLengthLabel: "4'×8' sheet",
+        quantity: 1,
+        material: 'plywood',
+        sheetWidth: 48,
+        sheetLength: 96,
+      },
+    ]);
+    expect(cutList.overallYieldPercent).toBeCloseTo((sheet.usedArea / sheet.totalArea) * 100, 3);
+  });
+
+  it('spills across multiple sheets when parts exceed one 4\'x8\' sheet with kerf', () => {
+    const dsl = `
+      stock plywood 3/4"
+      rip 24" as _strip, _
+      select _strip
+      crosscut 48" as big_panel
+    `;
+    const evalRes = evaluateCutScript(dsl, 0.125);
+    expect(evalRes.diagnostics).toEqual([]);
+
+    // 48" + 0.125" + 48" = 96.125" > 96" AND 24" + 0.125" + 24" = 48.125" > 48" -> 1 per sheet!
+    const cutList = optimizeCutList(evalRes.parts, makeInstances('big_panel', 3), 0.125);
+    expect(cutList.sheetPlans).toHaveLength(3);
+    assertValidSheetPacking(cutList, 0.125);
+    expect(cutList.bom[0].quantity).toBe(3);
+
+    // With kerf = 0, all 4 fit cleanly on 1 sheet with 0% waste!
+    const zeroKerf = optimizeCutList(evalRes.parts, makeInstances('big_panel', 4), 0);
+    expect(zeroKerf.sheetPlans).toHaveLength(1);
+    expect(zeroKerf.sheetPlans[0].wastePercent).toBeCloseTo(0, 4);
+    assertValidSheetPacking(zeroKerf, 0);
+  });
+
+  it('respects face grain by default and saves sheets when allowSheetRotation is true', () => {
+    const dsl = `
+      stock plywood 3/4"
+      rip 26" as _strip, _
+      select _strip
+      crosscut 40" as door
+    `;
+    const evalRes = evaluateCutScript(dsl, 0.125);
+    expect(evalRes.diagnostics).toEqual([]);
+
+    const instances = makeInstances('door', 3);
+
+    // Grain-locked (default false): 40" along X (fits 2), 26" along Z (fits 1) -> 2 sheets!
+    const grainLocked = optimizeCutList(evalRes.parts, instances, 0.125);
+    expect(grainLocked.sheetPlans).toHaveLength(2);
+    expect(grainLocked.sheetPlans[0].grainRotationAllowed).toBe(false);
+    expect(grainLocked.sheetPlans.every((s) => s.placedParts.every((p) => !p.rotated))).toBe(true);
+    assertValidSheetPacking(grainLocked, 0.125);
+
+    // Rotation enabled: rotated 90° -> 26" along X (fits 3: 78.25" <= 96"), 40" along Z (fits 1) -> 1 sheet!
+    const rotated = optimizeCutList(evalRes.parts, instances, 0.125, {
+      allowSheetRotation: true,
+    });
+    expect(rotated.sheetPlans).toHaveLength(1);
+    expect(rotated.sheetPlans[0].grainRotationAllowed).toBe(true);
+    expect(rotated.sheetPlans[0].placedParts.every((p) => p.rotated === true)).toBe(true);
+    expect(rotated.bom[0].quantity).toBe(1);
+    assertValidSheetPacking(rotated, 0.125);
+  });
+
+  it('groups distinct sheet sizes (2\'x4\' panel, 5\'x5\' sheet) and thicknesses separately', () => {
+    const dsl = `
+      stock plywood 1/4" 2'x4'
+      rip 20" as _s1, _
+      select _s1
+      crosscut 36" as back
+
+      stock plywood 1/2" 5'x5'
+      rip 24" as _s2, _
+      select _s2
+      crosscut 48" as drawer_bottom
+
+      stock 2x4 8'
+      crosscut 30" as rail
+    `;
+    const evalRes = evaluateCutScript(dsl, 0.125);
+    expect(evalRes.diagnostics).toEqual([]);
+
+    const instances = [
+      ...makeInstances('back', 1),
+      ...makeInstances('drawer_bottom', 2),
+      ...makeInstances('rail', 2),
+    ];
+    const cutList = optimizeCutList(evalRes.parts, instances, 0.125);
+    expect(cutList.boards).toHaveLength(1);
+    expect(cutList.sheetPlans).toHaveLength(2);
+    assertValidSheetPacking(cutList, 0.125);
+
+    const labels = cutList.sheetPlans.map((s) => s.sheetLabel);
+    expect(labels).toContain("5'×5' sheet");
+    expect(labels).toContain("2'×4' panel");
+
+    const plyBom = cutList.bom.filter((b) => b.material === 'plywood');
+    expect(plyBom).toHaveLength(2);
+    expect(plyBom.find((b) => b.stockLabel === '1/2" Plywood')).toMatchObject({
+      boardLength: 60,
+      boardLengthLabel: "5'×5' sheet",
+      quantity: 1,
+      sheetWidth: 60,
+      sheetLength: 60,
+    });
+    expect(plyBom.find((b) => b.stockLabel === '1/4" Plywood')).toMatchObject({
+      boardLength: 48,
+      boardLengthLabel: "2'×4' panel",
+      quantity: 1,
+      sheetWidth: 24,
+      sheetLength: 48,
+    });
+    expect(cutList.schedule.map((r) => r.partId).sort()).toEqual([
+      'back',
+      'drawer_bottom',
+      'rail',
+    ]);
+  });
+
+  it('preserves mitered outlines, joinery overlays (including 90° rotation), and joinery/trim cutSteps', () => {
+    const dsl = `
+      stock plywood 3/4"
+      rip 26" as _strip, _
+      select _strip
+      crosscut 40" miter 30 as angled_side
+      select angled_side
+      dado 12" width 3/4" depth 1/4"
+      groove 1/2" width 1/4" depth 1/4" from back
+    `;
+    const evalRes = evaluateCutScript(dsl, 0.125);
+    expect(evalRes.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
+
+    const instances = makeInstances('angled_side', 3);
+    const cutList = optimizeCutList(evalRes.parts, instances, 0.125, {
+      allowSheetRotation: true,
+    });
+    expect(cutList.sheetPlans).toHaveLength(1);
+    assertValidSheetPacking(cutList, 0.125);
+
+    const sheet = cutList.sheetPlans[0];
+    const placed = sheet.placedParts[0];
+    expect(placed.rotated).toBe(true);
+    expect(placed.length).toBeCloseTo(26, 4);
+    expect(placed.width).toBeCloseTo(40, 4);
+    expect(placed.rightCut?.miterDeg).toBeCloseTo(30, 2);
+    expect(placed.outline2D && placed.outline2D.length >= 4).toBe(true);
+    for (const pt of placed.outline2D!) {
+      expect(pt.x).toBeGreaterThanOrEqual(-1e-4);
+      expect(pt.x).toBeLessThanOrEqual(placed.length + 1e-4);
+      expect(pt.z).toBeGreaterThanOrEqual(-1e-4);
+      expect(pt.z).toBeLessThanOrEqual(1 + 1e-4);
+    }
+    expect(placed.joinery2D).toHaveLength(2);
+    for (const ov of placed.joinery2D!) {
+      expect(ov.xMin).toBeGreaterThanOrEqual(0);
+      expect(ov.xMax).toBeLessThanOrEqual(placed.length + 1e-4);
+      expect(ov.zMin).toBeGreaterThanOrEqual(0);
+      expect(ov.zMax).toBeLessThanOrEqual(1 + 1e-4);
+    }
+    expect(sheet.cutSteps.some((s) => s.kind === 'trim')).toBe(true);
+    expect(sheet.cutSteps.some((s) => s.kind === 'joinery')).toBe(true);
+  });
+});

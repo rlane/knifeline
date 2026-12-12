@@ -3326,4 +3326,55 @@ crosscut L1 as collided_part
     useProjectStore.getState().newProject();
     expect(useProjectStore.getState().hiddenInstanceIds).toEqual([]);
   });
+
+  it('wires settings.allowSheetRotation, updates cutList live, and persists cleanly in ProjectFile', () => {
+    const store = useProjectStore.getState();
+    store.newProject();
+    store.setProjectName('Cabinet Doors');
+    store.setCutScript(
+      [
+        'stock plywood 3/4"',
+        'rip 26" as _strip, _',
+        'select _strip',
+        'crosscut 40" as door',
+      ].join('\n'),
+    );
+    store.spawnInstance('door');
+    store.spawnInstance('door');
+    store.spawnInstance('door');
+
+    // Default allowSheetRotation is falsy -> grain-locked -> 2 sheets
+    expect(Boolean(useProjectStore.getState().settings.allowSheetRotation)).toBe(false);
+    const lockedCutList = useProjectStore.getState().getCutList();
+    expect(lockedCutList.sheetPlans).toHaveLength(2);
+    expect(lockedCutList.sheetPlans[0].grainRotationAllowed).toBe(false);
+
+    // Enable rotation -> immediately recomputes to 1 sheet!
+    useProjectStore.getState().setAllowSheetRotation(true);
+    expect(useProjectStore.getState().settings.allowSheetRotation).toBe(true);
+    expect(useProjectStore.getState().isDirty).toBe(true);
+    const rotatedCutList = useProjectStore.getState().getCutList();
+    expect(rotatedCutList.sheetPlans).toHaveLength(1);
+    expect(rotatedCutList.sheetPlans[0].grainRotationAllowed).toBe(true);
+
+    // Preserved across muteLintRule / unmuteAllLintRules
+    useProjectStore.getState().muteLintRule('tiny-crosscut-piece');
+    useProjectStore.getState().unmuteAllLintRules();
+    expect(useProjectStore.getState().settings.allowSheetRotation).toBe(true);
+
+    // Persists cleanly in getProjectFile() -> serializeProject() -> loadProjectFile()
+    const saved = useProjectStore.getState().getProjectFile();
+    expect(saved.settings.allowSheetRotation).toBe(true);
+    const json = serializeProject(saved);
+    expect(json).toContain('"allowSheetRotation": true');
+
+    useProjectStore.getState().newProject();
+    expect(Boolean(useProjectStore.getState().settings.allowSheetRotation)).toBe(false);
+
+    useProjectStore
+      .getState()
+      .loadProjectFile(JSON.parse(json) as ProjectFile, 'cabinet-doors.knifeline.json', null);
+    expect(useProjectStore.getState().settings.allowSheetRotation).toBe(true);
+    expect(useProjectStore.getState().getCutList().sheetPlans).toHaveLength(1);
+  });
 });

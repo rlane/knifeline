@@ -224,6 +224,7 @@ trim left -2.5" miter 45
     const cutList: CutListResult = {
       kerf: 0.125,
       boards,
+      sheetPlans: [],
       bom: [
         {
           stockLabel: '2x4',
@@ -405,6 +406,7 @@ crosscut 12" as b`;
       cutList: {
         kerf: 0.125,
         boards: tallBoards,
+        sheetPlans: [],
         bom: [{ stockLabel: '2x4', boardLength: 96, boardLengthLabel: "8'-0\"", quantity: 6 }],
         schedule: [],
         totalPartLength: 480,
@@ -458,6 +460,7 @@ crosscut 12" as b`;
       cutList: {
         kerf: 0.125,
         boards: [hugeBoard],
+        sheetPlans: [],
         bom: [{ stockLabel: '2x4', boardLength: 96, boardLengthLabel: "8'-0\"", quantity: 1 }],
         schedule: [],
         totalPartLength: 90,
